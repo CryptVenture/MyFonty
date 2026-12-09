@@ -173,6 +173,7 @@ instead of silently skipping the cross-validation. Every runner therefore instal
 To reproduce CI locally: `python3 -m venv venv && venv/bin/pip install -r crates/myfonty-e2e/requirements.txt`, install
 HarfBuzz's command line tools, then run the command above. When you bump a pinned Python package or the HarfBuzz
 version, change it in `requirements.txt` / the `HB_VERSION` and `HB_SHA256` of the Windows step in `ci.yml` together.
+`.gitattributes` forces LF checkouts, because the Windows runner would otherwise check golden files and licence texts out with CRLF and byte/hash comparisons would fail.
 `cargo test` runs with `--no-fail-fast` in CI so one failing test binary does not hide the others.
 
 ## Reading a finding
