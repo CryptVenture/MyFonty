@@ -118,6 +118,8 @@ pub struct NetReport {
     pub added: usize,
     /// Pairs that still come closer than required (capped by the maximum raise).
     pub unfixed: usize,
+    /// Manual `[[kerning]]` pairs of the base the net had to change in this weight.
+    pub manual: usize,
     /// Largest raise and its pair.
     pub worst: Option<(String, String, i32)>,
     /// The required gap in font units and the measured stem.
@@ -276,4 +278,148 @@ pub(crate) fn run(
         }
     }
     rep
+}
+
+#[cfg(test)]
+mod tests {
+    use kurbo::BezPath;
+    use myfonty_model::{FontMetrics, FontNames, SpacingConfig, StyleConfig};
+
+    use super::*;
+
+    fn glyph(c: char, x0: f64, x1: f64, adv: u16) -> Glyph {
+        let mut p = BezPath::new();
+        p.move_to((x0, 0.0));
+        p.line_to((x1, 0.0));
+        p.line_to((x1, 500.0));
+        p.line_to((x0, 500.0));
+        p.close_path();
+        Glyph {
+            name: c.to_string(),
+            codepoints: vec![c],
+            ligature: None,
+            feature: None,
+            alternate_of: None,
+            outline: p,
+            advance: adv,
+            kind: GlyphKind::Imported,
+            source: None,
+        }
+    }
+
+    fn font(glyphs: Vec<Glyph>) -> Font {
+        Font {
+            names: FontNames::default(),
+            style: StyleConfig::default(),
+            metrics: FontMetrics {
+                units_per_em: 1000,
+                ascent: 800,
+                descent: 200,
+                line_gap: 0,
+                cap_height: 700,
+                x_height: 500,
+                underline_position: -100,
+                underline_thickness: 50,
+            },
+            glyphs,
+            timestamp: 0,
+            kerning: Vec::new(),
+            variation: None,
+        }
+    }
+
+    fn ctx() -> Ctx {
+        Ctx::new(&SpacingConfig::default(), 1000.0, 500.0, 700.0)
+    }
+
+    fn table(pairs: &[(&str, &str, i16)]) -> BTreeMap<(String, String), i16> {
+        pairs.iter().map(|(l, r, v)| ((l.to_string(), r.to_string()), *v)).collect()
+    }
+
+    /// Four lowercase boxes `a b c d` with `gap` units between neighbours (before kerning).
+    fn boxes(gap: f64) -> Font {
+        font("abcd".chars().map(|c| glyph(c, 0.0, 300.0, (300.0 + gap) as u16)).collect())
+    }
+
+    #[test]
+    fn a_kerned_pair_that_would_overlap_is_loosened_to_the_minimum_gap() {
+        let f = boxes(60.0);
+        let mut t = table(&[("a", "b", -90)]);
+        let rep = run(&f, &ctx(), &mut t, None, &HashSet::new(), 100.0, 0.0);
+        let min = min_gap(100.0, 1000.0);
+        assert_eq!(rep.loosened, 1, "{rep:?}");
+        let k = f64::from(t[&("a".to_string(), "b".to_string())]);
+        assert!((60.0 + k - min).abs() <= 1.0, "gap {} wanted {min}", 60.0 + k);
+    }
+
+    #[test]
+    fn a_pair_that_only_touches_because_of_the_spacing_is_added_with_a_positive_value() {
+        let f = boxes(5.0);
+        let mut t = BTreeMap::new();
+        let rep = run(&f, &ctx(), &mut t, None, &HashSet::new(), 100.0, 0.0);
+        assert!(rep.added > 0 && t.values().all(|v| *v > 0), "{rep:?} {t:?}");
+        for ((l, r), v) in &t {
+            assert!(l != r || *v > 0);
+            assert!(5.0 + f64::from(*v) >= rep.min_gap - 1.0);
+        }
+    }
+
+    #[test]
+    fn open_pairs_and_manual_pairs_of_the_base_are_left_alone() {
+        let f = boxes(120.0);
+        let mut t = table(&[("a", "b", -50), ("c", "d", -118)]);
+        let before = t.clone();
+        let mut protect = HashSet::new();
+        protect.insert(("c".to_string(), "d".to_string()));
+        let rep = run(&f, &ctx(), &mut t, None, &protect, 100.0, 0.0);
+        assert_eq!(t, before, "{rep:?}");
+        assert_eq!(rep.loosened, 0);
+    }
+
+    #[test]
+    fn a_connected_design_is_left_as_drawn() {
+        // every lowercase pair overlaps: a script
+        let f = boxes(-30.0);
+        let mut t = table(&[("a", "b", -10)]);
+        let before = t.clone();
+        let rep = run(&f, &ctx(), &mut t, None, &HashSet::new(), 100.0, 0.0);
+        assert!(rep.connected, "{rep:?}");
+        assert_eq!(t, before);
+    }
+
+    #[test]
+    fn contact_that_exists_in_the_base_weight_is_kept() {
+        let base = boxes(0.0); // touches by design
+        let mut t = BTreeMap::new();
+        let heavy = boxes(-20.0);
+        let rep = run(&heavy, &ctx(), &mut t, Some(&base), &HashSet::new(), 150.0, 100.0);
+        assert!(t.is_empty() && rep.loosened == 0, "{rep:?} {t:?}");
+        assert!(rep.kept_touching > 0);
+    }
+
+    #[test]
+    fn a_heavier_weight_keeps_most_of_the_base_gap_of_every_pair() {
+        let base = boxes(100.0);
+        let heavy = boxes(60.0); // ink grew into the white
+        let mut t = BTreeMap::new();
+        let rep = run(&heavy, &ctx(), &mut t, Some(&base), &HashSet::new(), 150.0, 100.0);
+        assert!(rep.loosened > 0, "{rep:?}");
+        for v in t.values() {
+            let gap = 60.0 + f64::from(*v);
+            assert!((gap - 85.0).abs() <= 1.5, "gap {gap}");
+        }
+        // a lighter weight is never asked to keep the base's white
+        let mut t2 = BTreeMap::new();
+        let rep = run(&heavy, &ctx(), &mut t2, Some(&base), &HashSet::new(), 80.0, 100.0);
+        assert_eq!(rep.loosened, 0, "{rep:?}");
+    }
+
+    #[test]
+    fn the_same_result_every_time() {
+        let f = boxes(5.0);
+        let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
+        run(&f, &ctx(), &mut a, None, &HashSet::new(), 100.0, 0.0);
+        run(&f, &ctx(), &mut b, None, &HashSet::new(), 100.0, 0.0);
+        assert_eq!(a, b);
+    }
 }

@@ -496,14 +496,17 @@ pub fn master_kerning(
     diags: &mut Vec<Diagnostic>,
 ) -> Vec<KernPair> {
     let mut sink = Vec::new();
-    let (engine, ..) = engine_table(geometry, cfg, ctx, &mut sink);
+    let (engine, _, manual_keys, _) = engine_table(geometry, cfg, ctx, &mut sink);
+    let manual_before: Vec<((String, String), i16)> =
+        manual_keys.iter().filter_map(|k| engine.get(k).map(|v| (k.clone(), *v))).collect();
     let base_pairs: Vec<(String, String)> = base.kerning.iter().map(|k| (k.left.clone(), k.right.clone())).collect();
     let engine_pairs = pairs_of(engine);
     let mut table: BTreeMap<(String, String), i16> = crate::weights::restrict_kerning(&engine_pairs, &base_pairs)
         .into_iter()
         .map(|k| ((k.left, k.right), k.value))
         .collect();
-    let rep = net::run(geometry, ctx, &mut table, Some(base), &HashSet::new(), net_stem(geometry), net_stem(base));
+    let mut rep = net::run(geometry, ctx, &mut table, Some(base), &HashSet::new(), net_stem(geometry), net_stem(base));
+    rep.manual = manual_before.iter().filter(|(k, v)| table.get(k).copied().unwrap_or(0) != *v).count();
     diags.extend(net_diagnostics(label, &rep));
     pairs_of(table)
 }
@@ -522,12 +525,20 @@ fn net_diagnostics(label: &str, rep: &net::NetReport) -> Vec<Diagnostic> {
         return out;
     }
     if rep.loosened > 0 {
+        let manual = if rep.manual > 0 {
+            format!(
+                "; {} manual [[kerning]] pair(s) (base-weight values, applied unchanged) were loosened for this weight",
+                rep.manual
+            )
+        } else {
+            String::new()
+        };
         let worst =
             rep.worst.as_ref().map_or(String::new(), |(l, r, d)| format!("; largest change {d:+} on `{l}` + `{r}`"));
         out.push(Diagnostic::info(
             "MF150",
             format!(
-                "kerning safety net, {label}: {} of {} pair(s) came closer than allowed (at least {:.0} units = {:.0}% of the stem {:.0}, and a weight heavier than the base keeps at least 85% of the base's gap per pair) and were loosened ({} not in the table before){worst}",
+                "kerning safety net, {label}: {} of {} pair(s) came closer than allowed (at least {:.0} units = {:.0}% of the stem {:.0}, and a weight heavier than the base keeps at least 85% of the base's gap per pair) and were loosened ({} not in the table before){manual}{worst}",
                 rep.loosened,
                 rep.checked,
                 rep.min_gap,
