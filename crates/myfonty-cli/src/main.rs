@@ -18,7 +18,24 @@ use cli::{Cli, Command};
 use error::{CliError, EXIT_USAGE};
 use ui::Ui;
 
+/// Stack size of the thread that does all the work. The Windows main thread only gets 1 MiB
+/// (Linux/macOS: 8 MiB) and clap's derive of the large `Cli` tree overflows that in debug
+/// builds (STATUS_STACK_OVERFLOW before a single line of output), so never run on it.
+const WORK_STACK_BYTES: usize = 16 * 1024 * 1024;
+
 fn main() -> ExitCode {
+    let worker = std::thread::Builder::new().name("myfonty-main".into()).stack_size(WORK_STACK_BYTES).spawn(real_main);
+    match worker {
+        Ok(handle) => handle.join().unwrap_or_else(|_| {
+            // The panic message was already printed by the panic hook.
+            ExitCode::from(101)
+        }),
+        // Could not even spawn a thread: fall back to the (smaller) main stack.
+        Err(_) => real_main(),
+    }
+}
+
+fn real_main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(e) => {
