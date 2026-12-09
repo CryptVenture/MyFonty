@@ -171,7 +171,7 @@ pub struct Trust {
     /// Project files the UI may overwrite.
     save_targets: BTreeSet<PathBuf>,
     /// Files the packaging may read (licence file, extras): picked in the native file dialog or
-    /// named by an opened project file.
+    /// inside the folder of an opened project file.
     read_files: BTreeSet<PathBuf>,
 }
 
@@ -222,7 +222,7 @@ impl Trust {
             let ok = std::fs::canonicalize(f).is_ok_and(|c| self.read_files.contains(&c));
             if !ok {
                 return Err(Error::Config(format!(
-                    "{} was not chosen in this app or listed in the project file; pick it again with Choose...",
+                    "{} was not chosen in this app or found inside the project folder; pick it again with Choose...",
                     f.display()
                 )));
             }
@@ -231,9 +231,24 @@ impl Trust {
     }
 
     /// Trust everything an opened project refers to.
+    ///
+    /// A project file may come from someone else, so the files it asks packaging to read (licence
+    /// file, extras) are trusted only when they live inside the project's own folder. Anything
+    /// elsewhere, such as `~/.ssh/id_rsa`, has to be picked again in the file dialog.
     pub fn trust_project(&mut self, info: &ProjectInfo) {
-        for f in info.config.package.license_file.iter().chain(info.config.package.extra.iter()) {
-            self.trust_read_file(f);
+        let home = info
+            .project_path
+            .as_deref()
+            .and_then(|p| Path::new(p).parent())
+            .and_then(|d| std::fs::canonicalize(d).ok())
+            .filter(|d| d.parent().is_some());
+        if let Some(home) = home {
+            let files = info.config.package.license_file.iter().chain(info.config.package.extra.iter());
+            for f in files {
+                if std::fs::canonicalize(f).is_ok_and(|c| c.starts_with(&home)) {
+                    self.trust_read_file(f);
+                }
+            }
         }
         self.trust_output_dir(&info.config.output.dir);
         self.trust_reveal_dir(&info.config.input.dir);
@@ -480,6 +495,40 @@ mod tests {
         assert!(t.font_roots.is_empty() && t.reveal_roots.is_empty());
         t.trust_output_dir(&std::env::temp_dir().join("definitely-missing-dir"));
         assert!(t.font_roots.is_empty());
+    }
+
+    #[test]
+    fn an_opened_project_only_trusts_package_files_inside_its_own_folder() {
+        let dir = scratch("trust-package-files");
+        let (proj, elsewhere) = (dir.join("proj"), dir.join("elsewhere"));
+        for d in [&proj, &elsewhere] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let (own, foreign) = (proj.join("OFL.txt"), elsewhere.join("secret.txt"));
+        std::fs::write(&own, b"licence").unwrap();
+        std::fs::write(&foreign, b"private").unwrap();
+        let mut cfg = config_for_folder(&proj);
+        cfg.package.license_file = Some(own.clone());
+        cfg.package.extra = vec![foreign.clone(), proj.join("../elsewhere/secret.txt")];
+        let info = ProjectInfo {
+            config: cfg.clone(),
+            project_path: Some(proj.join("font.myfonty").to_string_lossy().into_owned()),
+            name: "x".into(),
+        };
+        let mut t = Trust::default();
+        t.trust_project(&info);
+        let mut only_own = cfg.clone();
+        only_own.package.extra.clear();
+        assert!(t.authorize_package_inputs(&only_own).is_ok());
+        assert!(t.authorize_package_inputs(&cfg).is_err());
+        // an unsaved project has no folder to vouch for its files
+        let mut t = Trust::default();
+        t.trust_project(&ProjectInfo { project_path: None, ..info });
+        assert!(t.authorize_package_inputs(&only_own).is_err());
+        // a file the user picks in the dialog is always fine
+        t.trust_read_file(&foreign);
+        assert!(t.authorize_package_inputs(&cfg).is_err()); // `own` is still unvouched
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

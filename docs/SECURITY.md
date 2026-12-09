@@ -145,3 +145,7 @@ the user's own edits or from a project file they chose to open.
   [RELEASING.md](RELEASING.md).
 * Please verify the checksum of any download:
   `shasum -a 256 -c SHA256SUMS.txt` (macOS/Linux) or `Get-FileHash` (Windows).
+
+### Desktop: files a project may ask packaging to read
+
+The licence file and extra files of `[package]` are read only if the user picked them in the native file dialog or they sit inside the folder of the opened project file. A project from someone else therefore cannot make the desktop app pack `~/.ssh/id_rsa` into the distribution zip. The CLI reads whatever the project file names, like any build file, so run it on projects you trust.

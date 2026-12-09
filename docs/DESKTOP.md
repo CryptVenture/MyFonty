@@ -168,7 +168,7 @@ nothing. The same drop-down is in the Build view's Metadata card. Output formats
 switches the zip on (license, own license file, extra files, name). After a build the zip is listed with its
 size and a Show in Finder / File Explorer button; **Package now** zips the last build again without building
 (command `package_build`). Licence and extra files are chosen with `pick_file`; the app refuses paths
-that were not chosen in the dialog or listed in the project file. Not exercised in a real window: the
+that were not chosen in the dialog or found inside the opened project's own folder (a project file can come from someone else, so a licence or extra file it names elsewhere, such as in your home folder, has to be picked again). Not exercised in a real window: the
 visual layout of the new fields.
 
 ## Adding a setting

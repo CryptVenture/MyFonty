@@ -147,6 +147,7 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 
 ### Security
 
+- Desktop app: an opened project's licence and extra files are trusted for packaging only when they are inside the project's own folder; files elsewhere must be picked again in the file dialog, so a project from someone else cannot make the app pack a private file.
 - Untrusted-input limits for SVG files (`[input.limits]`): file size (`MF025`), file count (`MF026`),
   path segments / contours / elements / nesting / dash explosion (`MF027`) and coordinate range
   (`MF028`), including protection against `<use>` "billion laughs" files and very deep nesting.
