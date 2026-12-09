@@ -279,9 +279,22 @@ def main(argv=None):
             item["png"] = to_png(p, w, h)
         made.append(item)
 
-    emit("words", stack(rows, base_w, [args.text, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"], 66, 1700))
-    emit("alphabet", stack(rows, base_w, ["abcdefghijklmnopqrstuvwxyz", "0123456789 &@?!"], 56, 1700))
-    emit("overlay", overlay(rows, base_w, [c for c in args.chars if any(ord(c) in r.cmap for r in rows.values())]))
+    base_cmap = rows[base_w].cmap
+    latin = sum(1 for c in "HOnxl" if ord(c) in base_cmap) == 5
+    if latin:
+        words, alpha = [args.text, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"], ["abcdefghijklmnopqrstuvwxyz", "0123456789 &@?!"]
+        chars = [c for c in args.chars if all(ord(c) in r.cmap for r in rows.values())]
+    else:
+        # no Latin: an even sample of what the font has (every weight has it)
+        common = sorted(set.intersection(*[set(r.cmap) for r in rows.values()]))
+        common = [cp for cp in common if cp > 0x20 and not 0x7F <= cp < 0xA0]
+        step = max(1, len(common) // 52)
+        chars = [chr(cp) for cp in common[::step][:52]]
+        txt = "".join(chars)
+        words, alpha = [txt[:13], txt[13:26]], [txt[26:39], txt[39:52]]
+    emit("words", stack(rows, base_w, words, 66, 1700))
+    emit("alphabet", stack(rows, base_w, alpha, 56, 1700))
+    emit("overlay", overlay(rows, base_w, chars))
     pairs = args.pairs or []
     if not pairs and args.quality and os.path.exists(args.quality):
         q = json.load(open(args.quality))

@@ -517,11 +517,14 @@ def main():
             fonts = os.path.join(args.out, "fonts" + args.tag, name)
             shutil.rmtree(fonts, ignore_errors=True)
             cmd = [args.build, "build", os.path.join(svg_root, name), "--out", fonts, "--family", "Q" + name.replace("-", "")[:20],
-                   "--auto-weights", "--detect-weight", "--quiet"]
+                   "--auto-weights", "--detect-weight", "-v"]
             if args.italic:
                 cmd.append("--make-italic")
             rc, so, se, dt = run(cmd)
-            rec.update({"build_rc": rc, "build_s": round(dt, 1), "build_err": (se or "").strip()[-400:]})
+            plan = [ln.strip()[:240] for ln in ((so or "") + "\n" + (se or "")).splitlines()
+                    if "MF078" in ln or "MF079" in ln or "MF074" in ln or "MF075" in ln]
+            rec.update({"build_rc": rc, "build_s": round(dt, 1), "planner": plan,
+                        "build_err": "" if rc == 0 else (se or "").strip()[-400:]})
             ttfs = sorted(f for f in os.listdir(fonts)) if os.path.isdir(fonts) else []
             rec["files"] = len(ttfs)
             print(f"  build rc={rc} {dt:.1f}s files={len(ttfs)}", end="")

@@ -563,3 +563,501 @@ pub fn write(dir: &Path, ty: FontType) -> usize {
         }
     }
 }
+
+// ---- a regular-weight sans with the whole Latin alphabet (weight-quality gate) -----------------------------
+
+/// Stem of the stroke sans (13% of the cap height, a typical Regular).
+const SANS_STEM: f32 = 8.0;
+
+/// Centre-line skeletons of a monoline geometric sans: `(char, ink width, path, bevel joins)`.
+/// Artboard as everywhere else: baseline y = 80, cap top 20, x-height top 38, ascender top 16, descender
+/// bottom 98. Stems are plain vertical strokes, so the heights are exact and the round letters overshoot
+/// by one unit.
+fn sans_skeletons() -> Vec<(char, f32, String, bool)> {
+    let h = SANS_STEM / 2.0;
+    let (ct, bb) = (20.0 + h, 80.0 - h);
+    let mut out: Vec<(char, f32, String, bool)> = Vec::new();
+    let mut add = |c: char, w: f32, d: String, bevel: bool| out.push((c, w, d, bevel));
+    // an ellipse through the centre-line box [h, w-h] x [y0, y1]
+    let ell = |w: f32, y0: f32, y1: f32| {
+        let (rx, ry, cy) = ((w - 2.0 * h) / 2.0, (y1 - y0) / 2.0, (y0 + y1) / 2.0);
+        format!("M{h} {cy:.1}A{rx:.1} {ry:.1} 0 1 1 {:.1} {cy:.1}A{rx:.1} {ry:.1} 0 1 1 {h} {cy:.1}Z", w - h)
+    };
+    // an open arc (c, e, g, ...) of the same ellipse: from angle `a0` round the left to angle `a1` (degrees)
+    let open_arc = |w: f32, y0: f32, y1: f32, a0: f32, a1: f32| {
+        let (rx, ry, cx, cy) = ((w - 2.0 * h) / 2.0, (y1 - y0) / 2.0, w / 2.0, (y0 + y1) / 2.0);
+        let p = |a: f32| (cx + rx * a.to_radians().cos(), cy - ry * a.to_radians().sin());
+        let (s, e) = (p(a0), p(a1));
+        format!("M{:.1} {:.1}A{rx:.1} {ry:.1} 0 1 0 {:.1} {:.1}", s.0, s.1, e.0, e.1)
+    };
+    let (ot, ob) = (ct - 1.0, bb + 1.0); // round capitals overshoot by one unit
+    let (xt, xb) = (38.0 + h - 1.0, bb + 1.0); // round lowercase
+    // capitals
+    add('A', 44.0, format!("M{h} 80L22 {ct}L{} 80M10 62L34 62", 44.0 - h), true);
+    add(
+        'B',
+        34.0,
+        format!("M{h} 20V80M{h} {ct}H20C30 {ct} 30 50 20 50H{h}M{h} 50H21C33 50 33 {bb} 21 {bb}H{h}"),
+        false,
+    );
+    add('C', 42.0, open_arc(42.0, ot, ob, 42.0, -42.0), false);
+    add('D', 38.0, format!("M{h} 20V80M{h} {ct}H18C{} {ct} {} {bb} 18 {bb}H{h}", 38.0 - h, 38.0 - h), false);
+    add('E', 30.0, format!("M30 {ct}H{h}V{bb}H30M{h} 50H25"), false);
+    add('F', 28.0, format!("M28 {ct}H{h}V80M{h} 50H24"), false);
+    add('G', 44.0, format!("{}M22 50H{}", open_arc(44.0, ot, ob, 42.0, 0.0), 44.0 - h), false);
+    add('H', 36.0, format!("M{h} 20V80M{} 20V80M{h} 50H{}", 36.0 - h, 36.0 - h), false);
+    add('I', 8.0, format!("M{h} 20V80"), false);
+    add('J', 28.0, format!("M{} 20V58C{} 82 {h} 82 {h} 60", 28.0 - h, 28.0 - h), false);
+    add('K', 36.0, format!("M{h} 20V80M36 20L{h} 56M13 46L36 80"), true);
+    add('L', 28.0, format!("M{h} 20V{bb}H28"), false);
+    add('M', 52.0, format!("M{h} 80L{h} {ct}L26 62L{} {ct}L{} 80", 52.0 - h, 52.0 - h), true);
+    add('N', 40.0, format!("M{h} 80L{h} {ct}L{} {bb}L{} 20", 40.0 - h, 40.0 - h), true);
+    add('O', 46.0, ell(46.0, ot, ob), false);
+    add('P', 32.0, format!("M{h} 20V80M{h} {ct}H18C{} {ct} {} 56 18 56H{h}", 32.0 - h, 32.0 - h), false);
+    add('Q', 46.0, format!("{}M28 62L44 86", ell(46.0, ot, ob)), false);
+    add('R', 34.0, format!("M{h} 20V80M{h} {ct}H19C{} {ct} {} 54 19 54H{h}M19 54L34 80", 34.0 - h, 34.0 - h), true);
+    add(
+        'S',
+        32.0,
+        format!(
+            "M{} 34C{} 18 {h} 18 {h} 36C{h} 52 {} 46 {} 64C{} 84 {h} 80 {h} 66",
+            32.0 - h,
+            32.0 - h,
+            32.0 - h,
+            32.0 - h,
+            32.0 - h
+        ),
+        false,
+    );
+    add('T', 36.0, format!("M0 {ct}H36M18 {ct}V80"), false);
+    add('U', 36.0, format!("M{h} 20V56C{h} 84 {} 84 {} 56V20", 36.0 - h, 36.0 - h), false);
+    add('V', 40.0, format!("M{h} 20L20 {bb}L{} 20", 40.0 - h), true);
+    add('W', 60.0, format!("M{h} 20L15 {bb}L30 30L45 {bb}L{} 20", 60.0 - h), true);
+    add('X', 38.0, format!("M{h} 20L{} 80M{} 20L{h} 80", 38.0 - h, 38.0 - h), true);
+    add('Y', 38.0, format!("M{h} 20L19 50L{} 20M19 50V80", 38.0 - h), true);
+    add('Z', 34.0, format!("M0 {ct}L34 {ct}L0 {bb}L34 {bb}"), true);
+    // lowercase
+    add('a', 32.0, format!("{}M{} 38V80", ell(32.0, xt, xb), 32.0 - h), false);
+    add('b', 32.0, format!("{}M{h} 16V80", ell(32.0, xt, xb)), false);
+    add('c', 30.0, open_arc(30.0, xt, xb, 40.0, -40.0), false);
+    add('d', 32.0, format!("{}M{} 16V80", ell(32.0, xt, xb), 32.0 - h), false);
+    add(
+        'e',
+        32.0,
+        format!("M{h} 59H{}{}", 32.0 - h, {
+            let (rx, ry, cx, cy) = ((32.0 - 2.0 * h) / 2.0, (xb - xt) / 2.0, 16.0, 59.0);
+            let a = 40.0f32.to_radians();
+            format!("A{rx:.1} {ry:.1} 0 1 0 {:.1} {:.1}", cx + rx * a.cos(), cy + ry * a.sin())
+        }),
+        false,
+    );
+    add('f', 22.0, format!("M8 80V30C8 22 14 18 22 20M0 42H18"), false);
+    add('g', 32.0, format!("{}M{} 38V84C{} 98 {h} 98 {h} 88", ell(32.0, xt, xb), 32.0 - h, 32.0 - h), false);
+    add('h', 32.0, format!("M{h} 16V80M{h} 62C{h} 36 {} 36 {} 62V80", 32.0 - h, 32.0 - h), false);
+    add('i', 8.0, format!("M{h} 38V80M{h} 22V30"), false);
+    add('j', 18.0, format!("M14 38V86C14 98 8 98 0 94M14 22V30"), false);
+    add('k', 30.0, format!("M{h} 16V80M30 38L{h} 62M12 52L30 80"), true);
+    add('l', 8.0, format!("M{h} 16V80"), false);
+    add(
+        'm',
+        52.0,
+        format!("M{h} 38V80M{h} 62C{h} 36 26 36 26 62V80M26 62C26 36 {} 36 {} 62V80", 52.0 - h, 52.0 - h),
+        false,
+    );
+    add('n', 32.0, format!("M{h} 38V80M{h} 62C{h} 36 {} 36 {} 62V80", 32.0 - h, 32.0 - h), false);
+    add('o', 34.0, ell(34.0, xt, xb), false);
+    add('p', 32.0, format!("{}M{h} 38V98", ell(32.0, xt, xb)), false);
+    add('q', 32.0, format!("{}M{} 38V98", ell(32.0, xt, xb), 32.0 - h), false);
+    add('r', 22.0, format!("M{h} 38V80M{h} 62C{h} 44 12 36 22 42"), false);
+    add(
+        's',
+        26.0,
+        format!(
+            "M{} 48C{} 36 {h} 36 {h} 50C{h} 60 {} 56 {} 68C{} 84 {h} 82 {h} 72",
+            26.0 - h,
+            26.0 - h,
+            26.0 - h,
+            26.0 - h,
+            26.0 - h
+        ),
+        false,
+    );
+    add('t', 24.0, format!("M10 26V70C10 80 18 80 24 76M0 42H22"), false);
+    add('u', 32.0, format!("M{h} 38V58C{h} 84 {} 84 {} 58M{} 38V80", 32.0 - h, 32.0 - h, 32.0 - h), false);
+    add('v', 34.0, format!("M{h} 38L17 {bb}L{} 38", 34.0 - h), true);
+    add('w', 50.0, format!("M{h} 38L13 {bb}L25 46L37 {bb}L{} 38", 50.0 - h), true);
+    add('x', 32.0, format!("M{h} 38L{} 80M{} 38L{h} 80", 32.0 - h, 32.0 - h), true);
+    add('y', 34.0, format!("M{h} 38L17 72M{} 38L10 98", 34.0 - h), true);
+    add('z', 30.0, format!("M0 42L30 42L0 76L30 76"), true);
+    out
+}
+
+/// Scale the x coordinates of an absolute-command path (`M L H V C A Z`) by `k`.
+fn scale_path_x(d: &str, k: f32) -> String {
+    let mut out = String::new();
+    let mut chars = d.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_ascii_alphabetic() {
+            out.push(c);
+            chars.next();
+            // numbers up to the next command letter
+            let mut nums: Vec<f32> = Vec::new();
+            let mut cur = String::new();
+            while let Some(&n) = chars.peek() {
+                if n.is_ascii_alphabetic() {
+                    break;
+                }
+                chars.next();
+                if n == '-' && !cur.is_empty() {
+                    nums.push(cur.parse().unwrap());
+                    cur.clear();
+                }
+                if n == ' ' || n == ',' {
+                    if !cur.is_empty() {
+                        nums.push(cur.parse().unwrap());
+                        cur.clear();
+                    }
+                } else {
+                    cur.push(n);
+                }
+            }
+            if !cur.is_empty() {
+                nums.push(cur.parse().unwrap());
+            }
+            let w = match c {
+                'M' | 'L' | 'C' => 2,
+                'H' | 'V' => 1,
+                'A' => 7,
+                _ => 1,
+            };
+            for (i, v) in nums.iter().enumerate() {
+                let is_x = match c {
+                    'M' | 'L' | 'C' => i % 2 == 0,
+                    'H' => true,
+                    'V' => false,
+                    'A' => matches!(i % w, 0 | 5),
+                    _ => false,
+                };
+                let v = if is_x { v * k } else { *v };
+                if i > 0 {
+                    out.push(' ');
+                }
+                if c == 'A' && matches!(i % w, 2..=4) {
+                    // rotation and the two arc flags must stay plain integers
+                    out.push_str(&format!("{}", v.round() as i32));
+                } else {
+                    out.push_str(&format!("{v:.2}"));
+                }
+            }
+        } else {
+            chars.next();
+        }
+    }
+    out
+}
+
+/// A monoline geometric sans with all of A-Z and a-z drawn as overlapping *strokes* (13% stem), the way
+/// stroke-based artwork arrives. MyFonty cannot synthesize weights for it at the moment (the planner
+/// reports `MF079` for every weight because a, h, n, r, m, u, B, X, Y, k "lose counters or strokes"), so
+/// the quality gate keeps it as its own fixture. Returns the glyph count.
+pub fn write_stroke_sans(dir: &Path) -> usize {
+    fs::create_dir_all(dir).expect("create fixture dir");
+    let k = 1.3;
+    let mut n = 0;
+    for (c, w, d, bevel) in sans_skeletons() {
+        let join = if bevel { "bevel" } else { "miter" };
+        let d = scale_path_x(&d, k);
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {:.2} 100\"><path fill=\"none\" stroke=\"#000\" stroke-width=\"{SANS_STEM}\" stroke-linecap=\"butt\" stroke-linejoin=\"{join}\" d=\"{d}\"/></svg>\n",
+            w * k
+        );
+        file(dir, &cp(c), svg);
+        n += 1;
+    }
+    n
+}
+
+/// The blocky sans: `(char, ink width, path)` with every letter a single outline (holes as extra
+/// contours, even-odd), the way a font editor exports it. Baseline 80, cap top 20, x-height top 38,
+/// ascender top 16, descender 98; stem 8, bars 7; round letters overshoot by one unit.
+fn blocky_letters() -> Vec<(char, f32, String)> {
+    fn pl(pts: &[(f32, f32)]) -> String {
+        let mut d = String::new();
+        for (i, (x, y)) in pts.iter().enumerate() {
+            let _ = write!(d, "{}{x} {y}", if i == 0 { "M" } else { "L" });
+        }
+        d.push('Z');
+        d
+    }
+    let ring = |w: f32, top: f32, bot: f32, sx: f32, sy: f32| {
+        let (cy, rx, ry) = ((top + bot) / 2.0, w / 2.0, (bot - top) / 2.0);
+        format!(
+            "M0 {cy}A{rx} {ry} 0 1 1 {w} {cy}A{rx} {ry} 0 1 1 0 {cy}ZM{sx} {cy}A{} {} 0 1 1 {} {cy}A{} {} 0 1 1 {sx} {cy}Z",
+            rx - sx,
+            ry - sy,
+            w - sx,
+            rx - sx,
+            ry - sy,
+        )
+    };
+    let mut v: Vec<(char, f32, String)> = Vec::new();
+    // capitals
+    v.push((
+        'E',
+        28.0,
+        pl(&[
+            (0., 20.),
+            (28., 20.),
+            (28., 27.),
+            (8., 27.),
+            (8., 46.5),
+            (24., 46.5),
+            (24., 53.5),
+            (8., 53.5),
+            (8., 73.),
+            (28., 73.),
+            (28., 80.),
+            (0., 80.),
+        ]),
+    ));
+    v.push((
+        'F',
+        26.0,
+        pl(&[
+            (0., 20.),
+            (26., 20.),
+            (26., 27.),
+            (8., 27.),
+            (8., 46.5),
+            (22., 46.5),
+            (22., 53.5),
+            (8., 53.5),
+            (8., 80.),
+            (0., 80.),
+        ]),
+    ));
+    v.push((
+        'H',
+        34.0,
+        pl(&[
+            (0., 20.),
+            (8., 20.),
+            (8., 46.5),
+            (26., 46.5),
+            (26., 20.),
+            (34., 20.),
+            (34., 80.),
+            (26., 80.),
+            (26., 53.5),
+            (8., 53.5),
+            (8., 80.),
+            (0., 80.),
+        ]),
+    ));
+    v.push(('I', 8.0, pl(&[(0., 20.), (8., 20.), (8., 80.), (0., 80.)])));
+    v.push(('L', 26.0, pl(&[(0., 20.), (8., 20.), (8., 73.), (26., 73.), (26., 80.), (0., 80.)])));
+    v.push((
+        'T',
+        34.0,
+        pl(&[(0., 20.), (34., 20.), (34., 27.), (21., 27.), (21., 80.), (13., 80.), (13., 27.), (0., 27.)]),
+    ));
+    v.push((
+        'U',
+        34.0,
+        pl(&[
+            (0., 20.),
+            (8., 20.),
+            (8., 68.),
+            (12., 73.),
+            (22., 73.),
+            (26., 68.),
+            (26., 20.),
+            (34., 20.),
+            (34., 70.),
+            (27., 80.),
+            (7., 80.),
+            (0., 70.),
+        ]),
+    ));
+    v.push(('V', 36.0, pl(&[(0., 20.), (9., 20.), (18., 64.), (27., 20.), (36., 20.), (22.5, 80.), (13.5, 80.)])));
+    v.push((
+        'Z',
+        32.0,
+        pl(&[
+            (0., 20.),
+            (32., 20.),
+            (32., 27.),
+            (10., 73.),
+            (32., 73.),
+            (32., 80.),
+            (0., 80.),
+            (0., 73.),
+            (22., 27.),
+            (0., 27.),
+        ]),
+    ));
+    v.push((
+        'J',
+        26.0,
+        pl(&[
+            (18., 20.),
+            (26., 20.),
+            (26., 70.),
+            (18., 80.),
+            (6., 80.),
+            (0., 74.),
+            (0., 66.),
+            (8., 66.),
+            (8., 70.),
+            (11., 73.),
+            (14., 73.),
+            (18., 69.),
+        ]),
+    ));
+    v.push((
+        'C',
+        34.0,
+        pl(&[(0., 20.), (34., 20.), (34., 27.), (8., 27.), (8., 73.), (34., 73.), (34., 80.), (0., 80.)]),
+    ));
+    v.push(('O', 44.0, ring(44.0, 19.0, 81.0, 8.0, 7.0)));
+    v.push(('D', 36.0, "M0 20H18A18 30 0 0 1 18 80H0ZM8 27H18A10 23 0 0 1 18 73H8Z".into()));
+    v.push(('P', 30.0, "M0 20H15A15 17 0 0 1 15 54H8V80H0ZM8 27H15A8 10 0 0 1 15 47H8Z".into()));
+    // lowercase
+    v.push((
+        'n',
+        30.0,
+        pl(&[(0., 38.), (30., 38.), (30., 80.), (22., 80.), (22., 45.), (8., 45.), (8., 80.), (0., 80.)]),
+    ));
+    v.push((
+        'u',
+        30.0,
+        pl(&[(0., 38.), (8., 38.), (8., 73.), (22., 73.), (22., 38.), (30., 38.), (30., 80.), (0., 80.)]),
+    ));
+    v.push(('l', 8.0, pl(&[(0., 16.), (8., 16.), (8., 80.), (0., 80.)])));
+    v.push((
+        'i',
+        8.0,
+        format!(
+            "{}{}",
+            pl(&[(0., 38.), (8., 38.), (8., 80.), (0., 80.)]),
+            pl(&[(0., 22.), (8., 22.), (8., 30.), (0., 30.)])
+        ),
+    ));
+    v.push(('o', 34.0, ring(34.0, 37.0, 81.0, 8.0, 7.0)));
+    v.push((
+        'h',
+        30.0,
+        pl(&[
+            (0., 16.),
+            (8., 16.),
+            (8., 38.),
+            (30., 38.),
+            (30., 80.),
+            (22., 80.),
+            (22., 45.),
+            (8., 45.),
+            (8., 80.),
+            (0., 80.),
+        ]),
+    ));
+    v.push(('b', 32.0, "M0 16H8V38H16A16 21 0 0 1 16 80H0ZM8 45H16A8 14 0 0 1 16 73H8Z".into()));
+    v.push(('d', 32.0, "M32 16H24V38H16A16 21 0 0 0 16 80H32ZM24 45H16A8 14 0 0 0 16 73H24Z".into()));
+    v.push(('p', 32.0, "M0 38H16A16 21 0 0 1 16 80H8V98H0ZM8 45H16A8 14 0 0 1 16 73H8Z".into()));
+    v.push(('q', 32.0, "M32 38H16A16 21 0 0 0 16 80H24V98H32ZM24 45H16A8 14 0 0 0 16 73H24Z".into()));
+    v.push(('r', 20.0, pl(&[(0., 38.), (20., 38.), (20., 45.), (8., 45.), (8., 80.), (0., 80.)])));
+    v.push((
+        't',
+        24.0,
+        pl(&[
+            (8., 26.),
+            (16., 26.),
+            (16., 38.),
+            (24., 38.),
+            (24., 45.),
+            (16., 45.),
+            (16., 73.),
+            (24., 73.),
+            (24., 80.),
+            (8., 80.),
+            (8., 45.),
+            (0., 45.),
+            (0., 38.),
+            (8., 38.),
+        ]),
+    ));
+    v.push((
+        'z',
+        26.0,
+        pl(&[
+            (0., 38.),
+            (26., 38.),
+            (26., 45.),
+            (10., 73.),
+            (26., 73.),
+            (26., 80.),
+            (0., 80.),
+            (0., 73.),
+            (16., 45.),
+            (0., 45.),
+        ]),
+    ));
+    v.push(('v', 30.0, pl(&[(0., 38.), (9., 38.), (15., 70.), (21., 38.), (30., 38.), (19., 80.), (11., 80.)])));
+    v.push((
+        'x',
+        30.0,
+        pl(&[
+            (0., 38.),
+            (9., 38.),
+            (15., 53.),
+            (21., 38.),
+            (30., 38.),
+            (19., 59.),
+            (30., 80.),
+            (21., 80.),
+            (15., 65.),
+            (9., 80.),
+            (0., 80.),
+            (11., 59.),
+        ]),
+    ));
+    v.push((
+        'w',
+        44.0,
+        pl(&[
+            (0., 38.),
+            (8., 38.),
+            (12., 66.),
+            (17., 46.),
+            (27., 46.),
+            (32., 66.),
+            (36., 38.),
+            (44., 38.),
+            (36., 80.),
+            (28., 80.),
+            (22., 56.),
+            (16., 80.),
+            (8., 80.),
+        ]),
+    ));
+    v.push((
+        'c',
+        28.0,
+        pl(&[(0., 38.), (28., 38.), (28., 45.), (8., 45.), (8., 73.), (28., 73.), (28., 80.), (0., 80.)]),
+    ));
+    v
+}
+
+/// A Regular-weight blocky sans (single-outline letters, 13% stem, round and flat letters, 30 glyphs): the
+/// stand-in for a real design in the weight-quality gate. Returns the glyph count.
+pub fn write_regular_sans(dir: &Path) -> usize {
+    fs::create_dir_all(dir).expect("create fixture dir");
+    let mut n = 0;
+    for (c, w, d) in blocky_letters() {
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} 100\"><g fill=\"#000\" fill-rule=\"evenodd\"><path d=\"{d}\"/></g></svg>\n"
+        );
+        file(dir, &cp(c), svg);
+        n += 1;
+    }
+    n
+}

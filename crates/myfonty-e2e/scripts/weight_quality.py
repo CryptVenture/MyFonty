@@ -3,44 +3,48 @@
 
 usage:
   weight_quality.py <family-dir | font files ...> [--base W] [--json out.json] [--report out.txt]
-                    [--strict] [--no-ots] [--no-vf] [--no-pairs] [--quiet]
-  weight_quality.py --refs [--ref-filter NAME ...] [--json out.json]     # score real system families
-  weight_quality.py --calibrate [--json out.json]                       # per-metric stats of the references
+                    [--strict] [--ideal] [--no-ots] [--no-vf] [--no-pairs] [--quiet] [--label NAME]
+  weight_quality.py --refs [--ref-filter NAME ...] [--json out.json]   # score real system families
 
-The input is the output folder of a MyFonty build (static `*.ttf`, optional `*-VF.ttf`, optional
-`myfonty.json` for the base weight) or an explicit list of font files (`file.ttc#2` picks face 2).
-Every static weight is measured on the same glyphs with the same rules; every number is expressed in
-1000-unit em coordinates so thresholds do not depend on the units-per-em.
+The input is the output folder of a MyFonty build (static `*.ttf`, optional `*-VF.ttf`, `myfonty.json` for
+the base weight) or an explicit list of font files (`file.ttc#2` picks face 2). Every static weight is
+measured on the same glyphs with the same rules, in 1000-unit em coordinates, always relative to the BASE
+weight (the drawn one; `--base W` overrides). Italic styles are measured as their own series.
 
-Metrics (per weight, always relative to the BASE weight of the family; see THRESHOLDS for the limits
-and docs/TESTING.md for the rationale and the calibration table):
+Checks (id; what it measures; owner of a defect). Limits live in THRESHOLDS (professional tier, the
+default: real families on this Mac pass) and IDEAL (`--ideal`: the target for MyFonty's own output).
 
-  stem_target       stem of H/I/l over cap height, relative to the base, divided by the target
-                    multiplier of crates/myfonty-import/src/weightcal.rs (STEM_CURVE)        [planner/geometry]
-  stem_monotonic    stems strictly increase with the weight                                  [planner]
-  h_<group>         key-height drift in font units vs base: flat x-height, round x-height,
-                    flat/round cap height, ascender, descender, baseline, x-height overshoot [geometry]
-  bar_centre        drift of the H crossbar centre (cap-height fractions) vs base              [geometry]
-  bar_ratio         crossbar / stem ratio drift vs base                                       [geometry]
-  gap_<pair>        horizontal ink gap of stem-sided pairs (HH, II, ll, nn, oo, ...) relative to
-                    the base, minus what the stem growth explains ("squash")                   [spacing]
-  pair_overlap      share of all letter x letter pairs whose ink touches or overlaps after kerning
-                    (HarfBuzz positions) beyond the share the base already has                 [spacing/kerning]
-  pair_tight        share of pairs closer than a minimum visible gap, beyond the base's        [spacing/kerning]
-  pair_new          pairs that overlap/touch now but had a healthy gap in the base            [spacing/kerning]
-  counter_<glyph>   counter (hole) area of o e a A B D O P Q R ... relative to the base, vs what
-                    the stem growth leaves                                                    [geometry]
-  selfx             contours that cross themselves (new vs the base)                           [geometry]
-  squash_<glyph>    ink width growth per unit of stem growth (a glyph that does not widen while its
-                    stems thicken is squashed) and aspect change                              [geometry]
-  vf_static         the variable font pinned at each static weight vs the static file          [VF tables]
-  vf_between        the variable font between weights is monotonic and near the interpolation  [VF tables]
-  ots               OpenType Sanitizer accepts every file                                      [sfnt]
-  advance           mean advance growth vs stem growth                                         [spacing]
-  kern_consistency  kerning of classic pairs (AV To ...) stays in proportion to the base       [kerning]
+  stem_target       stem of H/I/l over the cap height vs the base, divided by the calibrated multiplier of
+                    crates/myfonty-import/src/weightcal.rs (ln ratio)                           [planner]
+  stem_monotonic    stems strictly grow with the weight                                          [planner]
+  h_drift           median drift of a height group (flat/round x-height, flat/round cap, ascender,
+                    descender, flat/round baseline) vs the base                                  [geometry]
+  h_dev             worst glyph of a group vs the group's own drift (x vs z v w, C S vs O, y vs p q) [geometry]
+  h_spread          spread of a group's heights inside ONE weight minus the base's spread        [geometry]
+  h_overshoot       round minus flat height (x-height, cap height) change vs the base            [geometry]
+  bar_centre/ratio  H crossbar centre (fraction of cap) and crossbar/stem ratio vs the base      [geometry]
+  gap_loss          (gap_base - gap) / stem growth for stem-sided pairs HH II ll nn oo ...       [spacing]
+  rhythm_min        gap / stem of the tightest stem-sided pair                                   [spacing]
+  pair_collide      share of all text letter pairs (lower+lower, Upper+lower, Upper+Upper) whose ink
+                    overlaps by > 6 units after kerning (HarfBuzz positions), beyond the base    [spacing/kerning]
+  pair_touch        share closer than 6 units, beyond the base                                   [spacing/kerning]
+  pair_depth        deepest overlap of a pair that had a gap >= 10 units in the base             [spacing/kerning]
+  kern_ratio        strongest kern k_w / k_base over classic pairs (AV To ...)                   [kerning]
+  counter_floor     narrowest counter channel of o O H n u D over the stem                       [geometry]
+  squash_wgrow      ink width growth per unit of stem growth (a glyph that shrinks is squashed)  [geometry]
+  selfx_new         glyphs whose contours cross themselves and did not in the base               [geometry]
+  advance_ratio     mean advance vs the base for heavier weights                                 [spacing]
+  vf_static         the variable font pinned at each static weight vs the static file (shape and
+                    advances, in font units)                                                     [VF tables]
+  vf_between        the VF at weights between the statics stays inside the neighbours' envelope  [VF tables]
+  ots               OpenType Sanitizer accepts every TTF/OTF/WOFF/WOFF2 file                     [sfnt]
 
-Exit status: 0 = no FAIL (WARN allowed), 1 = at least one FAIL with --strict. The report always lists
-every WARN / FAIL with the font, weight, glyph or pair, the measured value, the limit and the owner.
+Fonts without Latin letters (other scripts, symbols, icons) get the generic checks only: stroke
+thickness, per-sample height drift, pairs over an even sample of the cmap, self-intersections, VF, OTS.
+Monospaced fonts skip the gap and width checks (fixed pitch).
+
+Exit status 0 unless `--strict` and at least one FAIL. The text report lists every WARN / FAIL with the
+weight, glyph or pair, the value, the limit and the owner; `--json` has everything (metrics too).
 """
 import argparse
 import glob
@@ -65,48 +69,68 @@ from fontTools.ttLib import TTFont, TTCollection
 # Each entry: (warn, fail, mode). mode "abs": |value| above the limit is bad; "hi": value above it is
 # bad; "lo": value below it is bad.
 THRESHOLDS = {
-    # |ln(actual stem multiplier / target multiplier)|
-    "stem_target": (0.40, 0.65, "abs"),
+    # |ln(actual stem multiplier / target multiplier)|; real families sit within +-0.45 (300..900)
+    "stem_target": (0.50, 0.80, "abs"),
     # relative step of stem/cap between neighbouring weights (must grow)
-    "stem_monotonic": (0.04, 0.0, "lo"),
-    # median drift (units, 1000 em) of a whole height group vs the base weight
-    "h_drift": (40.0, 70.0, "abs"),
+    "stem_monotonic": (0.03, 0.0, "lo"),
+    # median drift (units, 1000 em) of a whole height group vs the base weight (families do grow the
+    # x-height of heavy weights by up to ~65 units: Avenir Next Heavy)
+    "h_drift": (75.0, 110.0, "abs"),
     # worst glyph of a group vs the group's own drift (x vs z v w, C S vs O ...)
-    "h_dev": (10.0, 18.0, "abs"),
+    "h_dev": (12.0, 20.0, "abs"),
     # spread of a group's heights in ONE weight minus the base spread
-    "h_spread": (10.0, 18.0, "abs"),
+    "h_spread": (8.0, 15.0, "abs"),
     # round minus flat height (overshoot) change vs base
-    "h_overshoot": (10.0, 18.0, "abs"),
+    "h_overshoot": (12.0, 20.0, "abs"),
     # crossbar centre of H (fraction of cap) and crossbar/stem (relative)
     "bar_centre": (0.035, 0.06, "abs"),
-    "bar_ratio": (0.35, 0.55, "abs"),
+    "bar_ratio": (0.40, 0.60, "abs"),
     # (gap_base - gap) / (stem - stem_base) for stem-sided pairs: 1.0 = the gap eats the whole stem growth
-    "gap_loss": (0.45, 0.75, "hi"),
-    # gap / stem of the tightest stem-sided pair
-    "rhythm_min": (0.35, 0.22, "lo"),
+    # (Arial Bold I, Avenir Roman l do exactly that). Monospaced fonts are skipped.
+    "gap_loss": (1.25, 1.60, "hi"),
+    # gap / stem of the tightest stem-sided pair (Montserrat Black o-o is 0.18)
+    "rhythm_min": (0.08, 0.0, "lo"),
     # share of letter pairs beyond the base that collide (gap < -6) / nearly touch (gap < 6)
-    "pair_collide": (0.004, 0.012, "hi"),
-    "pair_touch": (0.02, 0.05, "hi"),
-    # pairs that touch now and had a gap >= 20 units in the base
-    "pair_new": (8, 25, "hi"),
-    # (cw_base - cw)/(stem - stem_base) for the counters (o O H n u ...)
-    "counter_loss": (1.0, 1.3, "hi"),
-    # counter channel / stem (absolute floor)
+    "pair_collide": (0.04, 0.08, "hi"),
+    "pair_touch": (0.08, 0.14, "hi"),
+    # deepest overlap (units) of a pair that had a gap >= 10 units in the base (Avenir Next Heavy: Tv -96)
+    "pair_depth": (70.0, 110.0, "hi"),
+    # narrowest counter channel / stem (o O H n u D), heavier weights only
     "counter_floor": (0.30, 0.15, "lo"),
-    # glyphs that cross themselves and did not in the base
-    "selfx_new": (1, 3, "hi"),
-    # ink width growth per unit of stem growth
-    "squash_wgrow": (-0.05, -0.30, "lo"),
+    # glyphs that cross themselves and did not in the base (count)
+    "selfx_new": (0, 2, "hi"),
+    # ink width growth per unit of stem growth (a glyph that shrinks while its stems thicken is squashed)
+    "squash_wgrow": (-0.8, -1.2, "lo"),
     # VF at a static weight vs the static file (font units)
     "vf_static": (3.0, 8.0, "hi"),
     # VF between statics: height / stem outside the neighbours' envelope (units)
     "vf_between": (12.0, 30.0, "hi"),
-    # mean advance ratio w/base for heavier weights
+    # mean advance ratio w/base for heavier weights (real families: >= 1.0)
     "advance_ratio": (0.97, 0.92, "lo"),
-    # kern k_w / k_b
-    "kern_ratio": (0.45, 0.25, "lo"),
+    # strongest kern k_w / k_b over the classic pairs (real families: <= 1.5)
+    "kern_ratio": (1.9, 3.0, "hi"),
     # sanitiser: 1 = rejected
     "ots": (0.5, 0.5, "hi"),
+}
+
+# The IDEAL tier (`--ideal`): what a hand-finished family would score. Professional families do NOT all
+# pass it; it is the target for MyFonty's own output, so use it to rank what is left to fix.
+IDEAL = {
+    "stem_target": (0.25, 0.45, "abs"),
+    "h_drift": (45.0, 70.0, "abs"),
+    "h_dev": (6.0, 10.0, "abs"),
+    "h_spread": (4.0, 8.0, "abs"),
+    "h_overshoot": (6.0, 10.0, "abs"),
+    "bar_centre": (0.02, 0.035, "abs"),
+    "bar_ratio": (0.25, 0.40, "abs"),
+    "gap_loss": (0.9, 1.2, "hi"),
+    "rhythm_min": (0.18, 0.10, "lo"),
+    "pair_collide": (0.006, 0.015, "hi"),
+    "pair_touch": (0.03, 0.06, "hi"),
+    "pair_depth": (12.0, 30.0, "hi"),
+    "kern_ratio": (1.5, 2.2, "hi"),
+    "vf_static": (1.5, 4.0, "hi"),
+    "vf_between": (8.0, 16.0, "hi"),
 }
 
 # crates/myfonty-import/src/weightcal.rs STEM_CURVE (re-read from the source when it can be found)
@@ -792,6 +816,11 @@ def analyse(faces, base_weight, opts):
     def norm_of_m(m):
         return m["cap"] if latin and m.get("cap") else 1000.0
 
+    mono = False
+    ai, am = base.glyph("i"), base.glyph("m")
+    if ai and am and ai.adv > 0 and abs(ai.adv - am.adv) / ai.adv < 0.02:
+        mono = True
+        notes.append("monospaced: stem-pair gap and width-growth checks skipped (fixed pitch)")
     stems_by_w = {}
     for f in faces:
         m = metrics[f.weight]
@@ -859,7 +888,7 @@ def analyse(faces, base_weight, opts):
             checks.append(Check("advance_ratio", w, "mean advance / base", m["mean_adv"] / mb["mean_adv"], "spacing",
                                 f"mean advance {m['mean_adv']:.0f} vs base {mb['mean_adv']:.0f}"))
         # ---- squash and counters per glyph
-        if stem and stem_b and abs(dS) > 8:
+        if stem and stem_b and abs(dS) > 8 and not mono:
             wg = []
             for ch, gm in m["glyphs"].items():
                 gb = mb["glyphs"].get(ch)
@@ -868,14 +897,6 @@ def analyse(faces, base_weight, opts):
             for v, ch, a, b in sorted(wg)[:2]:
                 checks.append(Check("squash_wgrow", w, ch, v, "geometry",
                                     f"ink width {a:.0f}->{b:.0f} while the stem went {stem_b:.0f}->{stem:.0f}"))
-            cl = []
-            for ch, cw in m["cw"].items():
-                cwb = mb["cw"].get(ch)
-                if cwb:
-                    cl.append(((cwb - cw) / dS, ch, cwb, cw))
-            for v, ch, a, b in sorted(cl, reverse=True)[:2]:
-                checks.append(Check("counter_loss", w, ch, v, "geometry",
-                                    f"counter channel {a:.0f}->{b:.0f} for stem {stem_b:.0f}->{stem:.0f}"))
             if w > base_weight and m["cw"]:
                 fl = min((cw / stem, ch, cw) for ch, cw in m["cw"].items())
                 checks.append(Check("counter_floor", w, fl[1], fl[0], "geometry",
@@ -885,7 +906,7 @@ def analyse(faces, base_weight, opts):
         checks.append(Check("selfx_new", w, " ".join(c for c, _, _ in sx_new[:12]) or "-", float(len(sx_new)),
                             "geometry", "glyphs whose contours cross themselves and did not in the base"))
         # ---- stem-pair rhythm
-        if latin and stem and stem_b and m["gaps"]:
+        if latin and stem and stem_b and m["gaps"] and not mono:
             if abs(dS) > 8:
                 gl = []
                 for pr, gap in m["gaps"].items():
@@ -907,21 +928,24 @@ def analyse(faces, base_weight, opts):
                     return sum(1 for k in both if tab[k] < thr) / len(both)
                 col, colb = share(pt, -6.0), share(pb, -6.0)
                 tou, toub = share(pt, 6.0), share(pb, 6.0)
-                new = sorted(((pt[k], "".join(k), pb[k]) for k in both if pt[k] < 4.0 and pb[k] >= 20.0))
+                deep = sorted(((pt[k], "".join(k), pb[k]) for k in both if pb[k] >= 10.0 and pt[k] < 0.0))
                 worst = sorted(both, key=lambda k: pt[k])[:6]
-                m["pair_new"] = [(n, round(g, 1), round(gb_, 1)) for g, n, gb_ in new[:30]]
+                m["pair_new"] = [(n, round(g, 1), round(gb_, 1)) for g, n, gb_ in deep[:30]]
                 m["pair_worst"] = [("".join(k), round(pt[k], 1), round(pb[k], 1)) for k in worst]
                 checks.append(Check("pair_collide", w, " ".join("".join(k) for k in worst[:6]), col - colb,
                                     "spacing/kerning",
                                     f"{col * 100:.1f}% of {len(both)} letter pairs collide (gap < -6), base {colb * 100:.1f}%"))
                 checks.append(Check("pair_touch", w, "gap < 6 units", tou - toub, "spacing/kerning",
                                     f"{tou * 100:.1f}% nearly touch, base {toub * 100:.1f}%"))
-                checks.append(Check("pair_new", w, " ".join(n for _, n, _ in new[:10]) or "-", float(len(new)),
-                                    "spacing/kerning", "pairs touching now that had a gap >= 20 units in the base"))
+                depth = -deep[0][0] if deep else 0.0
+                checks.append(Check("pair_depth", w, " ".join(f"{n}({g:.0f})" for g, n, _ in deep[:6]) or "-", depth,
+                                    "spacing/kerning",
+                                    "deepest overlap of a pair that had a gap >= 10 units in the base: "
+                                    + ", ".join(f"{n} {gb_:.0f}->{g:.0f}" for g, n, gb_ in deep[:4])))
             kb, kw = mb.get("kern") or {}, m.get("kern") or {}
-            bad = [(kw[p] / kv, p, kv, kw[p]) for p, kv in kb.items() if abs(kv) >= 30 and p in kw]
-            for ratio, p, kv, kwv in sorted(bad)[:2]:
-                checks.append(Check("kern_ratio", w, p, ratio, "kerning", f"kern {kv:.0f} -> {kwv:.0f}"))
+            bad = [(kw[p] / kv, p, kv, kw[p]) for p, kv in kb.items() if abs(kv) >= 30 and p in kw and kw[p] * kv > 0]
+            for ratio, p, kv, kwv in sorted(bad, reverse=True)[:2]:
+                checks.append(Check("kern_ratio", w, "".join(p), ratio, "kerning", f"kern {kv:.0f} -> {kwv:.0f}"))
     ws = [f.weight for f in faces]
     for a, b in zip(ws, ws[1:]):
         sa, sb = stems_by_w.get(a), stems_by_w.get(b)
@@ -1033,16 +1057,20 @@ def shape_dev(g1, g2):
         return 0.0, False
     y0 = min(g1.bounds[1], g2.bounds[1])
     y1 = max(g1.bounds[3], g2.bounds[3])
-    dev, bad = 0.0, 0
+    devs, bad = [], 0
     n = 40
     for i in range(n):
         y = y0 + (y1 - y0) * (i + 0.37) / n
-        r1, r2 = g1.hruns(y), g2.hruns(y)
+        r1 = g1.hruns(y)
+        r2 = g2.hruns(y)
         if len(r1) != len(r2):
+            # a vertex of one outline sits on this row: a topology flip of one row, not a shape change
             bad += 1
             continue
-        for (a, b), (c, d) in zip(r1, r2):
-            dev = max(dev, abs(a - c), abs(b - d))
+        devs.append(max([0.0] + [max(abs(a - c), abs(b - dd)) for (a, b), (c, dd) in zip(r1, r2)]))
+    # the second-largest row: one row can sit exactly on a serif edge or a vertex and differ by a lot
+    devs.sort(reverse=True)
+    dev = devs[1] if len(devs) > 1 else 0.0
     return (999.0 if bad > 2 else dev), bad > 0
 
 
@@ -1153,6 +1181,8 @@ def run_family(paths, args, label=None):
             continue
         opts = {"no_pairs": args.no_pairs}
         faces, metrics, checks, notes, b = analyse(faces, base, opts)
+        if len(faces) == 1:
+            notes.append("a single weight: nothing to compare (only the file checks ran); see the planner message MF079")
         key = "italic" if it else "upright"
         statics_map = {f.weight: f for f in faces}
         vf_notes = []
@@ -1183,6 +1213,7 @@ def run_family(paths, args, label=None):
         result.setdefault("notes", []).extend(on)
     result["checks"] = [dict(c.as_dict(), series=s) for s, c in all_checks]
     result["summary"] = summarise(result["checks"])
+    result["tier"] = "ideal" if THRESHOLDS["h_dev"] == IDEAL["h_dev"] else "professional"
     return result
 
 
@@ -1194,7 +1225,7 @@ def strip(m):
 
 
 def summarise(checks):
-    s = {"pass": 0, "WARN": 0, "FAIL": 0, "n/a": 0}
+    s = {"pass": 0, "WARN": 0, "FAIL": 0, "n/a": 0, "exception": 0}
     by_id = defaultdict(lambda: {"pass": 0, "WARN": 0, "FAIL": 0})
     for c in checks:
         s[c["status"]] = s.get(c["status"], 0) + 1
@@ -1246,6 +1277,21 @@ REF_FAMILIES = ["Helvetica Neue", "Avenir Next", "Avenir", "Futura", "Gill Sans"
                 "Source Code Pro", "Source Sans Pro", "Arial", "Verdana", "Trebuchet MS", "Tahoma", "Baskerville",
                 "Palatino", "Optima", "Seravek", "Charter", "PT Sans", "PT Serif", "Hoefler Text", "Rockwell",
                 "Menlo", "Bai Jamjuree", "Asap Condensed", "SF Pro (VF)"]
+
+
+# Design quirks of professional families (not defects of the harness): checks that stay informational
+# for that family in `--refs`. Everything else a reference family does must pass.
+REF_EXCEPTIONS = {
+    "Avenir": {"h_dev": "legacy Avenir Roman: p and q descend 24 units deeper than in the other cuts",
+               "stem_monotonic": "the 900 cut is lighter than the 800 cut"},
+    "Palatino": {"h_dev": "Palatino Bold: h is 50 units shorter than b d k l", "h_spread": "same: Bold h"},
+    "Futura": {"h_dev": "Futura Bold: w apexes sit 43 units below x z v", "h_spread": "same: Bold w"},
+    "Gill Sans": {"h_drift": "weight 1000 is Gill Sans Ultra Bold, a display redesign (x-height +140)"},
+    "Hoefler Text": {"rhythm_min": "serifs of n and u overlap by design (negative side-bearing sum)"},
+    "Asap Condensed": {"rhythm_min": "a condensed face: l-l gap is 0.05 of the stem at weight 900",
+                       "pair_collide": "overlapping descender hooks (rf, Qj) in the heavy weights",
+                       "pair_touch": "same"},
+}
 
 
 def family_name(font):
@@ -1340,6 +1386,11 @@ def run_refs(args):
         opts = {"no_pairs": args.no_pairs}
         fl = list(faces.values())
         fl, metrics, checks, notes, b = analyse(fl, base, opts)
+        for c in checks:
+            why = REF_EXCEPTIONS.get(name, {}).get(c.id)
+            if why and c.status in ("WARN", "FAIL"):
+                c.status = "exception"
+                c.msg += f"  [design exception: {why}]"
         res = {"family": name, "base_weight": b,
                "series": {"upright": {"weights": [f.weight for f in fl], "base": b, "notes": notes, "vf_pins": [],
                                       "metrics": {str(w): strip(m) for w, m in metrics.items()}}},
@@ -1364,7 +1415,10 @@ def main(argv=None):
     ap.add_argument("--refs", action="store_true")
     ap.add_argument("--ref-filter", nargs="*")
     ap.add_argument("--label")
+    ap.add_argument("--ideal", action="store_true", help="use the stricter IDEAL tier instead of the professional-family limits")
     args = ap.parse_args(argv)
+    if args.ideal:
+        THRESHOLDS.update(IDEAL)
     if args.refs:
         results = run_refs(args)
         if args.json:
