@@ -124,6 +124,8 @@ fn slope(kind: Kind, shape: Shape4, wall: bool) -> f64 {
 /// Slope of a side whose outermost ink is a serif tip (or slab): the bounding box ends at the serif,
 /// which grows with the stem, so the white beside it hardly changes (measured about -0.02).
 const SERIF_SLOPE: f64 = -0.015;
+/// Share of the stem change by which a hyphen-sized dash grows in length (measured median 0.39).
+const BAR_GROWTH: f64 = 0.4;
 /// Largest bearing change per side, share of the em, in either direction.
 const MAX_SHIFT_EM: f64 = 0.03;
 
@@ -150,6 +152,57 @@ fn is_serifed(m: &SideMeasure, h: f64) -> bool {
     let near_edge = v.iter().filter(|d| **d < 0.012 * h).count() as f64 / n;
     let plateau = v.iter().filter(|d| (**d - median).abs() < 0.012 * h).count() as f64 / n;
     near_edge >= 0.04 && plateau >= 0.4
+}
+
+/// The glyph's category kind (the side classification measures the same zone).
+fn kind_of(ch: Option<char>) -> Kind {
+    spacing::categorize(ch).kind
+}
+
+/// Real families do not lengthen a dash with the stem (a hyphen gains about 0.4 of the stem change,
+/// en / em dashes, minus and the underscore nothing), while an offset lengthens every bar by the whole
+/// stem change. Take the surplus out of the middle of a bar glyph (one contour, much wider than tall,
+/// category dash): the end caps are moved as they are, the straight middle is compressed. `target`
+/// is the ink width wanted; nothing else about the outline changes.
+fn hold_bar_length(outline: &mut BezPath, target: f64) {
+    let bb = outline.bounding_box();
+    let (w, h) = (bb.width(), bb.height());
+    let moves = outline.elements().iter().filter(|e| matches!(e, kurbo::PathEl::MoveTo(_))).count();
+    if moves != 1 || !(w.is_finite() && h > 0.0) || w < 2.2 * h || target < 2.0 * h {
+        return;
+    }
+    let r = w - target;
+    if r.abs() < 0.05 {
+        return;
+    }
+    // caps stay whole: wide enough for a round end, never more than a third of the bar
+    let c = (0.6 * h).min(w / 3.0);
+    let (x0, x1) = (bb.x0, bb.x1);
+    let map = |x: f64| -> f64 {
+        if x <= x0 + c {
+            x + r / 2.0
+        } else if x >= x1 - c {
+            x - r / 2.0
+        } else {
+            let t = (x - (x0 + c)) / (w - 2.0 * c);
+            x0 + c + r / 2.0 + t * (w - 2.0 * c - r)
+        }
+    };
+    for el in outline.elements_mut() {
+        match el {
+            kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => p.x = map(p.x),
+            kurbo::PathEl::QuadTo(a, b) => {
+                a.x = map(a.x);
+                b.x = map(b.x);
+            }
+            kurbo::PathEl::CurveTo(a, b, c) => {
+                a.x = map(a.x);
+                b.x = map(b.x);
+                c.x = map(c.x);
+            }
+            kurbo::PathEl::ClosePath => {}
+        }
+    }
 }
 
 /// Slope of both sides of a glyph from its (base) outline; `None` when it cannot be measured.
@@ -230,7 +283,14 @@ pub(crate) fn synth_bearings(
         let (lsb, rsb) = (old.x0, old_adv - old.x1);
         // How much of the requested growth the glyph really got (0 = held, 1 = all of it).
         let rho = if d_stem.abs() > 0.1 { ((new.width() - old.width()) / d_stem).clamp(0.0, 1.0) } else { 0.0 };
-        let sides = classify_sides(&base.font.glyphs[i].outline, spacing::mapping_char(&m.mapping), &base.sctx);
+        let ch = spacing::mapping_char(&m.mapping);
+        if rho > 0.0 && kind_of(ch) == Kind::Dash {
+            // a dash gains 0.4 of the stem change when it is hyphen-sized, nothing when it is longer
+            let share = if old.width() <= 0.45 * upem { BAR_GROWTH } else { 0.0 };
+            hold_bar_length(&mut outlines[i], old.width() + share * d_stem * rho);
+        }
+        let new = outlines[i].bounding_box();
+        let sides = classify_sides(&base.font.glyphs[i].outline, ch, &base.sctx);
         let change = |sb: f64, s: Option<SideClass>, own: bool| -> f64 {
             let Some(s) = s.filter(|_| !own) else { return 0.0 };
             let want = s.slope * d_stem * rho;
@@ -267,5 +327,55 @@ mod tests {
                 assert!((-0.25..=0.0).contains(&v), "{k:?} {sh:?} {v}");
             }
         }
+    }
+
+    use kurbo::{Ellipse, Rect};
+    use myfonty_model::SpacingConfig;
+
+    fn ctx() -> spacing::Ctx {
+        spacing::Ctx::new(&SpacingConfig::default(), 1000.0, 500.0, 700.0)
+    }
+
+    fn rects(parts: &[(f64, f64, f64, f64)]) -> BezPath {
+        let mut p = BezPath::new();
+        for &(x0, y0, x1, y1) in parts {
+            p.extend(Rect::new(x0, y0, x1, y1).path_elements(0.1));
+        }
+        p
+    }
+
+    fn slopes_of(path: &BezPath, ch: char) -> [f64; 2] {
+        let s = classify_sides(path, Some(ch), &ctx()).expect("measurable");
+        [s[0].slope, s[1].slope]
+    }
+
+    #[test]
+    fn a_plain_stem_a_round_a_serifed_stem_and_a_dot_get_their_own_slopes() {
+        // l: a bare stem, both sides straight
+        let l = rects(&[(0.0, 0.0, 100.0, 700.0)]);
+        assert_eq!(slopes_of(&l, 'l'), [slope(Kind::Lower, Shape4::Straight, false); 2]);
+        // o: a round
+        let o = Ellipse::new((250.0, 250.0), (250.0, 260.0), 0.0).to_path(0.1);
+        let round = slopes_of(&o, 'o');
+        assert_eq!(round[0], round[1]);
+        assert!(round[0].abs() < slope(Kind::Lower, Shape4::Straight, false).abs(), "{round:?}");
+        // l with slab serifs: the bounding box ends at the serif, the stem is set back
+        let slab = rects(&[(-60.0, 0.0, 160.0, 50.0), (0.0, 0.0, 100.0, 700.0), (-60.0, 650.0, 160.0, 700.0)]);
+        let serifed = slopes_of(&slab, 'l');
+        assert_eq!(serifed, [SERIF_SLOPE; 2]);
+        assert!(serifed[0].abs() < slope(Kind::Lower, Shape4::Straight, false).abs());
+        // a dot: punctuation tightens most
+        let dot = Ellipse::new((60.0, 60.0), (60.0, 60.0), 0.0).to_path(0.1);
+        assert_eq!(slopes_of(&dot, '.'), [slope(Kind::Punct, Shape4::Round, true); 2]);
+        // no ink, nothing to classify
+        assert!(classify_sides(&BezPath::new(), Some('x'), &ctx()).is_none());
+    }
+
+    #[test]
+    fn every_class_is_the_same_for_letters_of_other_scripts() {
+        // a Cyrillic small letter and a Greek capital use the same Unicode classes as Latin
+        let stem = rects(&[(0.0, 0.0, 100.0, 700.0)]);
+        assert_eq!(slopes_of(&stem, '\u{43d}'), slopes_of(&rects(&[(0.0, 0.0, 100.0, 700.0)]), 'n'));
+        assert_eq!(slopes_of(&stem, '\u{397}'), slopes_of(&stem, 'H'));
     }
 }
