@@ -440,8 +440,22 @@ pub(crate) fn attach(cfg: &Config, base: &mut StageOut, progress: &dyn ProgressS
         ),
     );
     let tuning = {
-        let stem = crate::weightcal::measure_weight(&base.font, !base.plan.defaulted.contains(&"cap")).stem;
+        let cap_ok = !base.plan.defaulted.contains(&"cap");
+        let measure = crate::weightcal::measure_weight(&base.font, cap_ok);
         let locs: Vec<f32> = masters.iter().map(|m| m.location).collect();
+        // The stem each master really has (same probes as the base), for the underline thickness.
+        let stems: Vec<Option<f64>> = masters
+            .iter()
+            .map(|m| {
+                let mut f = base.font.clone();
+                f.variation = None;
+                for (g, mg) in f.glyphs.iter_mut().zip(&m.glyphs) {
+                    g.outline = mg.outline.clone();
+                }
+                let t = crate::weightcal::measure_weight(&f, cap_ok);
+                (t.method == measure.method && t.usable()).then_some(t.stem)
+            })
+            .collect();
         crate::instance::weight_tuning(
             f32::from(base_weight),
             &locs,

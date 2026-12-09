@@ -90,6 +90,9 @@ fn score(probe: &Probe, g: f64, params: &GrowParams, lv: &synth::Levels) -> (f64
     let mean = loss.iter().map(|l| l.0).sum::<f64>() / n;
     let bad = loss.iter().filter(|l| l.0 > 0.3).count() as f64 / n;
     loss.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if std::env::var("MF_DBG").is_ok() {
+        eprintln!("DBGP g={g:.1} mean={mean:.3} bad={bad:.3} worst={:?}", loss.iter().take(14).map(|l| (l.1, (l.0*100.0).round())).collect::<Vec<_>>());
+    }
     let names = loss.iter().filter(|l| l.0 > 0.3).take(4).map(|l| l.1.to_string()).collect();
     (mean, bad, names)
 }
@@ -298,6 +301,7 @@ pub(crate) fn plan_from_font(cfg: &Config, font: &Font, cap_reliable: bool) -> R
             f32::from(base_weight),
             &masters.iter().map(|m| f32::from(*m)).collect::<Vec<_>>(),
             0.0,
+            &[],
             upem,
             0,
         );

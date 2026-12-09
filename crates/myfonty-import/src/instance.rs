@@ -121,7 +121,17 @@ pub fn instance_font(font: &Font, name: &str, weight: f32) -> Result<Font> {
 ///   0.4 to 0.7; Georgia 0.16; Apple's families keep it constant), so a master's thickness is the
 ///   default's plus 0.45 times its stem change, within 0.55x and 2.5x of the default's and never
 ///   below 1.2% of the em. `stem` is the default master's measured stem.
-pub fn weight_tuning(default_weight: f32, master_weights: &[f32], stem: f64, upem: f64, thickness: i16) -> WeightTuning {
+///   `master_stems` (parallel to `master_weights`, when measured) replace the nominal stem of a master,
+///   so the underline follows the stroke the master really has (a master whose growth was held back
+///   keeps a thinner line than the curve promised).
+pub fn weight_tuning(
+    default_weight: f32,
+    master_weights: &[f32],
+    stem: f64,
+    master_stems: &[Option<f64>],
+    upem: f64,
+    thickness: i16,
+) -> WeightTuning {
     let mut locs: Vec<f32> = master_weights.iter().copied().filter(|w| w.is_finite()).collect();
     locs.push(default_weight);
     locs.sort_by(f32::total_cmp);
@@ -164,7 +174,12 @@ pub fn weight_tuning(default_weight: f32, master_weights: &[f32], stem: f64, upe
             if w == default_weight {
                 continue;
             }
-            let dstem = stem * (m(w) / base - 1.0);
+            let measured = master_weights
+                .iter()
+                .position(|x| *x == w)
+                .and_then(|i| master_stems.get(i).copied().flatten())
+                .filter(|s| s.is_finite() && *s > 0.0);
+            let dstem = measured.map_or_else(|| stem * (m(w) / base - 1.0), |s| s - stem);
             let t = (t0 + 0.45 * dstem).clamp(floor, 2.5 * t0.max(floor));
             tuning.line_scale.push((w, (t / t0) as f32));
         }
