@@ -63,6 +63,10 @@ pub struct Levels {
 /// clamp would have had to flatten something) is grown by a smaller share instead.
 const HEIGHT_RETRY_ERR: f64 = 2.5;
 /// Shares of the requested growth tried in turn when the heights cannot be held.
+/// Glyphs of at least this many axis-aligned rectangles that abut are tile (pixel) drawings.
+/// A handle of a grown curve is at most this multiple of the new chord (plus 2 units).
+const HANDLE_CHORD_LIMIT: f64 = 1.5;
+const TILE_MIN_CELLS: usize = 4;
 const HEIGHT_RETRY_SHARES: [f64; 3] = [0.75, 0.5, 0.3];
 
 /// How one master is grown.
@@ -392,6 +396,41 @@ fn proper_cross(p: Point, q: Point, r: Point, s: Point) -> bool {
     d1 * d2 < -1e-9 && d3 * d4 < -1e-9
 }
 
+/// Is the glyph built from abutting cells: at least `TILE_MIN_CELLS` axis-aligned rectangles of one
+/// size, every contour one of them, and at least half of the cells sharing an edge piece with another? A pixel
+/// font draws its letters like this, and a counter or a stroke cannot be told apart in it.
+fn is_tiled(base: &[Contour]) -> bool {
+    if base.len() < TILE_MIN_CELLS {
+        return false;
+    }
+    let mut cells: Vec<kurbo::Rect> = Vec::with_capacity(base.len());
+    for c in base {
+        let nodes: Vec<Point> = (0..c.len()).map(|i| c.node(i)).collect();
+        let lines = c.segs.iter().all(|sg| matches!(sg, Seg::Line(_)));
+        let box_ = c.bbox();
+        let on_box = nodes.iter().all(|q| {
+            ((q.x - box_.x0).abs() < 1e-6 || (q.x - box_.x1).abs() < 1e-6)
+                && ((q.y - box_.y0).abs() < 1e-6 || (q.y - box_.y1).abs() < 1e-6)
+        });
+        if !lines || !on_box || box_.width() < 1e-6 || box_.height() < 1e-6 {
+            return false;
+        }
+        cells.push(box_);
+    }
+    // One cell size throughout (a pixel grid); strokes drawn as rectangles differ in size.
+    let (w0, h0) = (cells[0].width(), cells[0].height());
+    if cells.iter().any(|r| (r.width() - w0).abs() > 0.01 * w0 || (r.height() - h0).abs() > 0.01 * h0) {
+        return false;
+    }
+    let touches = |a: &kurbo::Rect, b: &kurbo::Rect| {
+        let (dx, dy) = ((a.x1.min(b.x1) - a.x0.max(b.x0)), (a.y1.min(b.y1) - a.y0.max(b.y0)));
+        (dx > 1e-6 && dy.abs() < 1e-6) || (dy > 1e-6 && dx.abs() < 1e-6)
+    };
+    let abutting =
+        (0..cells.len()).filter(|&i| (0..cells.len()).any(|j| j != i && touches(&cells[i], &cells[j]))).count();
+    2 * abutting >= cells.len()
+}
+
 /// Two crossing segments, each `(contour, segment)`.
 type Crossing = ((usize, usize), (usize, usize));
 
@@ -592,6 +631,9 @@ fn offset_handles(
 ) -> (Point, Point) {
     let (e0, e1, e2) = (c1 - p0, c2 - c1, p3 - c2);
     let tiny = 1e-6;
+    // A handle much longer than the curve it belongs to is the intersection of two nearly parallel
+    // offset edges running away (the tiny rounded corner of a stem end): fall back to scaling.
+    let reach = HANDLE_CHORD_LIMIT * (q3 - q0).hypot() + 2.0;
     let chord = p3 - p0;
     let fallback_scale = {
         let l = chord.hypot();
@@ -611,7 +653,10 @@ fn offset_handles(
                 let u = (q - q0).cross(d1) / den;
                 let cand = q0 + e0 * u;
                 let hv = cand - q0;
-                if hv.dot(e0) > 0.05 * hv.hypot() * e0.hypot() && hv.hypot() < 4.0 * e0.hypot() + 4.0 * g0.abs() {
+                if hv.dot(e0) > 0.05 * hv.hypot() * e0.hypot()
+                    && hv.hypot() < 4.0 * e0.hypot() + 4.0 * g0.abs()
+                    && hv.hypot() <= reach
+                {
                     res = Some(cand);
                 }
             }
@@ -629,7 +674,10 @@ fn offset_handles(
                 let w = (q - q3).cross(d1) / den;
                 let cand = q3 + e2 * w;
                 let hv = q3 - cand;
-                if hv.dot(e2) > 0.05 * hv.hypot() * e2.hypot() && hv.hypot() < 4.0 * e2.hypot() + 4.0 * g3.abs() {
+                if hv.dot(e2) > 0.05 * hv.hypot() * e2.hypot()
+                    && hv.hypot() < 4.0 * e2.hypot() + 4.0 * g3.abs()
+                    && hv.hypot() <= reach
+                {
                     res = Some(cand);
                 }
             }
@@ -799,6 +847,11 @@ pub fn grow_glyph(base: &[Contour], p: &GrowParams, lv: &Levels) -> Grown {
 
 /// One growth attempt: the outline and the largest height error left after the heights were held.
 fn grow_once(base: &[Contour], p: &GrowParams, lv: &Levels) -> (Grown, f64) {
+    if p.growth.abs() >= 1e-9 && is_tiled(base) {
+        // Pixel and bitmap fonts: the weight of such a design is the size of its cells, and an offset
+        // of every cell would pull the grid apart (or overlap it) instead of making strokes lighter.
+        return (Grown { contours: base.to_vec(), clamped: true, coverage: 0.0, held: true }, 0.0);
+    }
     if base.is_empty() || p.growth.abs() < 1e-9 {
         return (Grown { contours: base.to_vec(), clamped: false, coverage: 1.0, held: false }, 0.0);
     }
@@ -1047,6 +1100,29 @@ mod tests {
         let thin =
             grow_glyph(&[rect(300.0, 0.0, 380.0, 600.0), rect(100.0, 520.0, 580.0, 600.0)], &params(-20.0), &lv());
         assert!(!thin.held && thin.coverage > 0.98, "thin coverage {}", thin.coverage);
+    }
+
+    /// Pixel letters (equal abutting cells) are not offset cell by cell; stroke letters drawn as
+    /// rectangles of different sizes are.
+    #[test]
+    fn tiles_are_held_but_blocky_strokes_grow() {
+        let cell = |x: f64, y: f64| rect(x, y, x + 100.0, y + 100.0);
+        let h: Vec<Contour> = (0..7)
+            .map(|r| cell(0.0, r as f64 * 100.0))
+            .chain((0..7).map(|r| cell(200.0, r as f64 * 100.0)))
+            .chain([cell(100.0, 300.0)])
+            .collect();
+        assert!(is_tiled(&h));
+        let g = grow_glyph(&h, &params(-14.0), &lv());
+        assert!(g.held && g.coverage == 0.0);
+        let blocky = vec![
+            rect(0.0, 0.0, 80.0, 700.0),
+            rect(80.0, 0.0, 400.0, 80.0),
+            rect(80.0, 310.0, 300.0, 390.0),
+            rect(80.0, 620.0, 400.0, 700.0),
+        ];
+        assert!(!is_tiled(&blocky));
+        assert!(!grow_glyph(&blocky, &params(10.0), &lv()).held);
     }
 
     #[test]
