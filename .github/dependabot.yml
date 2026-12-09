@@ -1,29 +1,37 @@
 version: 2
+
+# Volume policy: at most one routine PR plus one "major" PR per ecosystem per week.
+#  * `directories` lets one group span both Cargo workspaces, so a crate shared by the CLI
+#    workspace and the desktop app (sha2, brotli, toml ...) arrives as ONE PR with both
+#    lockfiles updated, instead of a root PR and a desktop PR that must land together.
+#  * minor/patch updates are one grouped PR; major updates are grouped separately so a breaking
+#    change never hides inside a routine bump and can be deferred or ignored on its own.
+#  * `cooldown` skips releases younger than a week (yanked/broken releases are usually caught by
+#    then) and keeps security updates unaffected.
 updates:
+  # CLI workspace + the Tauri app (its own Cargo workspace, own lockfile).
   - package-ecosystem: cargo
-    directory: /
+    directories:
+      - /
+      - /apps/desktop/src-tauri
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+      day: monday
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
     groups:
       rust-minor-and-patch:
+        patterns: ["*"]
         update-types: [minor, patch]
+      rust-major:
+        patterns: ["*"]
+        update-types: [major]
     commit-message:
       prefix: "deps"
 
-  # The Tauri app is its own Cargo workspace.
-  - package-ecosystem: cargo
-    directory: /apps/desktop/src-tauri
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    groups:
-      tauri-minor-and-patch:
-        update-types: [minor, patch]
-    commit-message:
-      prefix: "deps(desktop)"
-
   # Workflows and the local composite actions (Dependabot only scans composites listed explicitly).
+  # Actions are pinned to full commit SHAs with a `# vX.Y.Z` comment; Dependabot rewrites both.
   - package-ecosystem: github-actions
     directories:
       - /
@@ -31,5 +39,12 @@ updates:
       - /.github/actions/linux-deps
     schedule:
       interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
     commit-message:
       prefix: "ci"
