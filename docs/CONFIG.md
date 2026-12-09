@@ -25,7 +25,7 @@ Rules that apply to the whole file:
   baseline at 0). "SVG units" are the user units of each file's `viewBox`.
 
 Contents: [top level](#top-level) · [`[input]`](#input) · [`[input.limits]`](#inputlimits) · [`[names]`](#names) · [`[style]`](#style) ·
-[`[metrics]`](#metrics) · [`[features]`](#features) · [`[output]`](#output) · [`[web]`](#web) ·
+[`[metrics]`](#metrics) · [`[spacing]`](#spacing) · [`[[kerning]]`](#kerning-manual-pairs) · [`[features]`](#features) · [`[output]`](#output) · [`[web]`](#web) ·
 [`[glyphs]`](#glyphs-per-glyph-overrides) · [full example](#full-annotated-example)
 
 ## Top level
@@ -183,6 +183,64 @@ side_bearing = 50
 # space_width = 250
 ```
 
+## `[spacing]`
+
+Side bearings and kerning: how much room each glyph gets on either side, and how letter pairs such as
+`AV` or `T.` are pulled together. By default MyFonty spaces every glyph optically and writes a GPOS
+`kern` feature; the algorithms and their limits are explained in [SPACING.md](SPACING.md). Every key is
+optional, and a font built with an older MyFonty simply gains this behaviour.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `mode` | `"auto"` \| `"uniform"` \| `"keep"` | `"auto"` | `auto`: optical, area-based side bearings measured per glyph, so round letters sit closer than straight ones and the rhythm of a line of text is even. `uniform`: the same `metrics.side_bearing` for every glyph (the behaviour before this section existed). `keep`: keep the bearings of your artboard exactly (frame-mode artwork where you drew the spacing yourself). CLI: `--spacing`. |
+| `looseness` | float 0.3-3 | `1.0` | Overall spacing for `auto`: `1.0` normal text, `1.2` looser (small sizes, display tracking), `0.85` tighter. Outside 0.3-3 is a configuration error. CLI: `--looseness`. |
+| `depth` | float 0-60 | `15` | How far into open shapes (the mouth of `C`, `E`, `T`, `V`, `A`) the spacing probe may reach, as a percentage of the x-height. 10-25 suits most alphabets; 0 spaces by the outer silhouette only. CLI: `--depth`. |
+| `tracking` | integer | `0` | Font units added to **both** side bearings of every glyph after auto-spacing (so a pair gains twice this). Negative values tighten. CLI: `--tracking`. |
+| `kerning` | `"auto"` \| `"off"` | `"auto"` | `auto` generates pair kerning (GPOS `kern`, also `<hkern>` in the SVG font). `off` writes no automatic pairs; your `[[kerning]]` pairs are still written. CLI: `--kerning`. |
+| `kern_threshold` | integer | `6` | Automatic pairs smaller than this many font units are dropped (keeps the font small and the table readable). CLI: `--kern-threshold`. |
+| `kern_limit` | integer | `300` | Automatic pairs are clamped to this many font units; `0` means no clamp. CLI: `--kern-limit`. |
+
+```toml
+[spacing]
+mode = "auto"
+looseness = 1.1      # a little airier than normal
+depth = 15
+tracking = 0
+kerning = "auto"
+kern_threshold = 6
+kern_limit = 300
+```
+
+The desktop app has the same settings under **Settings > Spacing & kerning**, with a live preview strip.
+Per-glyph overrides of the bearings are the `lsb` and `rsb` keys of [`[glyphs]`](#glyphs-per-glyph-overrides).
+
+## `[[kerning]]` (manual pairs)
+
+Manual pairs are a list of tables. They win over automatic kerning for the same pair and are written
+even with `spacing.kerning = "off"`, so they are the way to fix one pair or to kern entirely by hand.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `left` | string | The left glyph: a character (`"A"`), a codepoint (`"U+0056"`) or a glyph name (`"period"`), the same forms a file stem accepts. |
+| `right` | string | The right glyph, same forms. |
+| `value` | integer | Font units added to the advance of the left glyph: negative pulls the pair closer (`-60`), positive opens it. |
+
+```toml
+[[kerning]]
+left = "A"
+right = "V"
+value = -60
+
+[[kerning]]
+left = "T"
+right = "period"
+value = -40
+```
+
+A pair naming a glyph that is not in the font is reported as a warning (the `MF060`-`MF063` diagnostics are listed in
+[SPACING.md](SPACING.md)) and skipped. On the command line add pairs with the repeatable `--kern LEFT,RIGHT=VALUE`; they are added to
+the pairs from the file, and a pair given again replaces the file's value.
+
 ## `[features]`
 
 | Key | Type | Default | Meaning |
@@ -262,8 +320,16 @@ seems to have no effect, check the spelling of the stem with `myfonty scan`.
 | `bottom` | float | automatic | Where the **ink bottom** sits relative to the baseline, in **SVG units** (the glyph's own `viewBox` units, scaled with everything else): `0` on the baseline, `-24` for a descender reaching 24 units below it, `+19` for a hyphen floating above it. Forces tight placement for this glyph, even in a frame set. |
 | `align` | string | automatic | Pick a named placement class instead of the automatic one: `baseline`, `top-xheight`, `top-cap`, `axis`, `dash`, `comma`, `semicolon`, `underscore`, `span`, `center-cap`, `round-cap`, `round-xheight`, `top-same-as:<char>` ... The full list and the rules are in [PLACEMENT.md](PLACEMENT.md). An unknown name is a warning (`MF032`) and falls back to automatic. |
 | `scale` | float | `1.0` | Extra multiplier on top of the global scale for this glyph only (for example `1.1` for an optically small symbol). |
+| `lsb` | float | automatic | Left side bearing in **font units**: the space between the origin and the left edge of the ink. Replaces the value from [`[spacing]`](#spacing); the advance changes with it. A fixed `advance` still wins. |
+| `rsb` | float | automatic | Right side bearing in **font units**: the space between the right edge of the ink and the advance. Replaces the automatic value. |
 
 When both `bottom` and `align` are set, `bottom` wins.
+
+```toml
+[glyphs."A"]            # tighter on the left than the optical spacing chose
+lsb = 12
+rsb = 20
+```
 
 ## Full annotated example
 
@@ -324,6 +390,21 @@ side_bearing = 50
 # space_width = 250
 tolerance = 0.5
 
+[spacing]
+mode = "auto"             # auto | uniform | keep
+looseness = 1.0           # 0.3 - 3
+depth = 15                # 0 - 60 (percent of the x-height)
+tracking = 0
+kerning = "auto"          # auto | off
+kern_threshold = 6
+kern_limit = 300
+
+# Manual kerning pairs (font units, negative = closer).
+[[kerning]]
+left = "A"
+right = "V"
+value = -60
+
 [features]
 ligatures = true
 alternates = true
@@ -357,6 +438,10 @@ ignore = true
 
 [glyphs."U+0069"]         # i.svg: a wider advance than the automatic one
 advance = 320
+
+[glyphs."U+0041"]         # A: override the automatic side bearings (font units)
+lsb = 12
+rsb = 20
 ```
 
 ## See also
@@ -364,5 +449,5 @@ advance = 320
 * [PROJECT-FILE.md](PROJECT-FILE.md) - file formats, versioning, relative paths, metadata review, version bump
 * [USAGE.md](USAGE.md) - quick start and CI examples
 * [CLI.md](CLI.md) - every command-line flag
-* [GLYPH-NAMING.md](GLYPH-NAMING.md), [PLACEMENT.md](PLACEMENT.md) - what the settings act on
+* [GLYPH-NAMING.md](GLYPH-NAMING.md), [PLACEMENT.md](PLACEMENT.md), [SPACING.md](SPACING.md) - what the settings act on
 * [TROUBLESHOOTING.md](TROUBLESHOOTING.md) - when the result is not what you expected

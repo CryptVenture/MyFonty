@@ -2,7 +2,7 @@
 // Defaults are NOT here; they come from the backend (`get_default_config`) so the model stays the
 // only source of truth. Paths address fields of the Config JSON exactly as the model serialises it.
 //
-// Field types: text | textarea | opt-text | number | opt-number | bool | select | cards | scale | dir | formats
+// Field types: text | textarea | opt-text | number | opt-number | bool | select | cards | slider | scale | dir | formats
 
 const I16 = 32767;
 
@@ -94,6 +94,31 @@ export const SECTIONS = [
     ],
   },
   {
+    id: 'spacing', title: 'Spacing & kerning',
+    blurb: 'How much room each glyph gets on either side, and how pairs such as A and V are pulled together.',
+    custom: 'spacing',
+    groups: [
+      { title: 'Spacing', fields: [
+        { path: 'spacing.mode', label: 'Side bearings', type: 'cards', wide: true, options: [
+          { value: 'auto', label: 'Auto', help: 'MyFonty measures every glyph and sets its side bearings so letters look evenly spaced. Best for most fonts.' },
+          { value: 'uniform', label: 'Uniform', help: 'Every glyph gets the same space on each side (Metrics, side bearing). Predictable, but narrow letters can look loose.' },
+          { value: 'keep', label: 'Keep', help: 'Use the spacing already drawn in your SVG files. Choose this when you spaced the artwork yourself.' },
+        ] },
+        { path: 'spacing.looseness', label: 'Looseness', type: 'slider', min: 0.3, max: 3, step: 0.05, unit: '×', help: 'Scales the automatic spacing. 1 is normal; below 1 sets text tighter, above 1 looser.' },
+        { path: 'spacing.depth', label: 'Sampling depth', type: 'number', min: 0, max: 60, step: 1, unit: '% of x-height', help: 'How far into the letter shape the automatic spacing looks. Higher values let neighbouring letters tuck closer into open shapes such as C or T.' },
+        { path: 'spacing.tracking', label: 'Tracking', type: 'number', int: true, min: -I16, max: I16, unit: 'units', help: 'Added to both side bearings of every glyph. Positive spreads the font out, negative tightens it.' },
+      ] },
+      { title: 'Kerning', fields: [
+        { path: 'spacing.kerning', label: 'Automatic kerning', type: 'select', options: [
+          { value: 'auto', label: 'Automatic pairs (measured)' },
+          { value: 'off', label: 'Off (only your manual pairs)' },
+        ], help: 'Automatic kerning measures the gap between common letter pairs and adjusts the outliers.' },
+        { path: 'spacing.kern_threshold', label: 'Smallest adjustment', type: 'number', int: true, min: 0, max: 65535, unit: 'units', help: 'Pairs that would move less than this are skipped, which keeps the font small.' },
+        { path: 'spacing.kern_limit', label: 'Largest adjustment', type: 'number', int: true, min: 0, max: 65535, unit: 'units', help: 'No automatic pair may move more than this. 0 means no limit.' },
+      ] },
+    ],
+  },
+  {
     id: 'features', title: 'Features',
     blurb: 'OpenType substitutions built from special file names.',
     groups: [{ title: 'Substitutions', fields: [
@@ -162,6 +187,8 @@ export const GLYPH_FIELDS = [
   { key: 'align', label: 'Align', type: 'text', list: 'align-classes', placeholder: 'Automatic', help: 'Placement class for tight mode.' },
   { key: 'bottom', label: 'Bottom', type: 'number', step: 0.5, unit: 'SVG units', help: 'How far the ink sits below the baseline (positive is lower).' },
   { key: 'advance', label: 'Advance', type: 'number', int: true, min: 0, max: 65535, unit: 'units' },
+  { key: 'lsb', label: 'Left bearing', type: 'number', int: true, min: -I16, max: I16, unit: 'units', bearing: true, help: 'Space before the ink. Empty is automatic.' },
+  { key: 'rsb', label: 'Right bearing', type: 'number', int: true, min: -I16, max: I16, unit: 'units', bearing: true, help: 'Space after the ink. Empty is automatic.' },
   { key: 'scale', label: 'Scale', type: 'number', min: 0.01, max: 100, step: 0.01, unit: '×', help: 'Multiplies the global scale for this glyph.' },
 ];
 

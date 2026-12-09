@@ -1,6 +1,6 @@
 //! Tables shared by the TrueType and CFF writers, plus the sfnt container.
 //!
-//! [`common_tables`] builds `head hhea hmtx cmap name OS/2 post` (+ `GSUB`) once for both
+//! [`common_tables`] builds `head hhea hmtx cmap name OS/2 post` (+ `GSUB`, `GPOS`, `kern`) once for both
 //! flavours; `truetype.rs` adds `glyf loca maxp gasp prep`, `opentype.rs` adds `CFF ` and
 //! `maxp` ([`maxp_cff`]). [`assemble`] writes the final byte stream.
 //!
@@ -30,6 +30,7 @@ use write_fonts::{
     types::{FWord, Fixed, GlyphId, LongDateTime, NameId, Tag, UfWord},
 };
 
+use crate::gpos::build_kerning;
 use crate::os2_data::{CODE_PAGES, UNICODE_RANGES};
 
 /// Outline flavour of the sfnt being written.
@@ -666,7 +667,7 @@ fn build_gsub(font: &Font) -> Result<Option<(Vec<u8>, u16)>> {
 // ---------------------------------------------------------------------------------------------
 
 /// Build `head hhea hmtx cmap name OS/2 post` (+ `GSUB` when the font has ligature or alternate
-/// glyphs) from the original outlines.
+/// glyphs, `GPOS` when it has kerning pairs, and legacy `kern` for TrueType) from the original outlines.
 ///
 /// Excludes `maxp`, `glyf`, `loca`, `gasp`, `prep` and `CFF `. Tables are returned sorted by tag.
 /// Ligature glyphs whose component characters are not mapped are skipped. Errors on an empty
@@ -786,7 +787,14 @@ pub fn common_tables_with_bounds(font: &Font, flavor: Flavor, bounds: &[Option<G
 
     // --- GSUB -----------------------------------------------------------------------------
     let gsub = build_gsub(font)?;
-    let max_context = gsub.as_ref().map_or(1, |(_, c)| *c);
+    let mut max_context = gsub.as_ref().map_or(1, |(_, c)| *c);
+
+    // --- GPOS kern (+ legacy kern for TrueType) ---------------------------------------------
+    // A pair adjustment looks at two glyphs, so it raises usMaxContext to at least 2.
+    let kerning = build_kerning(font, flavor)?;
+    if kerning.is_some() {
+        max_context = max_context.max(2);
+    }
 
     // --- OS/2 -----------------------------------------------------------------------------
     let nonzero: Vec<u32> = advances.iter().filter(|a| **a > 0).map(|a| *a as u32).collect();
@@ -886,6 +894,12 @@ pub fn common_tables_with_bounds(font: &Font, flavor: Flavor, bounds: &[Option<G
     ];
     if let Some((g, _)) = gsub {
         tables.push((*b"GSUB", g));
+    }
+    if let Some(k) = kerning {
+        tables.push((*b"GPOS", k.gpos));
+        if let Some(kern) = k.kern {
+            tables.push((*b"kern", kern));
+        }
     }
     tables.sort_by_key(|(t, _)| *t);
     Ok(tables)
@@ -1007,6 +1021,7 @@ mod tests {
 
     fn font_with(names: FontNames, style: StyleConfig) -> Font {
         Font {
+            kerning: Vec::new(),
             names,
             style,
             metrics: FontMetrics {

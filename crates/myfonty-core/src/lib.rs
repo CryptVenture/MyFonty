@@ -39,10 +39,23 @@ pub struct GlyphPreview {
     pub codepoints: Vec<u32>,
     pub generated: bool,
     pub advance: u16,
+    /// Left side bearing in font units (ink `xMin`; 0 for glyphs without ink).
+    pub lsb: i32,
+    /// Right side bearing in font units (`advance - xMax`; 0 for glyphs without ink).
+    pub rsb: i32,
     /// SVG path data in font units, **y already flipped** (y-down) so it can be dropped into
     /// `<path d>` inside a `viewBox="0 -ascent advance em"` box.
     pub path_d: String,
     pub source: Option<PathBuf>,
+}
+
+/// One kerning pair of the previewed font; `left` / `right` are glyph names (`GlyphPreview::name`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KernPairPreview {
+    pub left: String,
+    pub right: String,
+    /// Font units added to the left glyph's advance (negative = tighter).
+    pub value: i16,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -54,24 +67,47 @@ pub struct Preview {
     pub cap_height: i16,
     pub x_height: i16,
     pub glyphs: Vec<GlyphPreview>,
+    /// Every kerning pair the build would write (automatic ones merged with `[[kerning]]`).
+    pub kerning: Vec<KernPairPreview>,
+    /// `kerning.len()`, so front ends can show the count without walking the list.
+    pub kerning_count: usize,
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// `(lsb, rsb)` of a glyph in font units, derived from its outline bounds and advance.
+fn side_bearings(g: &Glyph) -> (i32, i32) {
+    match g.bounds() {
+        Some(b) => ((b.x0).round() as i32, (f64::from(g.advance) - b.x1).round() as i32),
+        None => (0, 0),
+    }
+}
+
 pub fn preview(cfg: &Config) -> Result<Preview> {
+    validate_spacing(cfg)?;
     let r = myfonty_import::import(cfg, &NullSink)?;
     let f = &r.font;
     let flip = kurbo::Affine::FLIP_Y;
     let glyphs = f
         .glyphs
         .iter()
-        .map(|g| GlyphPreview {
-            name: g.name.clone(),
-            codepoints: g.codepoints.iter().map(|c| *c as u32).collect(),
-            generated: g.kind == GlyphKind::Generated,
-            advance: g.advance,
-            path_d: (flip * &g.outline).to_svg(),
-            source: g.source.clone(),
+        .map(|g| {
+            let (lsb, rsb) = side_bearings(g);
+            GlyphPreview {
+                name: g.name.clone(),
+                codepoints: g.codepoints.iter().map(|c| *c as u32).collect(),
+                generated: g.kind == GlyphKind::Generated,
+                advance: g.advance,
+                lsb,
+                rsb,
+                path_d: (flip * &g.outline).to_svg(),
+                source: g.source.clone(),
+            }
         })
+        .collect();
+    let kerning: Vec<KernPairPreview> = f
+        .kerning
+        .iter()
+        .map(|k| KernPairPreview { left: k.left.clone(), right: k.right.clone(), value: k.value })
         .collect();
     Ok(Preview {
         family: f.names.family.clone(),
@@ -81,6 +117,8 @@ pub fn preview(cfg: &Config) -> Result<Preview> {
         cap_height: f.metrics.cap_height,
         x_height: f.metrics.x_height,
         glyphs,
+        kerning_count: kerning.len(),
+        kerning,
         diagnostics: r.diagnostics,
     })
 }
@@ -95,6 +133,8 @@ pub struct BuildReport {
     /// (see [`apply_version_bump`]); `build()` itself never changes it.
     pub new_version: Option<String>,
     pub glyph_count: usize,
+    /// Number of kerning pairs written to the font (automatic + manual; 0 = no `kern` feature).
+    pub kerning_pairs: usize,
     pub output_dir: PathBuf,
     pub artifacts: Vec<Artifact>,
     pub diagnostics: Vec<Diagnostic>,
@@ -130,10 +170,60 @@ fn validate_tolerance(t: f32) -> Result<()> {
 
 const MAX_TOLERANCE: f32 = 10.0;
 
+/// Accepted `spacing.looseness` range.
+pub const LOOSENESS_RANGE: std::ops::RangeInclusive<f32> = 0.3..=3.0;
+/// Accepted `spacing.depth` range (percent of the x-height).
+pub const DEPTH_RANGE: std::ops::RangeInclusive<f32> = 0.0..=60.0;
+
+/// Range-check the spacing settings and the manual kerning pairs. Every front end (CLI, desktop,
+/// `build()` itself) shares this so a bad value is a configuration error, never an odd-looking font.
+pub fn validate_spacing(cfg: &Config) -> Result<()> {
+    let s = &cfg.spacing;
+    if !(s.looseness.is_finite() && LOOSENESS_RANGE.contains(&s.looseness)) {
+        return Err(Error::Config(format!(
+            "spacing.looseness must be between {} and {} (got {})",
+            LOOSENESS_RANGE.start(),
+            LOOSENESS_RANGE.end(),
+            s.looseness
+        )));
+    }
+    if !(s.depth.is_finite() && DEPTH_RANGE.contains(&s.depth)) {
+        return Err(Error::Config(format!(
+            "spacing.depth must be between {} and {} (got {})",
+            DEPTH_RANGE.start(),
+            DEPTH_RANGE.end(),
+            s.depth
+        )));
+    }
+    for (i, k) in cfg.kerning.iter().enumerate() {
+        if k.left.trim().is_empty() || k.right.trim().is_empty() {
+            return Err(Error::Config(format!("kerning[{i}]: `left` and `right` must not be empty")));
+        }
+    }
+    for (stem, g) in &cfg.glyphs {
+        for (name, v) in [("lsb", g.lsb), ("rsb", g.rsb)] {
+            if v.is_some_and(|v| !v.is_finite()) {
+                return Err(Error::Config(format!("glyphs.{stem}.{name} must be a finite number")));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// True when a TrueType flavour is requested and the legacy `kern` table has to be skipped.
+fn need_ttf_kern_note(cfg: &Config, font: &myfonty_model::Font) -> bool {
+    let ttf_based =
+        [Format::Ttf, Format::Woff, Format::Woff2, Format::Eot].iter().any(|f| cfg.output.formats.contains(f));
+    ttf_based
+        && font.kerning.len() > myfonty_sfnt::LEGACY_KERN_MAX_PAIRS
+        && myfonty_sfnt::kerning_stats(font, myfonty_sfnt::Flavor::TrueType).is_ok_and(|s| s.legacy_kern_skipped)
+}
+
 /// Full pipeline: import -> sfnt -> web formats -> write files.
 pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
     output::validate_basename(cfg.output.basename.as_deref())?;
     validate_tolerance(cfg.metrics.tolerance)?;
+    validate_spacing(cfg)?;
     progress(sink, Stage::Import, 0, 1, "Importing SVG glyphs");
     let imported = myfonty_import::import(cfg, sink)?;
     let mut diagnostics = imported.diagnostics;
@@ -141,6 +231,17 @@ pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
     diagnostics.extend(metadata_advice(cfg));
     fail_on_errors(cfg, &diagnostics)?;
     let font = imported.font;
+    if need_ttf_kern_note(cfg, &font) {
+        diagnostics.push(Diagnostic::info(
+            "MF064",
+            format!(
+                "{} kerning pairs exceed the {} that the legacy `kern` table can hold; the TrueType font keeps \
+                 its GPOS `kern` feature only (modern browsers and OS text engines use GPOS)",
+                font.kerning.len(),
+                myfonty_sfnt::LEGACY_KERN_MAX_PAIRS
+            ),
+        ));
+    }
     let base = font.file_basename(cfg.output.basename.as_deref());
 
     let wants = |f: Format| cfg.output.formats.contains(&f);
@@ -241,6 +342,7 @@ pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
         version: cfg.names.version.clone(),
         new_version: None,
         glyph_count: font.glyphs.len(),
+        kerning_pairs: font.kerning.len(),
         output_dir: out.clone(),
         artifacts,
         diagnostics,

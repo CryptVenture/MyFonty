@@ -62,6 +62,7 @@ pub fn font() -> Font {
     notdef.kind = GlyphKind::Generated;
 
     Font {
+        kerning: Vec::new(),
         names,
         style: StyleConfig { weight: 700, width: 5, italic: true, italic_angle: -10.0 },
         metrics: FontMetrics {

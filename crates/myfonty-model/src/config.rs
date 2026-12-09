@@ -29,9 +29,13 @@ pub struct Config {
     pub names: FontNames,
     pub style: StyleConfig,
     pub metrics: MetricsConfig,
+    /// Side-bearing and kerning generation (see docs/SPACING.md).
+    pub spacing: SpacingConfig,
     pub features: FeatureConfig,
     pub output: OutputConfig,
     pub web: WebConfig,
+    /// Manual kerning pairs; they win over automatic kerning. TOML: `[[kerning]]`.
+    pub kerning: Vec<KernOverride>,
     /// Per-glyph overrides keyed by the SVG file stem (e.g. `"U+0067"`, `"g"`).
     pub glyphs: BTreeMap<String, GlyphOverride>,
     /// Promote warnings to errors.
@@ -47,9 +51,11 @@ impl Default for Config {
             names: FontNames::default(),
             style: StyleConfig::default(),
             metrics: MetricsConfig::default(),
+            spacing: SpacingConfig::default(),
             features: FeatureConfig::default(),
             output: OutputConfig::default(),
             web: WebConfig::default(),
+            kerning: Vec::new(),
             glyphs: BTreeMap::new(),
             strict: false,
         }
@@ -394,6 +400,76 @@ pub struct GlyphOverride {
     pub align: Option<String>,
     /// Extra multiplier applied to the global scale.
     pub scale: Option<f32>,
+    /// Left side bearing in font units; replaces the automatic value.
+    pub lsb: Option<f32>,
+    /// Right side bearing in font units; replaces the automatic value.
+    pub rsb: Option<f32>,
+}
+
+/// How side bearings (the space either side of each glyph) and kerning pairs are produced.
+/// Defaults give optically even spacing; see docs/SPACING.md.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpacingConfig {
+    /// `auto`: optical, area-based side bearings per glyph (best practice, default).
+    /// `uniform`: the same `metrics.side_bearing` for every glyph (the old behaviour).
+    /// `keep`: keep the designer's artboard bearings exactly (frame-mode artwork).
+    pub mode: SpacingMode,
+    /// Overall looseness multiplier for `auto` (1.0 = normal text, 1.2 = looser, 0.85 = tighter).
+    pub looseness: f32,
+    /// How far into concave shapes (the open side of `C`, `E`, `T`, `V`...) the spacing probe may
+    /// reach, as a percentage of the x-height. Typical 10-25.
+    pub depth: f32,
+    /// Units added to BOTH side bearings of every glyph after auto-spacing (global tracking).
+    pub tracking: i16,
+    /// Generate pair kerning (GPOS `kern`) automatically.
+    pub kerning: KerningMode,
+    /// Automatic pairs smaller than this many units are dropped.
+    pub kern_threshold: u16,
+    /// Automatic pairs are clamped to this many units (0 = no clamp).
+    pub kern_limit: u16,
+}
+
+impl Default for SpacingConfig {
+    fn default() -> Self {
+        Self {
+            mode: SpacingMode::Auto,
+            looseness: 1.0,
+            depth: 15.0,
+            tracking: 0,
+            kerning: KerningMode::Auto,
+            kern_threshold: 6,
+            kern_limit: 300,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpacingMode {
+    #[default]
+    Auto,
+    Uniform,
+    Keep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KerningMode {
+    #[default]
+    Auto,
+    /// No automatic kerning (manual `[[kerning]]` pairs are still written).
+    Off,
+}
+
+/// A manual kerning pair. `left` / `right` accept anything a file stem accepts: a character
+/// (`"A"`), `"U+0056"`, or a glyph name (`"period"`). `value` is in font units (negative = closer).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KernOverride {
+    pub left: String,
+    pub right: String,
+    pub value: i16,
 }
 
 #[cfg(test)]

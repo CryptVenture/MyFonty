@@ -6,8 +6,11 @@ use std::path::PathBuf;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand, ValueHint};
 use clap_complete::Shell;
-use myfonty_core::ProjectFormat;
-use myfonty_model::{BumpKind, ConflictPolicy, FontDisplay, Format, HorizontalMode, ScaleMode, VerticalMode};
+use myfonty_core::{DEPTH_RANGE, LOOSENESS_RANGE, ProjectFormat};
+use myfonty_model::{
+    BumpKind, ConflictPolicy, FontDisplay, Format, HorizontalMode, KernOverride, KerningMode, ScaleMode, SpacingMode,
+    VerticalMode,
+};
 use serde::de::IntoDeserializer;
 use serde::de::value::{Error as DeError, StrDeserializer};
 
@@ -376,6 +379,34 @@ pub struct ConfigArgs {
     #[arg(long, value_name = "UNITS", help_heading = "Metrics")]
     pub tolerance: Option<f32>,
 
+    // ---- spacing & kerning --------------------------------------------------------------------
+    /// How side bearings are set: `auto` (optical, default), `uniform` (`--side-bearing` everywhere)
+    /// or `keep` (your artboard bearings).
+    #[arg(long, value_name = "MODE", help_heading = "Spacing & kerning", value_parser = enum_parser::<SpacingMode>(&["auto", "uniform", "keep"]))]
+    pub spacing: Option<SpacingMode>,
+    /// Overall spacing for `--spacing auto`, 0.3..=3 (1 = normal, 1.2 = looser, 0.85 = tighter).
+    #[arg(long, value_name = "N", help_heading = "Spacing & kerning", value_parser = parse_looseness)]
+    pub looseness: Option<f32>,
+    /// How far spacing probes reach into open shapes (C, E, T, V), 0..=60 percent of the x-height.
+    #[arg(long, value_name = "PERCENT", help_heading = "Spacing & kerning", value_parser = parse_depth)]
+    pub depth: Option<f32>,
+    /// Font units added to both side bearings of every glyph (global tracking; may be negative).
+    #[arg(long, value_name = "UNITS", help_heading = "Spacing & kerning", allow_negative_numbers = true)]
+    pub tracking: Option<i16>,
+    /// Pair kerning: `auto` generates pairs (default), `off` writes only the manual `--kern` pairs.
+    #[arg(long, value_name = "MODE", help_heading = "Spacing & kerning", value_parser = enum_parser::<KerningMode>(&["auto", "off"]))]
+    pub kerning: Option<KerningMode>,
+    /// Drop automatic kerning pairs smaller than this many font units.
+    #[arg(long, value_name = "UNITS", help_heading = "Spacing & kerning")]
+    pub kern_threshold: Option<u16>,
+    /// Clamp automatic kerning pairs to this many font units (0 = no clamp).
+    #[arg(long, value_name = "UNITS", help_heading = "Spacing & kerning")]
+    pub kern_limit: Option<u16>,
+    /// Add a manual kerning pair, e.g. `--kern A,V=-60` or `--kern T,U+002E=-40` (repeatable;
+    /// LEFT and RIGHT are a character, U+XXXX or a glyph name; negative VALUE pulls closer).
+    #[arg(long, value_name = "LEFT,RIGHT=VALUE", help_heading = "Spacing & kerning", action = clap::ArgAction::Append, value_parser = parse_kern)]
+    pub kern: Vec<KernOverride>,
+
     // ---- features -------------------------------------------------------------------------
     /// Build `liga` from ligature files such as f_i.svg (default on).
     #[arg(long, help_heading = "Features", overrides_with = "no_ligatures")]
@@ -468,6 +499,36 @@ fn parse_scale(s: &str) -> Result<ScaleMode, String> {
     }
 }
 
+fn parse_looseness(s: &str) -> Result<f32, String> {
+    match s.parse::<f32>() {
+        Ok(v) if v.is_finite() && LOOSENESS_RANGE.contains(&v) => Ok(v),
+        _ => Err(format!("`{s}` is not a number between {} and {}", LOOSENESS_RANGE.start(), LOOSENESS_RANGE.end())),
+    }
+}
+
+fn parse_depth(s: &str) -> Result<f32, String> {
+    match s.parse::<f32>() {
+        Ok(v) if v.is_finite() && DEPTH_RANGE.contains(&v) => Ok(v),
+        _ => Err(format!("`{s}` is not a number between {} and {}", DEPTH_RANGE.start(), DEPTH_RANGE.end())),
+    }
+}
+
+/// `LEFT,RIGHT=VALUE`: the value follows the last `=`, the glyphs are split at the first `,` (so a
+/// glyph named by a character may itself be `=`, but not `,`; use `U+002C` for a comma).
+fn parse_kern(s: &str) -> Result<KernOverride, String> {
+    let bad = || format!("`{s}` is not LEFT,RIGHT=VALUE (for example `A,V=-60`)");
+    let (pair, value) = s.rsplit_once('=').ok_or_else(bad)?;
+    let (left, right) = pair.split_once(',').ok_or_else(bad)?;
+    let (left, right) = (left.trim(), right.trim());
+    if left.is_empty() || right.is_empty() {
+        return Err(bad());
+    }
+    let value = value.trim().parse::<i16>().map_err(|_| {
+        format!("kerning value `{}` is not a whole number of font units between -32768 and 32767", value.trim())
+    })?;
+    Ok(KernOverride { left: left.into(), right: right.into(), value })
+}
+
 /// Value parser for a kebab-case serde enum from the model: validates against `values` (so
 /// help and completions list them) and converts through the enum's own `Deserialize`.
 fn enum_parser<T>(values: &'static [&'static str]) -> impl TypedValueParser<Value = T>
@@ -508,6 +569,19 @@ mod tests {
             assert!(from_kebab::<FontDisplay>(v).is_ok(), "{v}");
         }
         assert!(from_kebab::<VerticalMode>("sideways").is_err());
+    }
+
+    #[test]
+    fn kern_parser() {
+        let k = parse_kern("A,V=-60").unwrap();
+        assert_eq!((k.left.as_str(), k.right.as_str(), k.value), ("A", "V", -60));
+        let k = parse_kern(" T , U+002E = 40 ").unwrap();
+        assert_eq!((k.left.as_str(), k.right.as_str(), k.value), ("T", "U+002E", 40));
+        let k = parse_kern("=,period=-5").unwrap();
+        assert_eq!((k.left.as_str(), k.right.as_str(), k.value), ("=", "period", -5));
+        for bad in ["AV=-60", "A,V", "A,V=x", "A,V=40000", ",V=1", "A,=1", "="] {
+            assert!(parse_kern(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

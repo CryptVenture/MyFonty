@@ -13,6 +13,8 @@ const DEFAULTS = {
   features: { ligatures: true, alternates: true },
   output: { dir: 'dist', basename: null, formats: ['ttf', 'otf', 'woff', 'woff2'], timestamp: null, bump_version: 'none' },
   web: { css: true, specimen: true, font_display: 'swap', url_prefix: '', unicode_range: false },
+  spacing: { mode: 'auto', looseness: 1.0, depth: 15, tracking: 0, kerning: 'auto', kern_threshold: 6, kern_limit: 300 },
+  kerning: [],
   glyphs: {},
   strict: false,
 };
@@ -27,14 +29,14 @@ const cpOf = (stem) => (stem.startsWith('U+') ? parseInt(stem.slice(2), 16) : st
 const rect = (x, y, w, h) => `M${x} ${y}h${w}v${h}h${-w}Z`;
 const oval = (cx, cy, rx, ry, rev) => `M${cx - rx} ${cy}a${rx} ${ry} 0 1 ${rev ? 1 : 0} ${2 * rx} 0a${rx} ${ry} 0 1 ${rev ? 1 : 0} ${-2 * rx} 0Z`;
 
-function shape(cp, bottomShift = 0) {
+function shape(cp, bottomShift = 0, x = 60) {
   const ch = String.fromCodePoint(cp);
   const desc = 'gjpqy'.includes(ch);
   const lower = /[a-z]/.test(ch);
   const top = lower ? 500 : 700;
   const bot = desc ? -200 : 0;
   const w = 'mw'.includes(ch.toLowerCase()) ? 640 : 'il1'.includes(ch) ? 90 : 460;
-  const x = 60, st = 80;
+  const st = 80;
   const y0 = -top + bottomShift, hh = top - bot;
   let d;
   if ('oOcCeQ0'.includes(ch) || 'aGDS8369'.includes(ch)) d = oval(x + w / 2, y0 + hh / 2, w / 2, hh / 2) + oval(x + w / 2, y0 + hh / 2, w / 2 - st, hh / 2 - st, true);
@@ -42,7 +44,7 @@ function shape(cp, bottomShift = 0) {
   else if ('TtY'.includes(ch)) d = rect(x + w / 2 - st / 2, y0, st, hh) + rect(x, y0, w, st);
   else if ('LEF'.includes(ch)) d = rect(x, y0, st, hh) + rect(x, y0 + hh - st, w, st) + (ch === 'L' ? '' : rect(x, y0, w, st) + rect(x, y0 + hh / 2 - st / 2, w * 0.8, st));
   else d = rect(x, y0, st, hh) + rect(x + w - st, y0, st, hh) + rect(x, y0 + hh / 2 - st / 2, w, st) + (desc ? oval(x + w / 2, y0 + hh * 0.3, w / 2, hh * 0.3) : '');
-  return { d, advance: Math.round(w + 2 * x) };
+  return { d, ink: w };
 }
 
 // Browser-only approximation of myfonty-core's metadata_advice / bump_version (the real ones are Rust).
@@ -74,22 +76,59 @@ const base = (p) => p.split('/').filter(Boolean).pop() || 'Folder';
 
 function makePreview(cfg) {
   const pv = { family: cfg.names.family, units_per_em: 1000, ascent: cfg.metrics.ascent, descent: cfg.metrics.descent, cap_height: cfg.metrics.cap_height, x_height: 500, glyphs: [], diagnostics: [] };
-  pv.glyphs.push({ name: '.notdef', codepoints: [], generated: true, advance: 600, path_d: rect(60, -700, 480, 700) + rect(120, -640, 360, 580), source: null });
-  pv.glyphs.push({ name: 'space', codepoints: [0x20], generated: true, advance: 250, path_d: '', source: null });
+  pv.glyphs.push({ name: '.notdef', codepoints: [], generated: true, advance: 600, lsb: 60, rsb: 60, path_d: rect(60, -700, 480, 700) + rect(120, -640, 360, 580), source: null });
+  pv.glyphs.push({ name: 'space', codepoints: [0x20], generated: true, advance: 250, lsb: 0, rsb: 0, path_d: '', source: null });
   for (const stem of stems) {
     const ov = cfg.glyphs[stem] ?? {};
     if (ov.ignore) continue;
     const cp = cpOf(stem);
     const mapped = cp != null;
-    const s = mapped ? shape(cp, -(ov.bottom ?? 0)) : { d: oval(300, -350, 280, 280) + oval(300, -350, 200, 200, true), advance: 660 };
-    pv.glyphs.push({ name: ov.name || (mapped ? String.fromCodePoint(cp) : stem), codepoints: mapped ? [cp] : [], generated: false, advance: ov.advance ?? s.advance, path_d: s.d, source: `${cfg.input.dir}/${stem}.svg` });
+    // Automatic bearings: base 60 scaled by looseness (auto), fixed 50 (uniform), 60 (keep), plus tracking.
+    const sp = cfg.spacing ?? DEFAULTS.spacing;
+    const auto = Math.round((sp.mode === 'auto' ? 60 * sp.looseness : sp.mode === 'uniform' ? 50 : 60) + sp.tracking);
+    const lsb = ov.lsb ?? auto, rsb = ov.rsb ?? auto;
+    const s = mapped ? shape(cp, -(ov.bottom ?? 0), lsb) : { d: oval(lsb + 280, -350, 280, 280) + oval(lsb + 280, -350, 200, 200, true), ink: 560 };
+    pv.glyphs.push({ name: ov.name || (mapped ? String.fromCodePoint(cp) : stem), codepoints: mapped ? [cp] : [], generated: false, advance: ov.advance ?? (lsb + s.ink + rsb), lsb, rsb, path_d: s.d, source: `${cfg.input.dir}/${stem}.svg` });
   }
+  Object.assign(pv, mockKerning(cfg, pv));
   pv.diagnostics.push(
+    { severity: 'info', code: 'MF060', message: 'Automatic spacing measured 52 glyphs at depth 15% of the x-height', file: null, glyph: null },
+    { severity: 'warning', code: 'MF061', message: 'Spacing mode `keep` found no side bearings in 3 files; their ink touches the artboard edge', file: null, glyph: null },
+    { severity: 'info', code: 'MF062', message: 'Kerning: 118 pairs generated, 9 clamped to kern_limit 300', file: null, glyph: null },
+    { severity: 'warning', code: 'MF063', message: 'Right side bearing of `A` is negative (-12); neighbours will overlap it', file: null, glyph: 'A' },
     { severity: 'warning', code: 'MF013', message: '`logo.svg` has no Unicode mapping; kept unencoded', file: `${cfg.input.dir}/logo.svg`, glyph: null },
     { severity: 'info', code: 'MF030', message: 'Vertical mode resolved to tight (62% share one viewBox height)', file: null, glyph: null },
     { severity: 'warning', code: 'MF021', message: 'Gradient fill flattened to its first stop', file: `${cfg.input.dir}/U+0047.svg`, glyph: null },
   );
   return pv;
+}
+
+// Synthetic kerning: classic pairs plus a generated grid, then the manual pairs (which win).
+function mockKerning(cfg, pv) {
+  const sp = cfg.spacing ?? DEFAULTS.spacing;
+  const byName = new Map(pv.glyphs.map((g) => [g.name, g]));
+  const resolve = (t) => {
+    const cp = /^U\+[0-9a-f]{4,6}$/i.test(t) ? parseInt(t.slice(2), 16) : Array.from(t).length === 1 ? t.codePointAt(0) : null;
+    return (cp != null && pv.glyphs.find((g) => g.codepoints.includes(cp))?.name) || (byName.has(t) ? t : null);
+  };
+  const pairs = new Map();
+  if (sp.kerning === 'auto') {
+    const lefts = 'AFLPTVWY', rights = 'AOUVWYaceorsuvwy.,';
+    for (const l of lefts) for (const r of rights) {
+      if (!byName.has(l) || !byName.has(r)) continue;
+      let v = -Math.round(((l.charCodeAt(0) * 7 + r.charCodeAt(0) * 13) % 17) * 6 * sp.looseness);
+      if (Math.abs(v) < sp.kern_threshold) continue;
+      if (sp.kern_limit) v = Math.max(v, -sp.kern_limit);
+      pairs.set(l + '\0' + r, { left: l, right: r, value: v });
+    }
+    for (const [l, r, v] of [['A', 'V', -85], ['A', 'T', -70], ['T', 'o', -95], ['L', 'T', -80], ['P', 'A', -75]]) if (byName.has(l) && byName.has(r)) pairs.set(l + '\0' + r, { left: l, right: r, value: v });
+  }
+  for (const k of cfg.kerning ?? []) {
+    const l = resolve(k.left), r = resolve(k.right);
+    if (l && r) pairs.set(l + '\0' + r, { left: l, right: r, value: k.value });
+  }
+  const all = [...pairs.values()];
+  return { kerning: all.slice(0, 500), kerning_count: all.length };
 }
 
 function makeScan(cfg) {
@@ -122,7 +161,7 @@ const handlers = {
     const artifacts = config.output.formats.map((f) => ({ file_name: `${base_}.${f}`, format: f, size: sizes[f] }));
     artifacts.push({ file_name: `${base_}.css`, format: null, size: 512 }, { file_name: `${base_}-specimen.html`, format: null, size: 9420 }, { file_name: 'myfonty.json', format: null, size: 700 });
     const new_version = mockBump(config.names.version, config.output.bump_version);
-    return { family: config.names.family, subfamily: 'Regular', version: config.names.version, new_version, glyph_count: 91, output_dir: config.output.dir, artifacts, diagnostics: [...mockAdvice(config), { severity: 'info', code: 'MF100', message: 'OS/2 xAvgCharWidth computed from 90 glyphs', file: null, glyph: null }] };
+    return { family: config.names.family, subfamily: 'Regular', version: config.names.version, new_version, glyph_count: 91, kerning_pairs: 118, output_dir: config.output.dir, artifacts, diagnostics: [...mockAdvice(config), { severity: 'info', code: 'MF100', message: 'OS/2 xAvgCharWidth computed from 90 glyphs', file: null, glyph: null }] };
   },
   metadata_advice: ({ config }) => mockAdvice(config),
   update_project_version: ({ path, version }) => { window.__mockSaved = { path, version }; return null; },

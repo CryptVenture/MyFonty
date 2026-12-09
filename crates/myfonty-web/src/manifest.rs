@@ -25,8 +25,15 @@ struct Manifest<'a> {
     metrics: &'a MetricsOut,
     glyph_count: usize,
     encoded_glyph_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kerning: Option<KerningOut>,
     glyphs: Vec<GlyphOut<'a>>,
     artifacts: Vec<ArtifactOut<'a>>,
+}
+
+#[derive(Serialize)]
+struct KerningOut {
+    pairs: usize,
 }
 
 #[derive(Serialize)]
@@ -165,6 +172,7 @@ pub fn manifest(font: &Font, artifacts: &[Artifact]) -> Result<String> {
         metrics: &metrics,
         glyph_count: font.glyphs.len(),
         encoded_glyph_count: encoded.len(),
+        kerning: Some(crate::svgfont::kerning_pair_count(font)).filter(|n| *n > 0).map(|pairs| KerningOut { pairs }),
         glyphs,
         artifacts,
     };
@@ -215,6 +223,20 @@ mod tests {
         assert_eq!(v["artifacts"][2]["mime"], "font/woff2");
         assert_eq!(v["artifacts"][2]["format"], "woff2");
         assert!(v["artifacts"][0].get("format").is_none());
+    }
+
+    #[test]
+    fn manifest_reports_kerning_pair_count() {
+        let mut font = testfont::font();
+        let v: serde_json::Value = serde_json::from_str(&manifest(&font, &[]).unwrap()).unwrap();
+        assert!(v.get("kerning").is_none());
+        font.kerning = vec![
+            KernPair { left: "A".into(), right: "B".into(), value: -80 },
+            KernPair { left: "B".into(), right: "A".into(), value: -10 },
+            KernPair { left: "ghost".into(), right: "A".into(), value: -10 },
+        ];
+        let v: serde_json::Value = serde_json::from_str(&manifest(&font, &[]).unwrap()).unwrap();
+        assert_eq!(v["kerning"]["pairs"], 2);
     }
 
     #[test]

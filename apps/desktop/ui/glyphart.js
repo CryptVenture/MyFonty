@@ -32,7 +32,15 @@ export function glyphSvg(pv, g, { detail = false } = {}) {
   };
   const guides = (detail ? GUIDES : GUIDES.filter((x) => ['cap', 'xh', 'base'].includes(x.id))).map(line).join('');
   const edges = detail ? `<line class="g-adv" x1="0" x2="0" y1="${-m.asc}" y2="${m.desc}"/><line class="g-adv" x1="${adv}" x2="${adv}" y1="${-m.asc}" y2="${m.desc}"/>` : '';
+  // Side bearings: the advance box is tinted, the two bearings more strongly (detail only).
+  const hasInk = detail && g.path_d && g.lsb != null && g.rsb != null;
+  const lsb = hasInk ? Math.max(0, Math.min(g.lsb, adv)) : 0;
+  const rsb = hasInk ? Math.max(0, Math.min(g.rsb, adv - lsb)) : 0;
+  const box = detail ? `<rect class="g-box" x="0" y="${-m.asc}" width="${adv}" height="${h}"/>` : '';
+  const bearings = hasInk
+    ? `<rect class="g-sb" x="0" y="${-m.asc}" width="${lsb}" height="${h}"/><rect class="g-sb" x="${adv - rsb}" y="${-m.asc}" width="${rsb}" height="${h}"/>`
+    : '';
   const d = safePath(g.path_d);
   const ink = d ? `<path class="g-ink" d="${esc(d)}"/>` : '';
-  return `<svg class="${detail ? 'art art-detail' : 'art'}" viewBox="${x0} ${-m.asc} ${w} ${h}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(g.name)}" focusable="false">${guides}${edges}${ink}</svg>`;
+  return `<svg class="${detail ? 'art art-detail' : 'art'}" viewBox="${x0} ${-m.asc} ${w} ${h}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(g.name)}" focusable="false">${box}${bearings}${guides}${edges}${ink}</svg>`;
 }

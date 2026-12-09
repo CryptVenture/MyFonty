@@ -36,6 +36,9 @@ fn cfg(dir: &Path) -> Config {
     let mut c = Config::default();
     c.input.dir = dir.to_path_buf();
     c.output.timestamp = Some(1_700_000_000);
+    // These tests pin the fixed-bearing geometry; optical spacing has its own tests (spacing.rs).
+    c.spacing.mode = myfonty_model::SpacingMode::Uniform;
+    c.spacing.kerning = myfonty_model::KerningMode::Off;
     c
 }
 

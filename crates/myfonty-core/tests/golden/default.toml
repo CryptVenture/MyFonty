@@ -2,6 +2,7 @@
 # MyFonty rewrites this file when it saves (comments are not kept); see docs/PROJECT-FILE.md.
 format_version = 1
 generator = "myfonty <VERSION>"
+kerning = []
 strict = false
 
 [input]
@@ -52,6 +53,15 @@ horizontal = "auto"
 frame_baseline = 0.8
 side_bearing = 50
 tolerance = 0.5
+
+[spacing]
+mode = "auto"
+looseness = 1.0
+depth = 15.0
+tracking = 0
+kerning = "auto"
+kern_threshold = 6
+kern_limit = 300
 
 [features]
 ligatures = true

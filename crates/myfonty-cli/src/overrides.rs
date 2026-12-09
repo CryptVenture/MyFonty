@@ -85,6 +85,23 @@ pub fn apply_overrides(cfg: &mut Config, a: &ConfigArgs) {
     }
     set(&mut m.tolerance, &a.tolerance);
 
+    // spacing & kerning
+    let sp = &mut cfg.spacing;
+    set(&mut sp.mode, &a.spacing);
+    set(&mut sp.looseness, &a.looseness);
+    set(&mut sp.depth, &a.depth);
+    set(&mut sp.tracking, &a.tracking);
+    set(&mut sp.kerning, &a.kerning);
+    set(&mut sp.kern_threshold, &a.kern_threshold);
+    set(&mut sp.kern_limit, &a.kern_limit);
+    // `--kern` adds to the file's pairs; a pair given again replaces the earlier value
+    for k in &a.kern {
+        match cfg.kerning.iter_mut().find(|e| e.left == k.left && e.right == k.right) {
+            Some(e) => e.value = k.value,
+            None => cfg.kerning.push(k.clone()),
+        }
+    }
+
     // features
     set_flag(&mut cfg.features.ligatures, a.ligatures, a.no_ligatures);
     set_flag(&mut cfg.features.alternates, a.alternates, a.no_alternates);
@@ -184,6 +201,7 @@ pub fn check(cfg: &Config) -> Result<(), CliError> {
             "no output formats selected (use --format ttf,woff2,... or `output.formats` in myfonty.toml)".into(),
         ));
     }
+    myfonty_core::validate_spacing(cfg)?;
     check_input_dir(&cfg.input.dir)
 }
 
@@ -208,7 +226,9 @@ mod tests {
     use super::*;
     use crate::cli::{Cli, Command};
     use clap::Parser;
-    use myfonty_core::{ConflictPolicy, FontDisplay, HorizontalMode, ScaleMode, VerticalMode};
+    use myfonty_core::{
+        ConflictPolicy, FontDisplay, HorizontalMode, KerningMode, ScaleMode, SpacingMode, VerticalMode,
+    };
 
     fn parse(extra: &[&str]) -> ConfigArgs {
         let mut argv = vec!["myfonty", "build"];
@@ -325,6 +345,75 @@ mod tests {
         assert_eq!(cfg.web.font_display, FontDisplay::Optional);
         assert_eq!(cfg.web.url_prefix, "/fonts/");
         assert!(cfg.web.unicode_range && !cfg.web.css && !cfg.web.specimen);
+    }
+
+    #[test]
+    fn spacing_flags_override_and_kern_pairs_accumulate() {
+        let mut cfg = Config::default();
+        cfg.kerning.push(myfonty_core::KernOverride { left: "A".into(), right: "V".into(), value: -10 });
+        cfg.spacing.tracking = 5;
+        apply_overrides(&mut cfg, &parse(&[]));
+        assert_eq!(cfg.spacing, myfonty_core::SpacingConfig { tracking: 5, ..Default::default() });
+        let a = parse(&[
+            "--spacing",
+            "uniform",
+            "--looseness",
+            "1.25",
+            "--depth",
+            "20",
+            "--tracking",
+            "-8",
+            "--kerning",
+            "off",
+            "--kern-threshold",
+            "10",
+            "--kern-limit",
+            "0",
+            "--kern",
+            "A,V=-60",
+            "--kern",
+            "T,period=-40",
+        ]);
+        apply_overrides(&mut cfg, &a);
+        let s = &cfg.spacing;
+        assert_eq!((s.mode, s.looseness, s.depth, s.tracking), (SpacingMode::Uniform, 1.25, 20.0, -8));
+        assert_eq!((s.kerning, s.kern_threshold, s.kern_limit), (KerningMode::Off, 10, 0));
+        let pairs: Vec<_> = cfg.kerning.iter().map(|k| (k.left.as_str(), k.right.as_str(), k.value)).collect();
+        assert_eq!(pairs, vec![("A", "V", -60), ("T", "period", -40)]);
+        assert!(check_spacing_only(&cfg));
+    }
+
+    fn check_spacing_only(cfg: &Config) -> bool {
+        myfonty_core::validate_spacing(cfg).is_ok()
+    }
+
+    #[test]
+    fn spacing_values_are_validated() {
+        for bad in [
+            &["--spacing", "wide"][..],
+            &["--looseness", "0.2"],
+            &["--looseness", "3.5"],
+            &["--looseness", "nan"],
+            &["--depth", "61"],
+            &["--depth", "-1"],
+            &["--kerning", "maybe"],
+            &["--kern", "AV"],
+            &["--kern-limit", "70000"],
+        ] {
+            let mut argv = vec!["myfonty", "build"];
+            argv.extend_from_slice(bad);
+            assert!(Cli::try_parse_from(argv).is_err(), "{bad:?} should be rejected");
+        }
+        // values that arrive through a project file are checked by `check`
+        let t = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.input.dir = t.path().to_path_buf();
+        assert!(check(&cfg).is_ok());
+        cfg.spacing.looseness = 5.0;
+        assert_eq!(check(&cfg).unwrap_err().exit_code(), 2);
+        cfg.spacing.looseness = 1.0;
+        cfg.spacing.depth = 80.0;
+        assert_eq!(check(&cfg).unwrap_err().exit_code(), 2);
     }
 
     #[test]

@@ -3,6 +3,7 @@ use myfonty_model::*;
 
 mod cff;
 mod common;
+mod gpos;
 mod opentype;
 mod os2_data;
 mod truetype;
@@ -12,6 +13,7 @@ pub use common::{
     Flavor, GlyphBounds, ResolvedNames, Table, assemble, common_tables, common_tables_with_bounds, maxp_cff,
     outline_bounds, post_glyph_names, resolve_names, set_loca_format, table_checksum,
 };
+pub use gpos::{KernLayout, KerningStats, LEGACY_KERN_MAX_PAIRS, kerning_stats};
 pub use truetype::{DEFAULT_TOLERANCE, build_ttf_with_tolerance};
 pub use validate::{describe, validate};
 

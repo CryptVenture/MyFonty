@@ -82,6 +82,9 @@ override file values; unset flags never touch them.
 | `--upem`, `--ascent`, `--descent`, `--line-gap`, `--cap-height` | `metrics.units_per_em`, `ascent`, `descent`, `line_gap`, `cap_height` |
 | `--scale auto\|N`, `--vertical auto\|frame\|tight`, `--horizontal auto\|ink\|frame` | `metrics.scale`, `vertical`, `horizontal` |
 | `--frame-baseline F`, `--side-bearing N`, `--space-width N`, `--tolerance F` | `metrics.frame_baseline`, `side_bearing`, `space_width`, `tolerance` |
+| `--spacing auto\|uniform\|keep`, `--looseness N`, `--depth N`, `--tracking N` | `spacing.mode`, `looseness` (0.3-3), `depth` (0-60), `tracking` |
+| `--kerning auto\|off`, `--kern-threshold N`, `--kern-limit N` | `spacing.kerning`, `kern_threshold`, `kern_limit` |
+| `--kern LEFT,RIGHT=VALUE` (repeatable) | adds to `[[kerning]]`; a pair given again replaces the file's value |
 | `--ligatures` / `--no-ligatures`, `--alternates` / `--no-alternates` | `features.ligatures`, `features.alternates` |
 | `-o, --out DIR`, `--basename NAME` | `output.dir`, `output.basename` |
 | `-f, --format ttf,otf,woff,woff2,eot,svg\|all` (comma separated or repeated; replaces the set) | `output.formats` |
@@ -90,7 +93,21 @@ override file values; unset flags never touch them.
 | `--font-display auto\|block\|swap\|fallback\|optional`, `--url-prefix P` | `web.font_display`, `web.url_prefix` |
 | `--unicode-range` / `--no-unicode-range`, `--no-css` / `--css`, `--no-specimen` / `--specimen` | `web.unicode_range`, `web.css`, `web.specimen` |
 
-Per-glyph overrides (`[glyphs."<stem>"]`) exist only in `myfonty.toml`.
+Per-glyph overrides (`[glyphs."<stem>"]`, including `lsb` / `rsb`) exist only in `myfonty.toml`.
+
+**Spacing and kerning flags** (help heading *Spacing & kerning*; see [SPACING.md](SPACING.md) and
+[CONFIG.md](CONFIG.md#spacing)). `--looseness` must be 0.3 to 3 and `--depth` 0 to 60 (percent of the
+x-height), otherwise the command exits with code 2 and names the bad value; the same ranges are checked for
+values that come from a project file. `--tracking` takes a negative number (`--tracking -8`).
+`--kern A,V=-60` adds a manual pair (LEFT and RIGHT are a character, `U+XXXX` or a glyph name, VALUE is
+whole font units, negative = closer); for a comma use `U+002C`. `--kern` can be repeated and works on
+`build`, `scan` and `init` (where the pairs are written to the generated project file).
+
+```sh
+myfonty build ./glyphs --looseness 1.15 --kern A,V=-60 --kern T,period=-40
+myfonty build ./glyphs --kerning off          # no automatic pairs; manual pairs still written
+myfonty build ./glyphs --spacing keep         # keep the spacing drawn in the artboards
+```
 
 CLI-only options: `--json` (print core's `BuildReport` on stdout), `--watch`, `--bump-version`.
 
@@ -102,7 +119,7 @@ other flags are never saved into the file. If no project file was loaded, nothin
 version is printed. The build itself uses the version before the bump.
 
 **`--json`.** On success stdout is exactly the serde form of `BuildReport`
-(`family`, `subfamily`, `version`, `new_version`, `glyph_count`, `output_dir`, `artifacts[]`, `diagnostics[]`; `new_version` is `null` unless a bump was applied). On failure
+(`family`, `subfamily`, `version`, `new_version`, `glyph_count`, `kerning_pairs`, `output_dir`, `artifacts[]`, `diagnostics[]`; `new_version` is `null` unless a bump was applied). On failure
 stdout is `{"error": "<message>", "diagnostics": [Diagnostic...]}` and the exit code is non-zero.
 `Diagnostic` is `{severity: "info"|"warning"|"error", code, message, file, glyph}`.
 
@@ -151,7 +168,7 @@ font `--format ttf,woff2`: `toml` / `json` select the project syntax, any other 
 e.g. `--family Acme`) serialised through `toml`, so defaults can never drift from the model, with a
 documentation comment on every key. Optional keys that are `None` by default (`full_name`,
 `postscript_name`, `space_width`, `basename`, `timestamp`) appear commented out, and a commented
-`[glyphs."..."]` example is appended. Refuses to overwrite without `--force` (exit 2). A unit test
+`[glyphs."..."]` example and a commented `[[kerning]]` example are appended. Refuses to overwrite without `--force` (exit 2). A unit test
 fails if a new `Config` key lacks a doc comment in `crates/myfonty-cli/src/template.rs`.
 
 ## `myfonty project <show | convert | migrate>`
@@ -210,6 +227,7 @@ myfonty build ./my-glyphs -f ttf,woff2 --font-display swap -o dist
 myfonty build --json --strict --timestamp 1700000000   # reproducible CI build
 myfonty build --watch                                   # rebuild while you draw
 myfonty validate dist/*.ttf && myfonty info dist/HandDrawn-Regular.ttf
+myfonty build --looseness 1.1 --kern A,V=-60            # airier spacing and one manual kerning pair
 myfonty build --bump-version patch                      # 1.000 -> 1.001 in myfonty.toml after success
 myfonty project show myfonty.toml --strict              # review the metadata without building
 myfonty project convert myfonty.toml myfonty.json

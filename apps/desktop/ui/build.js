@@ -220,7 +220,7 @@ function renderDynamic() {
       h('h3', { text: 'Version' }),
       bumpNote(r, b.bump),
       h('h3', { text: 'Files' }),
-      h('p', { class: 'hint', text: `${r.glyph_count} glyphs written to ${r.output_dir}` }),
+      h('p', { class: 'hint', text: `${r.glyph_count} glyphs${r.kerning_pairs != null ? ` and ${r.kerning_pairs} kerning pairs` : ''} written to ${r.output_dir}` }),
       h('ul', { class: 'artifacts' }, r.artifacts.map((a) => h('li', { class: 'artifact' },
         h('span', { class: 'art-name', text: a.file_name }),
         a.format ? chip(a.format.toUpperCase(), 'format') : null,

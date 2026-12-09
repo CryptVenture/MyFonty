@@ -209,6 +209,8 @@ svg line { vector-effect: non-scaling-stroke; stroke-width: 1; }
 .g-edge { stroke: var(--g-edge); stroke-dasharray: 3 3; stroke-opacity: .8; }
 .g-adv { stroke: var(--g-edge); stroke-opacity: .5; }
 .g-ink { fill: var(--glyph); }
+.g-box { fill: var(--g-edge); fill-opacity: .08; }
+.g-sb { fill: var(--accent); fill-opacity: .18; }
 .g-text { fill: var(--ink-3); font: 11px var(--font); }
 .swatch { display: inline-block; width: 18px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 8px; }
 .swatch.g-base { border-color: var(--g-base); } .swatch.g-cap { border-color: var(--g-cap); } .swatch.g-xh { border-color: var(--g-xh); } .swatch.g-edge { border-color: var(--g-edge); border-top-style: dashed; }
@@ -410,7 +412,48 @@ table.files { width: 100%; border-collapse: collapse; font-size: 13px; }
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
   .welcome-art svg { clip-path: none; }
 }
+/* Spacing & kerning */
+.slider-row { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 8px; }
+.slider-end { color: var(--ink-3); font-size: 12px; }
+.slider-out { font: 600 13px var(--mono); min-width: 5ch; text-align: right; color: var(--ink); }
+.sp-strip { background: var(--surface); box-shadow: 0 0 0 1px var(--line); border-radius: var(--radius); padding: 14px 18px; display: grid; gap: 8px; min-width: 0; }
+.sp-compact { box-shadow: none; padding: 0; background: none; }
+.sp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sp-head label { font-weight: 650; font-size: 13px; }
+.sp-scroll { overflow-x: auto; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; }
+.sp-svg { display: block; max-width: none; }
+.sp-note { margin: 0; }
+.detail-strip { display: grid; gap: 6px; }
+.detail-strip:empty { display: none; }
+.sp-panel { display: grid; gap: 22px; }
+.kt-pad { clear: both; padding: 16px 18px 18px; display: grid; gap: 10px; }
+.kt-box { display: grid; gap: 8px; }
+.kt-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.kt-bar label { font-weight: 600; font-size: 13px; }
+.kt-bar input { flex: 1 1 200px; max-width: 320px; }
+.kt-count { margin: 0 0 0 auto; color: var(--ink-2); font-weight: 600; font-size: 13px; }
+.kt-wrap { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+table.kt { width: 100%; border-collapse: collapse; font-size: 13px; }
+.kt-caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+table.kt thead th { position: sticky; top: 0; background: var(--surface-3); text-align: left; padding: 0; border-bottom: 1px solid var(--line-strong); }
+table.kt th.num, table.kt td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.kt-sort { all: unset; box-sizing: border-box; display: block; width: 100%; padding: 6px 10px; font-weight: 650; cursor: pointer; color: var(--ink); }
+.kt-sort:hover { background: var(--line); }
+.kt-sort:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+table.kt tbody th, table.kt tbody td { padding: 4px 10px; border-bottom: 1px solid var(--line); font-weight: 400; text-align: left; }
+table.kt tbody th.kt-glyph, table.kt td.kt-glyph { font-family: var(--mono); }
+table.kt tbody td.num { text-align: right; }
+.km { display: grid; gap: 8px; }
+.km-fields { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: end; }
+.km-fields .ov-field { width: 130px; }
+.km-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.km-row { display: flex; align-items: center; gap: 12px; padding: 4px 8px; border-radius: var(--radius-sm); background: var(--surface-2); }
+.km-pair { flex: 1; }
+.km-pair code, .kt-glyph { font-family: var(--mono); }
+.km-val { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.ov-field .btn-sm { justify-self: start; }
 @media (forced-colors: active) {
+  .g-sb { fill: Highlight; fill-opacity: .3; }
   .cell[aria-selected="true"], .card:has(input:checked), .format:has(input:checked) { outline: 2px solid Highlight; }
   .g-ink { fill: CanvasText; }
 }

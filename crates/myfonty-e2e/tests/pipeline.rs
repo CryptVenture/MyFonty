@@ -123,7 +123,10 @@ fn assert_close(actual: f32, expected: f32, tol: f32, what: &str) {
 /// Scale-free vertical placement checks: valid for tight (recovered baseline) and frame layouts.
 fn check_placement(layout: Layout, format: Format) {
     let (project, _) = Project::alphabet(layout);
-    let report = build(&project.config("dist"));
+    let mut cfg = project.config("dist");
+    // This test pins placement geometry; optical spacing has its own tests (tests/kerning.rs, import/spacing.rs).
+    cfg.spacing.mode = myfonty_core::SpacingMode::Uniform;
+    let report = build(&cfg);
     let bytes = read_artifact(&report, format);
     let f = Sfnt::parse(&bytes);
     let h = f.bounds_of('H');

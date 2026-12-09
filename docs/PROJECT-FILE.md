@@ -60,6 +60,15 @@ Policy:
    no `format_version`). The original is kept as `FILE.bak` (`FILE.bak.1`, ... if that exists). A file
    that already declares the current version is left alone.
 
+**Spacing and kerning (added without a version bump).** The `[spacing]` table, the `[[kerning]]` list
+and the `lsb` / `rsb` keys of `[glyphs."..."]` are optional additions, so `format_version` stays `1`.
+A project written before they existed loads unchanged and gets the defaults (`spacing.mode = "auto"`,
+automatic kerning), which means its font is now spaced optically and kerned the next time it is built
+(set `spacing.mode = "uniform"` and `spacing.kerning = "off"` to keep the old metrics). The reverse does
+not hold: a file that uses these keys is rejected by an older MyFonty as an unknown key. A saved project
+always spells the `[spacing]` table out and omits `[[kerning]]` when there are no manual pairs
+(TOML) or writes `"kerning": []` (JSON).
+
 Saving always writes the current `format_version`, so opening an old project in the app and saving
 upgrades it. Saving **does not keep comments or layout** (the file is regenerated); the only exception
 is the version write-back below, which edits one line in place.
@@ -84,6 +93,17 @@ copyright = "Copyright (c) 2026 Example Ltd"
 license_url = "https://openfontlicense.org"
 vendor_id = "EXMP"
 
+[spacing]
+mode = "auto"
+looseness = 1.1
+tracking = 0
+kerning = "auto"
+
+[[kerning]]
+left = "A"
+right = "V"
+value = -60
+
 [output]
 dir = "dist"
 formats = ["ttf", "woff2"]
@@ -91,6 +111,7 @@ bump_version = "patch"
 
 [glyphs."U+0067"]
 bottom = -24.5
+lsb = 30
 ```
 
 ```json
@@ -105,8 +126,10 @@ bottom = -24.5
     "license_url": "https://openfontlicense.org",
     "vendor_id": "EXMP"
   },
+  "spacing": { "mode": "auto", "looseness": 1.1, "tracking": 0, "kerning": "auto" },
+  "kerning": [{ "left": "A", "right": "V", "value": -60 }],
   "output": { "dir": "dist", "formats": ["ttf", "woff2"], "bump_version": "patch" },
-  "glyphs": { "U+0067": { "bottom": -24.5 } },
+  "glyphs": { "U+0067": { "bottom": -24.5, "lsb": 30 } },
   "strict": false
 }
 ```

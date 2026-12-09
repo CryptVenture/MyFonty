@@ -12,8 +12,9 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::generate::{self, ImportedGlyph};
 use crate::placement::{self, GlyphInput};
+use crate::spacing::{self, SpaceInput};
 use crate::svg::{self, ParseOutput};
-use crate::{ImportResult, Mapping, ScanEntry};
+use crate::{ImportResult, Mapping, ScanEntry, kerning};
 
 /// OpenType `unitsPerEm` limits.
 const UPEM_RANGE: std::ops::RangeInclusive<u16> = 16..=16384;
@@ -132,8 +133,51 @@ pub(crate) fn run(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportRes
             over: overrides.get(&e.stem.nfc().collect::<String>()).copied(),
         })
         .collect();
-    let placement = placement::place(&cfg.metrics, &inputs);
-    diags.extend(placement.diagnostics);
+    let mut placement = placement::place(&cfg.metrics, &inputs);
+    diags.extend(std::mem::take(&mut placement.diagnostics));
+
+    // Spacing: optical side bearings (only where the placement stage chose `ink` bearings).
+    let sctx = spacing::Ctx::new(
+        &cfg.spacing,
+        f64::from(cfg.metrics.units_per_em),
+        f64::from(placement.x_height),
+        f64::from(placement.cap_height),
+    );
+    let space_inputs: Vec<SpaceInput<'_>> = inputs
+        .iter()
+        .map(|g| SpaceInput {
+            name: g.name,
+            mapping: g.mapping,
+            lsb_override: g.over.and_then(|o| o.lsb).filter(|v| v.is_finite()).map(f64::from),
+            rsb_override: g.over.and_then(|o| o.rsb).filter(|v| v.is_finite()).map(f64::from),
+            fixed_advance: g.over.is_some_and(|o| o.advance.is_some()),
+            scale_set: g.over.is_some_and(|o| o.scale.is_some()),
+        })
+        .collect();
+    let mut outlines: Vec<_> = placement.glyphs.iter_mut().map(|p| std::mem::take(&mut p.outline)).collect();
+    let mut advances: Vec<u16> = placement.glyphs.iter().map(|p| p.advance).collect();
+    spacing::check_sizes(&placement.plan.refs, &space_inputs, &outlines, &mut diags);
+    let spacing_report = if placement.plan.horizontal == myfonty_model::HorizontalMode::Frame {
+        diags.push(Diagnostic::info(
+            "MF060",
+            "spacing: horizontal=frame, the artboard bearings are kept (automatic spacing needs ink-cropped glyphs)",
+        ));
+        spacing::SpacingReport::default()
+    } else {
+        spacing::apply(
+            &cfg.spacing,
+            &sctx,
+            f64::from(cfg.metrics.side_bearing),
+            &space_inputs,
+            &mut outlines,
+            &mut advances,
+            &mut diags,
+        )
+    };
+    for ((p, o), a) in placement.glyphs.iter_mut().zip(outlines).zip(advances) {
+        p.outline = o;
+        p.advance = a;
+    }
 
     // Assemble.
     let imported: Vec<ImportedGlyph> = ok
@@ -149,7 +193,8 @@ pub(crate) fn run(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportRes
         .collect();
     let metrics = generate::font_metrics(cfg, placement.cap_height, placement.x_height);
     let glyphs = generate::assemble(cfg, imported, &metrics, &mut diags);
-    let font = Font {
+    let mut font = Font {
+        kerning: Vec::new(),
         names: cfg.names.clone(),
         style: cfg.style.clone(),
         metrics,
@@ -157,11 +202,13 @@ pub(crate) fn run(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportRes
         timestamp: generate::timestamp_for(cfg),
     };
 
+    font.kerning = kerning::build(&font, cfg, &sctx, &mut diags);
+
     progress.emit(ProgressEvent {
         stage: Stage::Import,
         current: total,
         total,
         message: format!("{} glyphs", font.glyphs.len()),
     });
-    Ok(ImportResult { font, diagnostics: diags })
+    Ok(ImportResult { font, diagnostics: diags, spacing: spacing_report })
 }

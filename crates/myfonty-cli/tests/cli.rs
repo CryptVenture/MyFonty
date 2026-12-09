@@ -94,6 +94,14 @@ fn build_help_documents_the_config_flags() {
         "--unicode-range",
         "--no-css",
         "--no-specimen",
+        "--spacing",
+        "--looseness",
+        "--depth",
+        "--tracking",
+        "--kerning",
+        "--kern-threshold",
+        "--kern-limit",
+        "--kern ",
         "--json",
         "--watch",
         "--config",
@@ -108,6 +116,13 @@ fn usage_errors_exit_2() {
         &["--bogus"][..],
         &["build", "--weight", "5000"],
         &["build", "--vertical", "up"],
+        &["build", "--looseness", "9"],
+        &["build", "--looseness", "0.1"],
+        &["build", "--depth", "61"],
+        &["build", "--spacing", "tight"],
+        &["build", "--kerning", "some"],
+        &["build", "--kern", "A-V"],
+        &["build", "--kern", "A,V=oops"],
         &["validate"],
         &["completions", "tcsh"],
     ] {
@@ -398,6 +413,71 @@ fn build_end_to_end_or_clean_not_implemented_failure() {
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("error JSON");
         assert!(v["error"].is_string());
     }
+}
+
+// ---- spacing & kerning ---------------------------------------------------------------------
+
+#[test]
+fn spacing_values_from_a_project_file_are_usage_errors() {
+    let t = glyph_folder(&["A.svg"]);
+    std::fs::write(t.path().join("myfonty.toml"), "[spacing]\nlooseness = 7.0\n").unwrap();
+    let out = myfonty().arg("build").arg(t.path()).output().unwrap();
+    assert_eq!(code(&out), 2, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("spacing.looseness"));
+    // a flag fixes it: flags override the file
+    let out = myfonty()
+        .args(["build", "--looseness", "1.1", "-f", "ttf", "--json", "-o"])
+        .arg(t.path().join("dist"))
+        .arg(t.path())
+        .output()
+        .unwrap();
+    assert_ne!(code(&out), 2, "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn init_with_spacing_flags_writes_them_and_documents_kerning() {
+    let t = tempfile::tempdir().unwrap();
+    let out = myfonty()
+        .args([
+            "init",
+            "--stdout",
+            "--spacing",
+            "uniform",
+            "--looseness",
+            "1.2",
+            "--tracking",
+            "-4",
+            "--kerning",
+            "off",
+            "--kern",
+            "A,V=-60",
+        ])
+        .arg(t.path())
+        .output()
+        .unwrap();
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let s = String::from_utf8_lossy(&out.stdout);
+    let cfg: toml::Table = toml::from_str(&s).unwrap();
+    assert_eq!(cfg["spacing"]["mode"].as_str(), Some("uniform"));
+    assert_eq!(cfg["spacing"]["tracking"].as_integer(), Some(-4));
+    assert_eq!(cfg["spacing"]["kerning"].as_str(), Some("off"));
+    let pairs = cfg["kerning"].as_array().unwrap();
+    assert_eq!(pairs[0]["left"].as_str(), Some("A"));
+    assert_eq!(pairs[0]["value"].as_integer(), Some(-60));
+    // the default template documents the [[kerning]] block and the glyph lsb/rsb keys
+    let d = myfonty().args(["init", "--stdout"]).arg(t.path()).output().unwrap();
+    let d = String::from_utf8_lossy(&d.stdout);
+    assert!(d.contains("# [[kerning]]") && d.contains("# lsb = 20") && d.contains("[spacing]"), "{d}");
+}
+
+#[test]
+fn scan_accepts_the_spacing_flags() {
+    let t = glyph_folder(&["A.svg"]);
+    myfonty()
+        .args(["scan", "--spacing", "keep", "--kern", "A,A=-5", "--looseness", "1.3"])
+        .arg(t.path())
+        .assert()
+        .success();
 }
 
 // ---- watch -------------------------------------------------------------------------------

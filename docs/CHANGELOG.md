@@ -14,6 +14,20 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 
 ### Added
 
+- Spacing and kerning settings (`[spacing]`, `[[kerning]]`, per-glyph `lsb` / `rsb`; see `docs/CONFIG.md` and
+  `docs/SPACING.md`): optical side bearings (`mode = "auto"`), looseness, depth and tracking, automatic pair
+  kerning with threshold and limit, and manual pairs. `format_version` stays `1` (the keys are optional);
+  older MyFonty versions reject files that use them as unknown keys.
+- CLI: `--spacing`, `--looseness` (0.3-3), `--depth` (0-60), `--tracking`, `--kerning`, `--kern-threshold`,
+  `--kern-limit` and the repeatable `--kern LEFT,RIGHT=VALUE`; out-of-range values exit with code 2. `init`
+  writes documented `[spacing]` keys and a commented `[[kerning]]` example.
+- Core: `preview()` returns `lsb` / `rsb` per glyph and the kerning pair list (`kerning`, `kerning_count`);
+  `BuildReport` has `kerning_pairs`; `validate_spacing()` is shared by the CLI, `preview()` and `build()`.
+  All JSON changes are additive.
+- Desktop: Settings > Spacing & kerning (with a live spacing preview strip, a kerning pair table and a manual
+  pair editor), side-bearing overlay and `lsb` / `rsb` fields in the glyph detail pane, diagnostics
+  `MF060`-`MF063` with *Go to glyph*.
+
 - Versioned project files (`docs/PROJECT-FILE.md`): `format_version` and `generator` keys, a migration
   chain with a hook for future formats, `.toml` / `.json` / `.myfonty` by extension, atomic saving, relative
   in-folder paths, Windows-style paths accepted, `myfonty_core::{save_config, convert_project,
@@ -32,6 +46,9 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 
 ### Changed
 
+- **Fonts built from existing projects change:** the default `spacing.mode = "auto"` replaces the fixed
+  side bearing with optical spacing, and `spacing.kerning = "auto"` adds a GPOS `kern` feature. Use
+  `spacing.mode = "uniform"` with `spacing.kerning = "off"` for the previous metrics.
 - `--strict` now also fails on the metadata review warnings (for example a project that still has the
   default family `MyFont`, an empty copyright or license, or the vendor ID `NONE`). Fill in the metadata, or
   do not use `--strict`.

@@ -63,6 +63,17 @@ pub struct Font {
     pub glyphs: Vec<Glyph>,
     /// Unix seconds, already resolved (never "now" inside writers => reproducible).
     pub timestamp: i64,
+    /// Horizontal pair kerning, by glyph name, already merged with manual overrides. Writers turn
+    /// this into GPOS `kern` (class-compressed) / SVG `<hkern>`; empty = no kerning.
+    pub kerning: Vec<KernPair>,
+}
+
+/// One kerning pair: `value` font units added to the left glyph's advance (negative = tighter).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernPair {
+    pub left: String,
+    pub right: String,
+    pub value: i16,
 }
 
 impl Font {

@@ -17,6 +17,7 @@ apps/desktop/
     index.html app.css app.js     shell, routing, project lifecycle
     schema.js                     THE table settings forms are generated from (labels, ranges, help)
     settings.js glyphs.js build.js tester.js welcome.js   views
+    spacing.js kerning.js spacinglayout.js   spacing strip, kerning table/editor, pure layout (tested)
     api.js state.js ui.js glyphart.js diagnostics.js fontstack.js   thin helpers
     tests/*.test.mjs              `node --test ui/tests/*.test.mjs` (pure helpers only)
     dev/mock.js                   browser-only fake backend (never used inside the app)
@@ -80,7 +81,21 @@ Events to the UI: `progress`, `menu` (payload = menu item id), `close-requested`
   `unicode`, `name`, `ignore` into `cfg.glyphs[<file stem>]`. The bottom panel lists diagnostics
   (severity chips, "Go to glyph") and a Files tab with the filename-to-Unicode mapping.
 * **Settings**: Names and license, Style, Metrics (auto / frame / tight / ink explained inline plus a
-  live metrics diagram), Features, Source files, Output formats, Web.
+  live metrics diagram), Spacing & kerning, Features, Source files, Output formats, Web.
+* **Spacing & kerning** (Settings): side-bearing mode (auto / uniform / keep, explained inline), a looseness
+  slider (0.3 to 3, live readout), sampling depth, tracking, automatic kerning on/off with threshold and limit
+  (all from `schema.js`, ranges as in `SpacingConfig`). At the top a **spacing strip** draws an editable sample
+  string (remembered in `localStorage`) as plain SVG from the preview: glyphs by codepoint at the running
+  advance, `preview.kerning` (glyph names) applied to the right glyph of each pair, characters without a glyph
+  left blank. Below: an editor for manual pairs (`Config.kerning`: left and right as a character, `U+XXXX` or
+  glyph name, value in units; the same pair replaces the old entry) and a read-only, searchable, sortable table
+  of the generated pairs ("N pairs"; at most 200 rows are drawn). Spacing and kerning edits re-run the preview
+  like geometry edits. The layout maths lives in `spacinglayout.js` (`layoutText`, `filterSortPairs`).
+  In the **Glyphs** detail pane the advance box is drawn with the left and right bearings shaded (from
+  `glyphs[].lsb/rsb`), the facts list shows both, and "Left bearing" / "Right bearing" fields write
+  `glyphs.<stem>.lsb/rsb` (empty or "Reset to automatic" removes the override). A small "In context" strip
+  shows the glyph between H and n. Diagnostics `MF060` to `MF063` use the generic list; `MF063` carries a
+  glyph, so it gets "Go to glyph". The Build result mentions `kerning_pairs`.
 * **Build**: a **Metadata** card (family, style, version, designer, vendor ID, copyright, license, license
   URL; the same controls and labels as Settings, built from `schema.js`, so editing marks the project edited)
   with live review chips from core (`MF050`-`MF059`) and an *Edit all in Settings* link; *After a successful

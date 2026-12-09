@@ -15,7 +15,7 @@
 ## Required sfnt tables
 
 Both TTF and OTF: `head hhea maxp hmtx cmap name OS/2 post` (+ `gasp` for TTF,
-`GSUB` when ligatures/alternates exist). `cmap`: format 4 (3,1) and, if any codepoint
+`GSUB` when ligatures/alternates exist, `GPOS` when kerning pairs exist, legacy `kern` for TTF). `cmap`: format 4 (3,1) and, if any codepoint
 > U+FFFF, format 12 (3,10); plus Unicode platform (0,3)/(0,4). `name`: IDs 0–14 on
 Windows (3,1,0x409) and Mac (1,0,0). `OS/2` version 4: weight/width classes,
 `fsSelection` (USE_TYPO_METRICS, REGULAR/ITALIC/BOLD), computed `ulUnicodeRange`,
@@ -100,6 +100,46 @@ the sfnt (tag-sorted directory, per-table checksums, 4-byte padding,
   (lookup 1), or an AlternateSubst (lookup 3) when a base glyph has several alternates.
   Ligatures with an unmapped component and features whose tag is not 4 printable ASCII
   characters are skipped.
+
+## Kerning: `GPOS` `kern` and legacy `kern` (`myfonty-sfnt::gpos`)
+
+Input is `Font::kerning`: `(left glyph name, right glyph name, value)` where `value` font
+units are added to the left glyph's advance (negative = tighter). Names that do not exist
+are skipped and counted, zero values need no record, and a repeated pair keeps its last
+value. `kerning_stats(&Font, Flavor)` returns the counts (`pairs_input`,
+`pairs_unknown_glyph`, `pairs_zero`, `pairs_duplicate`, `pairs_used`), the chosen layout and
+sizes, so a front end can report skipped pairs. Output is deterministic.
+
+* **`GPOS`** (TrueType and CFF flavours): scripts `DFLT` + `latn` (default language system),
+  feature `kern`, one lookup of type 2 (PairPos). Values are XAdvance of the first glyph
+  only (`valueFormat1 = 0x0004`, `valueFormat2 = 0`).
+* **Class compression:** left glyphs with identical kerning rows share a class (the largest
+  group is class 0, free in the ClassDef), right glyphs with identical columns share a class
+  (class 0 = all-zero column). The `Coverage` lists the left glyphs; Coverage and ClassDef pick
+  whichever of their two formats is smaller. Result: a structured 1,466-pair font becomes a 354-byte
+  `GPOS` (a plain pair list would be ~5.9 KB).
+* **Hybrid and fallback:** glyphs whose row/column is unique (they would only widen the matrix)
+  become exact **PairPos format 1** records placed *before* the class subtable, so they take
+  precedence (a lookup uses the first matching subtable). Pure classes, hybrid and pure format 1
+  are all built; the smallest wins (ties: classes, hybrid, pairs). The split is a heuristic, not
+  an optimal partition.
+* **Offsets:** format 1 subtables are split so every `PairSet` offset fits 16 bits; when subtable
+  offsets inside the lookup would still exceed 16 bits the lookup becomes type 9 (Extension)
+  automatically. The format 2 class matrix sits right after the header, so a matrix larger than
+  ~64 KiB is rejected in favour of format 1 (+ Extension).
+* **`OS/2.usMaxContext`** is raised to 2 when kerning is present (maximum of GSUB ligature
+  length and 2). GSUB and GPOS coexist; both lists are independent.
+* **Legacy `kern`** (TrueType `.ttf` only, never OTF): version 0 header, one horizontal
+  format 0 subtable, pairs sorted by `(left gid, right gid)`. It needs `14 + 6n <= 65535`, so it is
+  written only for up to 10,920 pairs and skipped otherwise (`KerningStats::legacy_kern_skipped`).
+  GDI/old apps use it; modern shapers use `GPOS` when it has a `kern` feature.
+* WOFF copies every table; WOFF2 knows `GPOS` and `kern` as directory tags and stores them
+  untransformed.
+
+Verified against read-fonts (every glyph pair), fontTools (`ttx` dump without warnings, GPOS
+and `kern` pairs equal the input), HarfBuzz (`hb-shape` advance reduced by the pair value for
+TTF, OTF and decoded WOFF/WOFF2) and OTS (TTF, OTF, WOFF, WOFF2, including a 36,000-pair font
+that needs the Extension lookup).
 
 ## TrueType details (`myfonty-sfnt::truetype`)
 
@@ -193,7 +233,10 @@ multi-character `unicode`; aliases (several code points on one glyph) become sep
 `<glyph>` elements because a multi-character `unicode` means "ligature"; alternates and
 unencoded glyphs carry only `glyph-name`. Characters XML cannot carry are omitted from
 `unicode`; non-graphic characters (space, NBSP, private use) are written as `&#x..;`.
-Numbers have at most two decimals. The `<font id>` is the output basename
+Kerning becomes `<hkern g1="left" g2="right" k="N"/>` elements after the glyphs, addressed by glyph name
+(every `<glyph>` carries one except extra aliases); `k` is the positive amount to *reduce* the
+advance (the negated model value, SVG 1.1), pairs with unknown names, `.notdef` or value 0 are
+omitted. Numbers have at most two decimals. The `<font id>` is the output basename
 (`Font::file_basename`), which the CSS `src:` fragment (`#id`) references. No timestamps:
 identical input gives identical bytes.
 
@@ -213,7 +256,8 @@ A single HTML file without external requests: inline CSS and JS, best font embed
 `data:` URI (WOFF2, else WOFF/TTF/OTF; read from `cfg.output.dir`, falling back to a
 relative URL when the file cannot be read or exceeds 6 MiB). Light/dark via
 `prefers-color-scheme` plus a theme toggle, responsive grid of every encoded glyph (code
-points, name, advance), ligature and alternate sections, live type tester with size
+points, name, advance), ligature and alternate sections, live type tester (`font-kerning: normal; font-feature-settings: "kern"`, so `GPOS` kerning is
+explicitly on) with size
 slider (weight is fixed, a specimen shows one style), metrics, licence/designer info
 (links only for `http(s)`), and the CSS snippet. All font- and config-derived strings are
 HTML-escaped; keyboard/screen-reader friendly (labels, skip link, `aria-live` detail
@@ -223,7 +267,8 @@ panel, visible focus, reduced motion). `specimen_with_font` is the I/O-free vari
 
 Pretty-printed JSON with a stable key order: `schema` (1), `tool {name, version}`,
 `font` (family, style, version, weight, width, italic, optional designer/license/
-copyright), `metrics`, `glyph_count`, `encoded_glyph_count`, `glyphs[]` (id, name,
+copyright), `metrics`, `glyph_count`, `encoded_glyph_count`, `kerning {pairs}` (only when the font has kerning; the
+count of distinct non-zero resolvable pairs), `glyphs[]` (id, name,
 code points, advance, generated, optional ligature/feature/alternate_of) and
 `artifacts[]` sorted by file name (file_name, kind, format, mime, size, `sha256` when
 `Artifact::sha256` is set). `sha256_hex(bytes)` is the helper the build uses to fill it.
@@ -256,3 +301,7 @@ recompile that must reproduce our `head`/`hhea`/`maxp` numbers) when it is insta
 | MF097 | Error/Warning | name IDs 1-6 missing or empty on Windows (3,1,0x409) or Macintosh (1,0,0); invalid PostScript name (Warning) |
 | MF098 | Error/Warning | `unitsPerEm`, magic number, `indexToLocFormat`, weight/width class, `achVendID`; `macStyle` vs `fsSelection`, `fsType` != 0 (Warning) |
 | MF099 | Warning | invalid or duplicate `post` glyph names |
+| MF100 | Error | `GPOS` does not parse, or a script/feature/lookup index dangles |
+| MF101 | Error | a `GPOS` coverage/class/pair glyph id, or a legacy `kern` glyph id, is >= `maxp.numGlyphs` |
+| MF102 | Error | `GPOS` coverage not strictly ascending / count mismatch, ClassDef unsorted or class >= class count, class matrix truncated, PairSet unsorted |
+| MF103 | Error | legacy `kern`: bad version/length, pairs not sorted by `(left, right)`, wrong `searchRange/entrySelector/rangeShift` |

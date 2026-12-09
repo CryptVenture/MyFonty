@@ -308,6 +308,7 @@ pub(crate) fn test_font(upem: u16, scale: f64, many: usize) -> Font {
         ));
     }
     Font {
+        kerning: Vec::new(),
         names: FontNames { family: "Round Trip".into(), copyright: "(c) test".into(), ..FontNames::default() },
         style: StyleConfig::default(),
         metrics: FontMetrics {

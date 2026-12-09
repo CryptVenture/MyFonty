@@ -395,7 +395,7 @@ h2{font-size:1.1rem;margin:0 0 1rem;letter-spacing:.01em}
 .controls{display:flex;align-items:center;gap:.75rem;margin-bottom:.75rem}
 .controls input[type=range]{flex:1;min-width:6rem;accent-color:var(--accent);min-height:2.75rem}
 output{min-width:4.5rem;color:var(--muted);font-variant-numeric:tabular-nums}
-.tester{display:block;width:100%;min-height:8rem;resize:vertical;font-family:"mf-specimen",var(--ui);line-height:1.25;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:.5rem;padding:.75rem 1rem}
+.tester{display:block;width:100%;min-height:8rem;resize:vertical;font-family:"mf-specimen",var(--ui);font-kerning:normal;font-feature-settings:"kern";line-height:1.25;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:.5rem;padding:.75rem 1rem}
 .hint{color:var(--muted);font-size:.9rem;margin:.75rem 0 0}
 .notice{margin:0;padding:.75rem 1rem;border:1px solid var(--line);border-radius:.5rem;background:var(--card)}
 .metrics,.about{display:grid;grid-template-columns:repeat(auto-fill,minmax(11rem,1fr));gap:.75rem 1.25rem;margin:0}
@@ -543,6 +543,12 @@ mod tests {
         assert!(s.contains("Alternates <span class=\"count\">1</span>"));
         assert!(s.contains("font-feature-settings:'ss01' 1"));
         assert!(s.contains("U+0041 (feature ss01)"));
+    }
+
+    #[test]
+    fn tester_kerning_is_explicit() {
+        let s = page(None);
+        assert!(s.contains("font-kerning:normal;font-feature-settings:\"kern\""));
     }
 
     #[test]

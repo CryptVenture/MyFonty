@@ -37,6 +37,11 @@ Tips:
   filters, masks and clip paths are ignored with a warning; convert text to outlines first.
   Gradients become flat fills. Fonts are single-colour.
 * Sub-folders are only read with `input.recursive = true` (`--recursive`).
+* **Spacing and kerning are automatic.** MyFonty sets the space around each glyph optically and writes
+  pair kerning (`AV`, `T.`...). To adjust: `--looseness 1.15` for airier text, `--tracking 10` for a
+  uniform extra gap, `--kern A,V=-60` for one pair, `--spacing keep` to keep the spacing you drew, or
+  `--kerning off`. Details in [SPACING.md](SPACING.md) and [CONFIG.md](CONFIG.md#spacing); the desktop
+  app shows the effect live (Settings > Spacing & kerning).
 
 ## 2. Build
 
@@ -204,6 +209,7 @@ Shell completions and man pages: `myfonty completions zsh`, `myfonty man --out .
 |---|---|
 | Every option | [CONFIG.md](CONFIG.md), [CLI.md](CLI.md) |
 | How are files mapped to characters? | [GLYPH-NAMING.md](GLYPH-NAMING.md) |
+| How are spacing and kerning made, and how do I adjust them? | [SPACING.md](SPACING.md), [CONFIG.md](CONFIG.md#spacing) |
 | Why is my `g` floating? | [PLACEMENT.md](PLACEMENT.md), [TROUBLESHOOTING.md](TROUBLESHOOTING.md) |
 | What is inside the files? | [FORMATS.md](FORMATS.md) |
 | How is it built? | [ARCHITECTURE.md](ARCHITECTURE.md) |

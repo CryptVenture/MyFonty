@@ -12,6 +12,7 @@ All project documentation lives in this folder. Keep it current with the code.
 | [CONFIG.md](CONFIG.md) | Complete `myfonty.toml` reference |
 | [GLYPH-NAMING.md](GLYPH-NAMING.md) | Accepted SVG filenames and how they map to Unicode |
 | [PLACEMENT.md](PLACEMENT.md) | How tight-viewBox SVGs are scaled, placed on the baseline and spaced |
+| [SPACING.md](SPACING.md) | Optical side bearings, automatic kerning, GPOS output and the size sanity check |
 | [FORMATS.md](FORMATS.md) | Output formats (TTF, OTF, WOFF, WOFF2, EOT, SVG) and table coverage |
 | [WEB-USAGE.md](WEB-USAGE.md) | `@font-face` guidance, format and browser matrix |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Common problems, installing fonts, web embedding |

@@ -104,6 +104,15 @@ weight/italic settings, then include all the generated stylesheets: the browser 
 `font-weight` / `font-style` / `font-stretch` to the right file. `font-stretch` is only written
 when the width class is not 5 (normal).
 
+## Kerning
+
+Fonts with kerning pairs ship them as `GPOS` `kern` (all browsers apply it by default for text, and
+`font-kerning: auto|normal` keeps it on; `font-kerning: none` or `font-feature-settings: "kern" 0`
+turns it off). WOFF and WOFF2 carry the table unchanged. The legacy `kern` table is added to the
+TTF/EOT files for old GDI-based software (up to 10,920 pairs); the SVG font gets `<hkern>`
+elements. The specimen's tester sets `font-kerning: normal; font-feature-settings: "kern"`, and the
+manifest lists `kerning.pairs`.
+
 ## Ligatures and alternates
 
 Ligature glyphs (`f_i.svg` and friends) are available automatically through the standard

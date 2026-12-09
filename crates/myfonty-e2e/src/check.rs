@@ -143,6 +143,29 @@ impl<'a> Sfnt<'a> {
         list.feature_records().iter().map(|r| r.feature_tag().to_string()).collect()
     }
 
+    /// Feature tags of the GPOS table (empty without one).
+    pub fn gpos_features(&self) -> Vec<String> {
+        let Ok(gpos) = self.font.gpos() else { return Vec::new() };
+        let Ok(list) = gpos.feature_list() else { return Vec::new() };
+        list.feature_records().iter().map(|r| r.feature_tag().to_string()).collect()
+    }
+
+    /// Number of lookups in GPOS that a `kern` feature points to (0 without `kern`).
+    pub fn kern_lookup_count(&self) -> usize {
+        let Ok(gpos) = self.font.gpos() else { return 0 };
+        let (Ok(features), Ok(_)) = (gpos.feature_list(), gpos.lookup_list()) else { return 0 };
+        let mut lookups = std::collections::BTreeSet::new();
+        for rec in features.feature_records() {
+            if rec.feature_tag() != Tag::new(b"kern") {
+                continue;
+            }
+            if let Ok(f) = rec.feature(features.offset_data()) {
+                lookups.extend(f.lookup_list_indices().iter().map(|i| i.get()));
+            }
+        }
+        lookups.len()
+    }
+
     /// Structural and metric invariants every font from MyFonty must satisfy.
     ///
     /// `expected_glyphs` is the glyph count the build report states.

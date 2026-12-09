@@ -21,6 +21,7 @@ export const state = {
   advice: [],            // metadata review (Diagnostic[]) from core::metadata_advice
   build: { running: false, stage: null, fraction: 0, message: '', report: null, error: null, validation: [], bump: null },
   tester: { text: null, size: 72 },
+  spacingText: null,     // sample string of the spacing strip (persisted in localStorage by spacing.js)
 };
 
 const subs = new Map();

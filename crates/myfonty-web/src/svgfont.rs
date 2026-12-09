@@ -205,8 +205,45 @@ pub fn svg_font(font: &Font) -> Result<String> {
             glyph_element(&mut o, g, None, true);
         }
     }
+    for (l, r, k) in svg_kerns(font) {
+        let _ = writeln!(o, "<hkern g1=\"{}\" g2=\"{}\" k=\"{k}\" />", xml_attr(l), xml_attr(r));
+    }
     o.push_str("</font>\n</defs>\n</svg>\n");
     Ok(o)
+}
+
+/// Kerning pairs as `(left glyph name, right glyph name, k)` in glyph-id order. SVG 1.1 `k` is
+/// the amount to *reduce* the advance by, so it is the negated model value. Pairs whose glyph
+/// names do not exist, `.notdef` (the `<missing-glyph>` has no name to match) and zero values are
+/// skipped; for repeated pairs the last one wins, like the sfnt writers.
+pub(crate) fn svg_kerns(font: &Font) -> Vec<(&str, &str, i32)> {
+    let mut ids: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (i, g) in font.glyphs.iter().enumerate() {
+        ids.entry(g.name.as_str()).or_insert(i);
+    }
+    let mut map = std::collections::BTreeMap::new();
+    for p in &font.kerning {
+        if let (Some(&l), Some(&r)) = (ids.get(p.left.as_str()), ids.get(p.right.as_str())) {
+            map.insert((l, r), i32::from(p.value));
+        }
+    }
+    map.into_iter()
+        .filter(|((l, r), v)| *l != 0 && *r != 0 && *v != 0)
+        .map(|((l, r), v)| (font.glyphs[l].name.as_str(), font.glyphs[r].name.as_str(), -v))
+        .collect()
+}
+
+/// Number of distinct non-zero, resolvable kerning pairs (what the manifest reports).
+pub(crate) fn kerning_pair_count(font: &Font) -> usize {
+    let mut ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    ids.extend(font.glyphs.iter().map(|g| g.name.as_str()));
+    let mut map = std::collections::BTreeMap::new();
+    for p in &font.kerning {
+        if ids.contains(p.left.as_str()) && ids.contains(p.right.as_str()) {
+            map.insert((p.left.as_str(), p.right.as_str()), p.value);
+        }
+    }
+    map.values().filter(|v| **v != 0).count()
 }
 
 #[cfg(test)]
@@ -253,6 +290,25 @@ javascript:alert(1)</metadata>
 </svg>
 "##;
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn hkern_k_is_the_positive_reduction() {
+        let mut f = testfont::font();
+        f.kerning = vec![
+            KernPair { left: "A".into(), right: "B".into(), value: -80 },
+            KernPair { left: "B".into(), right: "A".into(), value: 25 },
+            KernPair { left: "A".into(), right: "nope".into(), value: -9 },
+            KernPair { left: "A".into(), right: "A".into(), value: 0 },
+            KernPair { left: ".notdef".into(), right: "A".into(), value: -5 },
+        ];
+        let s = svg_font(&f).unwrap();
+        assert!(s.contains("<hkern g1=\"A\" g2=\"B\" k=\"80\" />\n"), "{s}");
+        assert!(s.contains("<hkern g1=\"B\" g2=\"A\" k=\"-25\" />\n"));
+        assert_eq!(s.matches("<hkern").count(), 2);
+        assert!(s.find("<hkern").unwrap() > s.rfind("<glyph").unwrap());
+        assert_eq!(kerning_pair_count(&f), 3);
+        assert!(!svg_font(&testfont::font()).unwrap().contains("hkern"));
     }
 
     #[test]

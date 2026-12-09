@@ -53,6 +53,15 @@
     "space_width": null,
     "tolerance": 0.5
   },
+  "spacing": {
+    "mode": "auto",
+    "looseness": 1.0,
+    "depth": 15.0,
+    "tracking": 0,
+    "kerning": "auto",
+    "kern_threshold": 6,
+    "kern_limit": 300
+  },
   "features": {
     "ligatures": true,
     "alternates": true
@@ -76,6 +85,7 @@
     "url_prefix": "",
     "unicode_range": false
   },
+  "kerning": [],
   "glyphs": {},
   "strict": false
 }

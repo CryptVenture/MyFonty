@@ -33,8 +33,8 @@ for (const id of ['welcome', ...VIEWS.map((v) => v.id)]) {
 let previewSeq = 0;
 let lastKey = '';
 const previewKey = () => {
-  const { input, style, metrics, features, glyphs } = state.cfg;
-  return JSON.stringify({ input, style, metrics, features, glyphs });
+  const { input, style, metrics, features, glyphs, spacing, kerning } = state.cfg;
+  return JSON.stringify({ input, style, metrics, features, glyphs, spacing, kerning });
 };
 
 async function runPreview() {

@@ -5,6 +5,8 @@ import { SECTIONS, FORMATS, findField } from './schema.js';
 import { pickFolder } from './api.js';
 import { GUIDES, metricsOf } from './glyphart.js';
 import { safePath } from './ui.js';
+import { spacingPanel } from './kerning.js';
+import { spacingStrip } from './spacing.js';
 
 let ctx; // { edited(kind, path), openSettings }
 let root;
@@ -36,9 +38,11 @@ export function render() {
   const panel = h('section', { class: 'settings-panel', id: 'settings-panel', role: 'tabpanel', 'aria-labelledby': `st-${sec.id}`, tabIndex: -1 },
     h('header', { class: 'panel-head' }, h('h2', { text: sec.title }), h('p', { class: 'blurb', text: sec.blurb })));
   if (sec.diagram) panel.append(diagram());
+  if (sec.custom === 'spacing') panel.append(spacingStrip({ ctx, id: 'sp-strip', title: 'Preview text' }));
   for (const g of sec.groups) {
     panel.append(h('fieldset', { class: 'group' }, h('legend', { text: g.title }), h('div', { class: 'fields' }, g.fields.map(field))));
   }
+  if (sec.custom === 'spacing') panel.append(spacingPanel(ctx));
   root.replaceChildren(h('div', { class: 'settings-layout' }, nav, panel));
   syncResets();
   refreshDiagram();
@@ -119,6 +123,12 @@ function makeControl(spec, id) {
       const input = h('select', { id, onchange: (e) => write(path, e.target.value) },
         spec.options.map((o) => h('option', { value: o.value, selected: o.value === cur, text: o.label })));
       return { el: input, input };
+    }
+    case 'slider': {
+      const out = h('output', { class: 'slider-out', for: id, text: `${cur}${spec.unit ?? ''}` });
+      const input = h('input', { id, type: 'range', min: spec.min, max: spec.max, step: spec.step, value: cur,
+        oninput: (e) => { const v = Number(e.target.value); out.textContent = `${v}${spec.unit ?? ''}`; write(path, v); } });
+      return { el: h('div', { class: 'slider-row' }, h('span', { class: 'slider-end', 'aria-hidden': 'true', text: spec.min }), input, h('span', { class: 'slider-end', 'aria-hidden': 'true', text: spec.max }), out), input };
     }
     case 'cards': {
       const name = `r-${id}`;

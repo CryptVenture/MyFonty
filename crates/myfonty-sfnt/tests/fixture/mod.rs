@@ -106,6 +106,7 @@ pub fn sample_font() -> Font {
     glyphs.push(glyph("Q", &['Q'], q, 600));
 
     Font {
+        kerning: Vec::new(),
         names: FontNames {
             family: "Test Font".into(),
             copyright: "Copyright (c) Test".into(),

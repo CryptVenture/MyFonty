@@ -709,6 +709,7 @@ dependencies = [
  "brotli",
  "flate2",
  "myfonty-model",
+ "myfonty-sfnt",
  "serde",
  "serde_json",
  "sha2",

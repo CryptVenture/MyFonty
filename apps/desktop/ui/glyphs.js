@@ -1,6 +1,7 @@
 // Glyphs view: filterable grid, detail pane with guides + per-glyph overrides, diagnostics panel.
 import { state, on, emit } from './state.js';
 import { h, $, $$, clear, icon, esc, cpLabel, cpChar, stemOf, basename, debounce, chip, toggles, severityLabel, SEVERITIES, svgEl } from './ui.js';
+import { spacingStrip } from './spacing.js';
 import { glyphSvg, metricsOf, GUIDES } from './glyphart.js';
 import { GLYPH_FIELDS, ALIGN_CLASSES } from './schema.js';
 import { allDiagnostics, countBySeverity, targetKey, diagList } from './diagnostics.js';
@@ -244,7 +245,8 @@ function buildDetail(it) {
   dyn.legend = h('dl', { class: 'legend' });
   dyn.facts = h('dl', { class: 'facts' });
   dyn.issues = h('div', { class: 'detail-issues' });
-  el.detail.replaceChildren(dyn.title, dyn.sub, dyn.art, dyn.legend, dyn.issues, dyn.facts, buildOverrides(it));
+  dyn.strip = h('div', { class: 'detail-strip' });
+  el.detail.replaceChildren(dyn.title, dyn.sub, dyn.art, dyn.legend, dyn.issues, dyn.facts, dyn.strip, buildOverrides(it));
 }
 
 function updateDetail(it) {
@@ -267,8 +269,15 @@ function updateDetail(it) {
   clear(dyn.facts);
   const fact = (k, v) => v != null && dyn.facts.append(h('div', { class: 'fact' }, h('dt', { text: k }), h('dd', {}, v)));
   fact('Advance', it.stub ? null : `${g.advance} units`);
+  if (!it.stub && g.path_d && g.lsb != null) { fact('Left bearing', `${g.lsb} units`); fact('Right bearing', `${g.rsb} units`); }
   if (entry) fact('Mapping', mappingLabel(entry.mapping));
   fact('Source', g.source ? h('span', { class: 'src' }, h('span', { class: 'src-name', title: g.source, text: basename(g.source) }), h('button', { type: 'button', class: 'btn btn-quiet btn-sm', onclick: () => reveal(g.source).catch(() => {}), text: 'Show file' })) : (it.generated ? 'Generated' : null));
+
+  dyn.strip.replaceChildren();
+  if (!it.stub && cp != null && g.path_d) {
+    const c = String.fromCodePoint(cp);
+    dyn.strip.append(h('h3', { text: 'In context' }), spacingStrip({ id: 'sp-glyph', title: `${g.name} in context`, fixedText: `HH${c}HH nn${c}nn`, size: 40 }));
+  }
 
   const mine = allDiagnostics().filter((d) => targetKey(d, items) === it.key);
   dyn.issues.replaceChildren(mine.length ? h('div', {}, h('h3', { text: 'Issues' }), diagList(mine)) : '');
@@ -332,7 +341,10 @@ function buildOverrides(it) {
           err.textContent = bad ? `Enter a number${f.min != null ? ` from ${f.min}` : ''}${f.max != null ? ` to ${f.max}` : ''}.` : '';
           if (!bad) commit(f.key, v);
         } });
-      form.append(h('div', { class: 'ov-field' }, h('label', { for: id }, f.label, f.unit ? h('span', { class: 'unit', text: ` ${f.unit}` }) : null), input, help, err));
+      const auto = f.bearing ? h('button', { type: 'button', class: 'btn btn-quiet btn-sm', hidden: cur == null, text: 'Reset to automatic', 'aria-label': `Reset ${f.label.toLowerCase()} to automatic`,
+        onclick: () => { input.value = ''; err.textContent = ''; input.removeAttribute('aria-invalid'); auto.hidden = true; commit(f.key, null); input.focus(); } }) : null;
+      if (auto) input.addEventListener('input', () => { auto.hidden = input.value === ''; });
+      form.append(h('div', { class: 'ov-field' }, h('label', { for: id }, f.label, f.unit ? h('span', { class: 'unit', text: ` ${f.unit}` }) : null), input, help, err, auto));
     } else {
       input = h('input', { type: 'text', id, value: cur ?? '', placeholder: f.placeholder, list: undefined, autocomplete: 'off', spellcheck: false, 'aria-describedby': help ? `${id}-h` : null,
         oninput: (e) => commit(f.key, e.target.value.trim()) });

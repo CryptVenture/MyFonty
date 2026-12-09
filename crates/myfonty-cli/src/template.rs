@@ -70,6 +70,30 @@ const DOCS: &[(&str, &str)] = &[
     ("metrics.side_bearing", "Ink mode: font units added on each side of the ink."),
     ("metrics.space_width", "Advance of the generated space glyph in font units; omitted = 25% of the em."),
     ("metrics.tolerance", "Max cubic to quadratic conversion error (font units) for TrueType output."),
+    (
+        "spacing",
+        "Side bearings and kerning: how much space sits around each glyph and between letter pairs (see docs/SPACING.md).",
+    ),
+    (
+        "spacing.mode",
+        "\"auto\" (optical, area-based bearings; best for text), \"uniform\" (the same metrics.side_bearing everywhere) or \"keep\" (keep your artboard bearings exactly).",
+    ),
+    ("spacing.looseness", "Overall spacing for mode = \"auto\", 0.3..=3: 1.0 normal, 1.2 looser, 0.85 tighter."),
+    (
+        "spacing.depth",
+        "How far into open shapes (C, E, T, V) the spacing probe may reach, 0..=60 percent of the x-height; typical 10-25.",
+    ),
+    ("spacing.tracking", "Font units added to BOTH side bearings of every glyph after auto-spacing (global tracking)."),
+    ("spacing.kerning", "Pair kerning (GPOS `kern`): \"auto\" generates pairs, \"off\" writes only [[kerning]] pairs."),
+    ("spacing.kern_threshold", "Automatic pairs smaller than this many font units are dropped."),
+    ("spacing.kern_limit", "Automatic pairs are clamped to this many font units; 0 = no clamp."),
+    (
+        "kerning",
+        "Manual kerning pairs; they win over automatic kerning. Add them as [[kerning]] blocks (example at the end of this file).",
+    ),
+    ("kerning.left", "Left glyph: a character (\"A\"), \"U+0056\" or a glyph name (\"period\")."),
+    ("kerning.right", "Right glyph, same forms as `left`."),
+    ("kerning.value", "Font units added to the left glyph's advance; negative pulls the pair closer."),
     ("features", "OpenType features."),
     ("features.ligatures", "Build `liga` from ligature files such as f_i.svg."),
     ("features.alternates", "Expose `.ssNN` / `.alt` glyphs through GSUB."),
@@ -101,8 +125,9 @@ const OPTIONAL: &[(&str, &str, &str)] = &[
 
 const GLYPHS_EXAMPLE: &str = "\
 # Per-glyph overrides, keyed by the SVG file stem (case-sensitive, no extension).
-# Fields: unicode, name, ignore, advance, bottom, align, scale.
+# Fields: unicode, name, ignore, advance, bottom, align, scale, lsb, rsb.
 #
+# lsb / rsb replace the automatic left / right side bearing of one glyph (font units).
 # [glyphs.\"U+0067\"]
 # bottom = -24.5        # descender: ink bottom sits 24.5 SVG units below the baseline
 #
@@ -111,6 +136,25 @@ const GLYPHS_EXAMPLE: &str = "\
 #
 # [glyphs.\"draft\"]
 # ignore = true
+#
+# [glyphs.\"A\"]
+# lsb = 20              # left side bearing override, font units
+# rsb = 20              # right side bearing override, font units
+";
+
+const KERNING_EXAMPLE: &str = "\
+# Manual kerning pairs (font units, negative = closer). They win over automatic kerning and are
+# written even with `spacing.kerning = \"off\"`. `left` / `right` take a character, U+XXXX or a name.
+#
+# [[kerning]]
+# left = \"A\"
+# right = \"V\"
+# value = -60
+#
+# [[kerning]]
+# left = \"T\"
+# right = \"period\"
+# value = -40
 ";
 
 fn doc(path: &str) -> Option<&'static str> {
@@ -141,12 +185,26 @@ pub fn render(cfg: &Config) -> Result<String, CliError> {
     let mut section = String::new();
     let mut seen: Vec<String> = Vec::new();
     let mut started = false;
+    let mut repeat = false; // second or later entry of an array of tables: keys are not re-documented
 
     for line in raw.lines() {
         let t = line.trim_end();
-        if let Some(name) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+        if let Some(name) = t.strip_prefix("[[").and_then(|r| r.strip_suffix("]]")) {
+            // array of tables (`[[kerning]]`): documented once, by the first entry
             flush_optional(&mut out, &section, &seen);
             seen.clear();
+            out.push('\n');
+            repeat = section == name;
+            if let Some(d) = doc(name).filter(|_| !repeat) {
+                comment(&mut out, d);
+            }
+            section = name.into();
+            let _ = writeln!(out, "{t}");
+            started = true;
+        } else if let Some(name) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            flush_optional(&mut out, &section, &seen);
+            seen.clear();
+            repeat = false;
             if name == "glyphs" {
                 // an empty [glyphs] table would shadow the commented example below
                 section = name.into();
@@ -163,6 +221,10 @@ pub fn render(cfg: &Config) -> Result<String, CliError> {
             continue;
         } else {
             let key = t.split_once(" = ").map(|(k, _)| k.trim());
+            if section.is_empty() && t == "kerning = []" {
+                // an empty list would clash with the commented `[[kerning]]` example at the end
+                continue;
+            }
             if let (Some(k), true) = (key, !t.starts_with(' ')) {
                 if section.is_empty() {
                     if !started {
@@ -172,7 +234,7 @@ pub fn render(cfg: &Config) -> Result<String, CliError> {
                     if let Some(d) = doc(k) {
                         comment(&mut out, d);
                     }
-                } else if let Some(d) = doc(&format!("{section}.{k}")) {
+                } else if let Some(d) = doc(&format!("{section}.{k}")).filter(|_| !repeat) {
                     comment(&mut out, d);
                 }
                 seen.push(k.to_string());
@@ -183,6 +245,10 @@ pub fn render(cfg: &Config) -> Result<String, CliError> {
     flush_optional(&mut out, &section, &seen);
     out.push('\n');
     out.push_str(GLYPHS_EXAMPLE);
+    if cfg.kerning.is_empty() {
+        out.push('\n');
+        out.push_str(KERNING_EXAMPLE);
+    }
     Ok(out)
 }
 
@@ -204,6 +270,27 @@ mod tests {
         assert!(t.contains("[metrics]"));
         assert!(t.contains("# space_width = 250"));
         assert!(t.contains("# [glyphs."));
+        assert!(t.contains("[spacing]") && t.contains("# Overall spacing"));
+        assert!(t.contains("# [[kerning]]") && !t.contains("\nkerning = []"));
+    }
+
+    #[test]
+    fn kerning_pairs_and_bearings_roundtrip_and_are_documented() {
+        let mut cfg = Config::default();
+        cfg.spacing.looseness = 1.2;
+        cfg.spacing.kerning = myfonty_core::KerningMode::Off;
+        cfg.kerning.push(myfonty_core::KernOverride { left: "A".into(), right: "V".into(), value: -60 });
+        cfg.kerning.push(myfonty_core::KernOverride { left: "T".into(), right: "period".into(), value: -40 });
+        let g = cfg.glyphs.entry("A".into()).or_default();
+        g.lsb = Some(20.0);
+        g.rsb = Some(-5.5);
+        let t = render(&cfg).unwrap();
+        assert_eq!(parse(&t), cfg);
+        assert_eq!(t.matches("\n[[kerning]]\n").count(), 2);
+        assert!(t.contains("# Manual kerning pairs;"), "documented once: {t}");
+        assert_eq!(t.matches("# Left glyph:").count(), 1);
+        assert!(t.contains("# Left glyph:") && t.contains("# Font units added to the left glyph's advance"));
+        assert!(!t.contains("# [[kerning]]"), "the example is only shown when there are no pairs");
     }
 
     #[test]
@@ -225,12 +312,14 @@ mod tests {
 
     #[test]
     fn every_serialised_key_is_documented() {
-        let raw = toml::to_string(&Config::default()).unwrap();
+        let mut cfg = Config::default();
+        cfg.kerning.push(myfonty_core::KernOverride { left: "A".into(), right: "V".into(), value: -1 });
+        let raw = toml::to_string(&cfg).unwrap();
         let mut section = String::new();
         let mut missing = Vec::new();
         for line in raw.lines() {
             if let Some(n) = line.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
-                section = n.to_string();
+                section = n.trim_matches(|c| c == '[' || c == ']').to_string();
                 if section != "glyphs" && doc(&section).is_none() {
                     missing.push(section.clone());
                 }

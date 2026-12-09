@@ -1,11 +1,13 @@
 //! SVG folder import. See docs/GLYPH-NAMING.md and docs/PLACEMENT.md.
 pub mod agl;
 pub mod generate;
+pub mod kerning;
 pub mod naming;
 pub mod orient;
 mod pipeline;
 pub mod placement;
 mod scan;
+pub mod spacing;
 pub mod svg;
 use myfonty_model::*;
 
@@ -41,6 +43,8 @@ pub struct ScanResult {
 pub struct ImportResult {
     pub font: Font,
     pub diagnostics: Vec<Diagnostic>,
+    /// Per-glyph side bearings after spacing (by glyph name before uniquing; imported glyphs only).
+    pub spacing: spacing::SpacingReport,
 }
 
 /// Cheap pass: list SVG files and resolve names. No geometry is parsed.

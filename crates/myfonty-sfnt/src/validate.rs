@@ -15,6 +15,10 @@
 //! | MF097 | `name` table completeness (IDs 1-6 on Windows and Macintosh) |
 //! | MF098 | `head` / `OS/2` sanity (unitsPerEm, magic, weight/width, style bits) |
 //! | MF099 | `post` glyph names invalid or duplicated |
+//! | MF100 | `GPOS` does not parse, or its script/feature/lookup wiring dangles |
+//! | MF101 | a `GPOS` / `kern` glyph id is >= `maxp.numGlyphs` |
+//! | MF102 | `GPOS` coverage / class definition / class matrix malformed |
+//! | MF103 | legacy `kern` table malformed (length, ordering, search fields) |
 
 use kurbo::{BezPath, Shape};
 use myfonty_model::Diagnostic;
@@ -101,6 +105,7 @@ pub fn validate(sfnt: &[u8]) -> Vec<Diagnostic> {
         check_metrics_tables(&font, n, &mut r);
         check_cmap(&font, n, &mut r);
         check_post(&font, n, &mut r);
+        check_kerning(&font, n, &mut r);
         if let Some(h) = &head {
             check_glyphs(&font, kind, n, h, &mut r);
         }
@@ -557,5 +562,230 @@ fn check_glyphs(font: &FontRef, kind: Kind, n: u16, head: &read_fonts::tables::h
                 format!("maxp maxPoints/maxContours ({mp}/{mc}) are below the actual glyph maxima ({max_points}/{max_contours})"),
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Kerning: GPOS pair adjustment + legacy kern (MF100-MF103)
+// ---------------------------------------------------------------------------------------------
+
+fn check_kerning(font: &FontRef, n: u16, r: &mut Report) {
+    if font.table_data(Tag::new(b"GPOS")).is_some() {
+        check_gpos(font, n, r);
+    }
+    if let Some(kern) = font.table_data(Tag::new(b"kern")) {
+        check_legacy_kern(kern.as_bytes(), n, r);
+    }
+}
+
+fn check_gpos(font: &FontRef, n: u16, r: &mut Report) {
+    use read_fonts::tables::gpos::{ExtensionSubtable, PairPos, PositionLookup};
+    let gpos = match font.gpos() {
+        Ok(g) => g,
+        Err(e) => {
+            r.err("MF100", format!("GPOS does not parse: {e}"));
+            return;
+        }
+    };
+    let (Ok(scripts), Ok(features), Ok(lookups)) = (gpos.script_list(), gpos.feature_list(), gpos.lookup_list()) else {
+        r.err("MF100", "GPOS script/feature/lookup list does not parse");
+        return;
+    };
+    let lookup_count = lookups.lookup_count();
+    for rec in features.feature_records() {
+        match rec.feature(features.offset_data()) {
+            Ok(f) => {
+                if f.lookup_list_indices().iter().any(|i| i.get() >= lookup_count) {
+                    r.err("MF100", format!("GPOS feature `{}` references a missing lookup", rec.feature_tag()));
+                }
+            }
+            Err(e) => r.err("MF100", format!("GPOS feature `{}` does not parse: {e}", rec.feature_tag())),
+        }
+    }
+    let feature_count = features.feature_count();
+    for rec in scripts.script_records() {
+        let Ok(script) = rec.script(scripts.offset_data()) else {
+            r.err("MF100", format!("GPOS script `{}` does not parse", rec.script_tag()));
+            continue;
+        };
+        let default = script.default_lang_sys().and_then(Result::ok);
+        let others = script.lang_sys_records().iter().filter_map(|l| l.lang_sys(script.offset_data()).ok());
+        for ls in default.into_iter().chain(others) {
+            if ls.feature_indices().iter().any(|i| i.get() >= feature_count) {
+                r.err("MF100", format!("GPOS script `{}` references a missing feature", rec.script_tag()));
+            }
+        }
+    }
+    let ids = |what: &str, glyph: u32, r: &mut Report| {
+        if glyph >= n as u32 {
+            r.err("MF101", format!("GPOS {what} glyph id {glyph} is >= numGlyphs {n}"));
+            return false;
+        }
+        true
+    };
+    for li in 0..lookup_count {
+        let Ok(lookup) = lookups.lookups().get(li as usize) else {
+            r.err("MF100", format!("GPOS lookup {li} does not parse"));
+            continue;
+        };
+        let mut pair_subs: Vec<Result<PairPos, read_fonts::ReadError>> = Vec::new();
+        match lookup {
+            PositionLookup::Pair(l) => pair_subs.extend(l.subtables().iter()),
+            PositionLookup::Extension(l) => {
+                for s in l.subtables().iter() {
+                    match s {
+                        Ok(ExtensionSubtable::Pair(e)) => pair_subs.push(e.extension()),
+                        Ok(_) => {}
+                        Err(e) => pair_subs.push(Err(e)),
+                    }
+                }
+            }
+            _ => {}
+        }
+        for sub in pair_subs {
+            let sub = match sub {
+                Ok(s) => s,
+                Err(e) => {
+                    r.err("MF100", format!("GPOS lookup {li}: PairPos subtable does not parse: {e}"));
+                    continue;
+                }
+            };
+            match sub {
+                PairPos::Format1(f) => {
+                    let Ok(cov) = f.coverage() else {
+                        r.err("MF102", format!("GPOS lookup {li}: PairPos coverage does not parse"));
+                        continue;
+                    };
+                    let glyphs: Vec<u32> = cov.iter().map(|g| g.to_u32()).collect();
+                    if glyphs.windows(2).any(|w| w[0] >= w[1]) {
+                        r.err("MF102", format!("GPOS lookup {li}: coverage glyphs are not strictly ascending"));
+                    }
+                    if glyphs.len() != f.pair_set_count() as usize {
+                        r.err(
+                            "MF102",
+                            format!(
+                                "GPOS lookup {li}: coverage has {} glyphs but pairSetCount is {}",
+                                glyphs.len(),
+                                f.pair_set_count()
+                            ),
+                        );
+                    }
+                    for (i, g) in glyphs.iter().enumerate() {
+                        ids("first", *g, r);
+                        match f.pair_sets().get(i) {
+                            Ok(set) => {
+                                let mut prev: Option<u16> = None;
+                                for rec in set.pair_value_records().iter() {
+                                    let Ok(rec) = rec else {
+                                        r.err("MF100", format!("GPOS lookup {li}: PairSet {i} does not parse"));
+                                        break;
+                                    };
+                                    let second = rec.second_glyph().to_u16();
+                                    ids("second", second as u32, r);
+                                    if prev.is_some_and(|p| p >= second) {
+                                        r.err(
+                                            "MF102",
+                                            format!("GPOS lookup {li}: PairSet {i} is not sorted by second glyph"),
+                                        );
+                                    }
+                                    prev = Some(second);
+                                }
+                            }
+                            Err(e) => r.err("MF100", format!("GPOS lookup {li}: PairSet {i} does not parse: {e}")),
+                        }
+                    }
+                }
+                PairPos::Format2(f) => {
+                    let (Ok(cov), Ok(cd1), Ok(cd2)) = (f.coverage(), f.class_def1(), f.class_def2()) else {
+                        r.err("MF102", format!("GPOS lookup {li}: PairPos format 2 coverage/classDef does not parse"));
+                        continue;
+                    };
+                    let glyphs: Vec<u32> = cov.iter().map(|g| g.to_u32()).collect();
+                    if glyphs.windows(2).any(|w| w[0] >= w[1]) {
+                        r.err("MF102", format!("GPOS lookup {li}: coverage glyphs are not strictly ascending"));
+                    }
+                    for g in &glyphs {
+                        ids("first", *g, r);
+                    }
+                    let (n1, n2) = (f.class1_count() as u32, f.class2_count() as u32);
+                    for (name, cd, count) in [("classDef1", &cd1, n1), ("classDef2", &cd2, n2)] {
+                        let mut prev: Option<u32> = None;
+                        for (g, c) in cd.iter() {
+                            ids(name, g.to_u32(), r);
+                            if c >= count {
+                                r.err("MF102", format!("GPOS lookup {li}: {name} class {c} >= class count {count}"));
+                            }
+                            if prev.is_some_and(|p| p >= g.to_u32()) {
+                                r.err("MF102", format!("GPOS lookup {li}: {name} glyphs are not strictly ascending"));
+                            }
+                            prev = Some(g.to_u32());
+                        }
+                    }
+                    if f.class1_records().iter().count() != n1 as usize {
+                        r.err("MF102", format!("GPOS lookup {li}: class matrix is shorter than class1Count"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn check_legacy_kern(d: &[u8], n: u16, r: &mut Report) {
+    let be = |o: usize| d.get(o..o + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    let (Some(version), Some(tables)) = (be(0), be(2)) else {
+        r.err("MF103", "kern table is shorter than its header");
+        return;
+    };
+    if version != 0 {
+        r.err("MF103", format!("kern table version {version} is not 0"));
+        return;
+    }
+    let mut pos = 4usize;
+    for t in 0..tables {
+        let (Some(sub_version), Some(length), Some(coverage)) = (be(pos), be(pos + 2), be(pos + 4)) else {
+            r.err("MF103", format!("kern subtable {t} is truncated"));
+            return;
+        };
+        let length = length as usize;
+        if sub_version != 0 || length < 6 || pos + length > d.len() {
+            r.err("MF103", format!("kern subtable {t} has an invalid version/length"));
+            return;
+        }
+        if coverage >> 8 == 0 {
+            let Some(count) = be(pos + 6).map(usize::from) else {
+                r.err("MF103", format!("kern subtable {t} is truncated"));
+                return;
+            };
+            if 14 + 6 * count > length {
+                r.err("MF103", format!("kern subtable {t}: {count} pairs do not fit its length {length}"));
+                return;
+            }
+            let (sr, es, rs) = (
+                be(pos + 8).unwrap_or(0) as usize,
+                be(pos + 10).unwrap_or(0) as u32,
+                be(pos + 12).unwrap_or(0) as usize,
+            );
+            let want_es = if count == 0 { 0 } else { count.ilog2() };
+            if es != want_es || sr != if count == 0 { 0 } else { 6 * (1usize << want_es) } || rs != 6 * count - sr {
+                r.err("MF103", format!("kern subtable {t}: searchRange/entrySelector/rangeShift are wrong"));
+            }
+            let mut prev: Option<u32> = None;
+            for i in 0..count {
+                let o = pos + 14 + 6 * i;
+                let (l, rt) = (be(o).unwrap_or(0), be(o + 2).unwrap_or(0));
+                if l >= n || rt >= n {
+                    r.err("MF101", format!("kern pair ({l}, {rt}) references a glyph >= numGlyphs {n}"));
+                    break;
+                }
+                let key = (l as u32) << 16 | rt as u32;
+                if prev.is_some_and(|p| p >= key) {
+                    r.err("MF103", format!("kern subtable {t} pairs are not sorted by (left, right)"));
+                    break;
+                }
+                prev = Some(key);
+            }
+        }
+        pos += length;
     }
 }

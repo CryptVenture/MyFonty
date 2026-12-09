@@ -144,6 +144,7 @@ mod tests {
             version: "1.000".into(),
             new_version: None,
             glyph_count: 1,
+            kerning_pairs: 0,
             output_dir: "dist".into(),
             artifacts: vec![],
             diagnostics: diags,
