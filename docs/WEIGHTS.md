@@ -314,7 +314,11 @@ A synthesized master is the base outline moved point by point, so it always inte
   computed once for the *whole family* (`myfonty_sfnt::family_win_extent`) and written to every static instance and
   the variable font, so a text line does not jump when the weight changes. (Before, each static instance sized
   `usWinAscent/Descent` from its own, slightly different glyph extremes: 835/281 in one instance and 829/276 in
-  another.)
+  another.) The variable font returns the very extent its static siblings use (`build_variable_ttf_with_extent`).
+* **Underline and strikeout follow the weight** (real families: 0.16 to 1.2 units of line thickness per unit of stem
+  growth, median 0.45): `post.underlineThickness` and the strikeout size of an instance are the base's plus 0.45 times
+  its measured stem change, the underline position moves by half the change. The variable font carries the same as
+  `MVAR` (`unds`, `undo`, `strs`). Heights and line metrics stay constant. See docs/VARIABLE.md.
 
 ### 4.4 Evidence
 
@@ -342,11 +346,13 @@ with `synthesis.limit_range = false` (CLI `--no-limit-range`) to force every sta
 
 ### 4.6 Intermediate weights
 
-Interpolating two masters is linear in the stem, while the calibrated curve is not, so a middle weight can miss its
-stem. Starting from the two end masters, the planner adds an extra synthesized master wherever the linear
-interpolation misses a standard weight's calibrated stem by more than 2%, greedily at the worst weight, and
-verifies the result numerically. An `avar` table was considered and not added: the extra masters reach the same
-accuracy with ordinary linear interpolation, which every renderer, the fontTools instancer and OTS agree on.
+Interpolating two masters is linear in the design position, while the calibrated curve is not linear in the weight.
+The variable font therefore carries an `avar` segment map (and static instances use the same one,
+`instance::weight_tuning`): between two masters the weight is interpolated at the position that puts its stem on the
+calibrated curve, so any weight between two masters hits the curve (0.0% error between measured masters). The planner's
+accuracy check is avar-aware: it measures the interpolation *through that map*, which is exact, so extra masters are
+no longer added for the sake of the stem (they were needed when interpolation was linear: up to 1.3% between
+Regular and Black).
 
 ### 4.7 Font types: support and honest limits
 
@@ -408,4 +414,5 @@ font. See [ITALICS.md](ITALICS.md).
 * `contrast` is measured from `H` / `T` / `E` / `L` only; fonts without them use no contrast.
 * `round` / `bevel` insert duplicate points in the default master.
 * The weight-to-stem table is a documented judgement fitted to measured families, not a standard.
-* No `avar`, no `MVAR` (vertical metrics do not vary), underline thickness is the base's in every instance.
+* The weight map is the calibration curve, not a per-design fit; the underline relation (0.45 units per unit of stem) is
+  the median of the measured families, which differ widely (0 for Apple's, 1.2 for Trebuchet).

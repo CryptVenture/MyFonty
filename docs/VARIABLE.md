@@ -6,8 +6,8 @@ font with a single `wght` axis from a `Font` whose `variation` field is `Some`. 
 `myfonty-model`). The static builders (`build_ttf*`, `build_otf`) ignore `variation` and their output
 is byte-for-byte unchanged.
 
-Not supported: variable OTF (CFF2), more than one axis, `avar` remapping, `MVAR` (the vertical metrics
-are shared by all masters, so there is nothing to vary).
+Not supported: variable OTF (CFF2), more than one axis. The vertical metrics (ascent, descent, line gap, x-height,
+cap-height) are shared by all masters on purpose; only the underline and strikeout thickness vary (`MVAR`).
 
 ## Tables written and why
 
@@ -21,9 +21,38 @@ are shared by all masters, so there is nothing to vary).
 | `STAT` 1.2 | One design axis, format-1 axis values for each instance, `ELIDABLE` on the default weight, `elidedFallbackNameID` set. Browsers and font menus use it to label the axis. |
 | `GPOS` | Kerning of the default master. Pair values that change between masters carry an `XAdvDevice` (flag `0x0040`) `VariationIndex` device table. Layouts: format 1 pairs, format 2 classes, the hybrid layout (exceptions as format 1, rest as classes) and Extension lookups, exactly as for static fonts. |
 | `GDEF` 1.3 | Holds the `ItemVariationStore` that the `VariationIndex` tables refer to. Absent when no kerning varies. |
-| `avar` | Not written: masters are placed linearly on the axis so no remapping is needed. |
-| `MVAR` | Not written: no metric varies. |
-| other | `name` (instance names, axis name), `OS/2` (`usWeightClass` = default weight), `cmap`, `hhea`, `hmtx`, `post`, `gasp`, `prep` as for a static TTF. |
+| `avar` | Written when the weight map is not the identity (section "Weight map and metrics"): one segment map for `wght` with the masters as fixed points. |
+| `MVAR` | `unds`, `undo` and `strs` (underline thickness and position, strikeout size) when the family's underline varies; never the heights or line metrics. |
+| other | `name` (instance names, axis name; the style names follow the **default instance**, e.g. `SemiBold`, not the Regular / Bold the weight number alone would give), `OS/2` (`usWeightClass` = default weight, `usWin*` = the family extent), `cmap`, `hhea`, `hmtx`, `post`, `gasp`, `prep` as for a static TTF. |
+
+## Weight map and metrics (`avar`, `MVAR`)
+
+Masters interpolate linearly, but the stem of the calibrated weights does not grow linearly with the weight number
+(docs/WEIGHTS.md, 4.1: 0.72 / 1.00 / 1.22 / 1.44 / 1.65 / 1.88 / 2.12 for 300 .. 900). `Variation::tuning`
+(`WeightTuning`, filled by the importer, `instance::weight_tuning`) carries two things that the variable font and the
+static instances both read, so they agree:
+
+* **`weight_map`** (`avar`). Between two masters `a < b` the user weight `u` is interpolated at the design position
+  `a + (b - a) * (m(u) - m(a)) / (m(b) - m(a))` with `m` the calibration curve. The stem of every weight therefore lands on
+  the curve whatever the masters are (error 0.0% between two measured masters; without the map up to 1.3% between
+  Regular and Black, and the planner added extra masters for it). The map is exact when sampled at the masters and the
+  hundreds (the curve is linear in between) and is written as `avar` points on the `F2Dot14` grid, masters being fixed
+  points (`WeightTuning::avar_points`). A design that is the identity (all weights are masters) gets no `avar`. The
+  shape is independent of what the masters are: drawn, synthesized, any font type.
+* **`line_scale`** (`MVAR`). The underline and strikeout thickness grows with the stem. Measured on this Mac's
+  families (Verdana, Tahoma, Times New Roman, Arial, Trebuchet, Georgia, Futura Condensed, Courier New; Apple's own
+  families keep it constant) the thickness rises by 0.16 to 1.2 (median 0.45) units per unit of stem growth, so a master's
+  thickness is `t0 + 0.45 * (stem - stem0)` using the **measured** stem of that master (a master whose growth was
+  held back keeps a thinner line), kept within 0.55x and 2.5x of the base's and above 1.2% of the em. The underline
+  position moves by half the thickness change (the top edge stays); the strikeout position stays (centred on half the
+  x-height) and its size equals the underline thickness. `MVAR` holds `strs`, `undo`, `unds` in binary tag order;
+  ascent, descent, line gap, x-height and cap-height are never in it.
+
+`instance_font` uses `WeightTuning::design_t`: the user weight is snapped to the `F2Dot14` grid, run through the same
+`avar` points, snapped again and used as the share between the two bracketing masters. A static instance at weight `w`
+is therefore the variable font pinned at `w` (outlines within 1.3 units, advances and kerning equal, underline equal),
+not only at the masters. Advances at the half-unit (a real tie) can differ by one unit between engines because each rounds
+its own way.
 
 ## Compatible quadratic conversion
 
@@ -96,8 +125,27 @@ are unchanged.
 | MF117 | Error | `GDEF` `ItemVariationStore` malformed (regions, region indexes, delta rows) |
 | MF118 | Error | `GPOS` `VariationIndex` references a missing delta set, or `GDEF` has no store |
 | MF119 | Warning | `fvar` without `gvar`, CFF-flavoured `fvar`, `OS/2.usWeightClass` != `wght` default |
+| MF160 | Error / Warning | `MVAR` value tag repeated or records not in binary tag order (Error), tag not in the registry (Warning) |
+| MF161 | Error / Warning | `MVAR` drives underline / strikeout thickness below 1 unit, ascent <= 0, descent >= 0, x-height or cap-height <= 0 at an axis extreme (Error), a line thicker than a third of the em (Warning); unset base values (0) are not judged |
+| MF162 | Warning | the named instance at the default weight is not what the font calls itself (name IDs 17 / 2), or `OS/2.fsSelection` BOLD disagrees with name ID 2: the variable font must be named after its default instance |
+| MF163 | Warning | an `fvar` instance has no `STAT` axis value, or `STAT` names the weight differently (`Bold Italic` and `Bold` count as the same weight; all plain names count as one) |
 
 ## Verification
+
+`crates/myfonty-e2e/scripts/vf_check.py` (driven by `crates/myfonty-e2e/tests/vf_parity.rs` for the geometric sans, every
+font type of `typefixtures.rs` with automatic and with forced weights, and the italic pair) checks, with fontTools'
+instancer, HarfBuzz (`hb-shape`) and OTS:
+
+* the stem of the variable font pinned every 50 weight units follows the calibration curve between the named weights
+  (error 0.00% between named weights; 0.3 to 0.7% against the absolute calibration of a synthesized family);
+* every named weight: the pinned variable font and the static file have the same advances, outlines within 1.5 units
+  (Hausdorff over the first glyphs), `OS/2`, `hhea`, `post` underline / strikeout, bold bits and names;
+* `hhea`, `OS/2` typo and win metrics and `sxHeight` / `sCapHeight` are identical in every static font and the variable
+  font; `H` and `x` do not change height with the weight;
+* HarfBuzz advances: the variable font at the named weights equals the static font, at in-between weights equals the
+  instancer (kerning excluded);
+* the italic variable font has the same axis, `avar` and `MVAR` as the upright one, a caret slope that matches
+  `post.italicAngle`, the italic bits.
 
 Tests are in `crates/myfonty-sfnt/tests/variable.rs` (fixtures built in-process) and
 `tests/py/check_variable.py`. Set `MYFONTY_PYTHON` to a Python with fontTools, `opentype-sanitizer`
@@ -128,7 +176,8 @@ layouts carry the variation in the class matrix rather than per glyph pair.
 ## Limitations
 
 * TrueType outlines only: no variable OTF / CFF2.
-* One axis (`wght`); `avar` and `MVAR` are not written.
+* One axis (`wght`). The weight map is the calibration curve of docs/WEIGHTS.md, not a per-design fit: drawn masters
+  whose stems are far from the curve still interpolate between their own stems, only the shape between them follows it.
 * Masters must share contour and segment structure (the importer guarantees it); anything else is an error.
 * Cubic to quadratic conversion is bounded by `tolerance` per master, and the segment piece count is capped at 8.
 * No hinting: `prep` only enables the usual smart dropout control, and `gvar` carries no `cvar`.

@@ -14,6 +14,14 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 
 ### Changed
 
+- **The variable font and the static weights agree everywhere.** An `avar` table puts every weight between two masters
+  on the calibrated stem (before: linear interpolation, up to 1.3% off between Regular and Black); static instances
+  use the same map and land where the variable font does at that weight (outlines within about 1 unit, equal advances
+  and kerning). The planner no longer adds extra masters for the stem. `MVAR` (`unds`, `undo`, `strs`) makes the underline
+  and strikeout thicken with the weight, in the static instances too (before: the base's thickness in every weight).
+  The variable font is named after its default instance (a SemiBold default said `Bold`, with the bold bits), and
+  `usWinAscent/Descent` are one value for the whole family, variable font included. New validator codes
+  `MF160` to `MF163`; checks in `crates/myfonty-e2e/scripts/vf_check.py` (fontTools instancer, HarfBuzz, OTS).
 - **Automatic and synthesized weights are far more faithful.** The weight calibration was refitted to measured
   families (Light 0.72, SemiBold 1.44, Bold 1.65, ExtraBold 1.88, Black 2.12, 1000 at 2.38 times the Regular stem)
   and the stem-to-weight reference is now 13.0% of the cap height. Growth numbers of earlier versions are not

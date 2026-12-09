@@ -315,6 +315,10 @@ recompile that must reproduce our `head`/`hhea`/`maxp` numbers) when it is insta
 | MF117 | Error | `GDEF` `ItemVariationStore` malformed (regions, region indexes, delta rows) |
 | MF118 | Error | `GPOS` `VariationIndex` device tables reference a missing delta set, or `GDEF` has no store |
 | MF119 | Warning | variable-font consistency: `fvar` without `gvar`, CFF-flavoured `fvar`, `OS/2.usWeightClass` != `wght` default |
+| MF160 | Error/Warning | `MVAR` value tag repeated / records out of binary order (Error); tag not in the registry (Warning) |
+| MF161 | Error/Warning | `MVAR` drives underline / strikeout thickness, ascent, descent, x-height or cap-height to an impossible value at an axis extreme (Error); a line thicker than a third of the em (Warning) |
+| MF162 | Warning | the named instance at the default weight disagrees with the font's style name, or `fsSelection` BOLD with name ID 2 |
+| MF163 | Warning | an `fvar` instance has no `STAT` axis value, or `STAT` names it differently |
 | MF147 | Warning | italic consistency: the italic bit of `OS/2.fsSelection` and `head.macStyle` disagree (see [ITALICS.md](ITALICS.md)) |
 | MF148 | Warning | the style name (IDs 2 / 17) disagrees with the italic bit, or `REGULAR` is set together with `ITALIC` |
 | MF149 | Warning | `hhea` caret slope does not match `post.italicAngle` |
