@@ -52,6 +52,9 @@ The desktop app lives in `apps/desktop` (its own Cargo workspace; see
 
 ## Quick start
 
+Want to see it work first? [`NeuRounded/`](NeuRounded/) is a complete demo project (223 glyphs). Build it with
+`myfonty build -c NeuRounded/NeuRounded.toml`, or open it in the desktop app.
+
 ### Command line
 
 ```sh
