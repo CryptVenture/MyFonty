@@ -239,7 +239,7 @@ jobs:
             echo "::notice::No Apple signing secrets: building an UNSIGNED app (Gatekeeper will warn)."
           fi
 
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
