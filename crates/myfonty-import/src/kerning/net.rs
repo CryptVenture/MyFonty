@@ -22,6 +22,14 @@ pub(crate) const MIN_GAP_STEM: f64 = 0.18;
 pub(crate) const MIN_GAP_EM: f64 = 0.012;
 /// ... nor above this share of the em (a very heavy stem must not demand an absurd gap).
 pub(crate) const MAX_GAP_EM: f64 = 0.05;
+/// A weight heavier than the base keeps at least this share of the base's gap of every pair. Real
+/// families keep the absolute white between letters almost constant while the stems grow (measured on
+/// Arial / Arial Bold / Arial Black, Verdana, Tahoma, Trebuchet: 0.85 to 1.05 of the regular gap for
+/// most pairs), so ink growth must not eat it.
+const KEEP_BASE_GAP: f64 = 0.85;
+/// Largest correction for the base's rhythm per pair, and the smallest one worth making (shares of the em).
+const RHYTHM_MAX_EM: f64 = 0.03;
+const RHYTHM_MIN_EM: f64 = 0.004;
 /// The net never raises a pair beyond this share of the em.
 const MAX_RAISE_EM: f64 = 0.20;
 /// At most this many glyphs take part (letters and digits, by code point).
@@ -137,6 +145,7 @@ pub(crate) fn run(
     reference: Option<&Font>,
     protected: &HashSet<(String, String)>,
     stem: f64,
+    ref_stem: f64,
 ) -> NetReport {
     let upem = ctx.upem;
     let gap_req = min_gap(stem, upem);
@@ -191,76 +200,79 @@ pub(crate) fn run(
     }
 
     // Evaluate in parallel, apply sequentially (deterministic order: `todo` is ordered).
+    // A weight heavier than the base must keep `keep` of the base's gap per pair (1.0x .. 1.2x the stem ramps
+    // from no demand to `KEEP_BASE_GAP`).
+    let heavier = ref_stem > 0.0 && stem > ref_stem;
+    let keep =
+        if heavier { 1.0 - (1.0 - KEEP_BASE_GAP) * ((stem / ref_stem - 1.0) / 0.2).clamp(0.0, 1.0) } else { 1.0 };
     let raise_cap = (MAX_RAISE_EM * upem).round() as i32;
-    struct Fix {
-        l: usize,
-        r: usize,
-        kern: i32,
-        unfixed: bool,
-        kept: bool,
+    let rhythm_cap = (RHYTHM_MAX_EM * upem).round() as i32;
+    let rhythm_min = (RHYTHM_MIN_EM * upem).round().max(1.0) as i32;
+    enum Out {
+        Touching,
+        Raise { l: usize, r: usize, old: i32, new: i32, unfixed: bool },
     }
     let cur = |a: usize, b: usize| -> i32 {
         i32::from(table.get(&(me[a].name.clone(), me[b].name.clone())).copied().unwrap_or(0))
     };
-    let fixes: Vec<Option<(Fix, i32)>> = todo
+    let fixes: Vec<Out> = todo
         .par_iter()
-        .map(|&(a, b)| {
+        .filter_map(|&(a, b)| {
             let (l, r) = (&me[a], &me[b]);
             let g0 = l.gap(r)?;
             let k = cur(a, b);
-            let mut req = gap_req;
-            let mut kept = false;
-            if let (Some(rl), Some(rr)) = (ref_by_name.get(l.name.as_str()), ref_by_name.get(r.name.as_str())) {
-                if let Some(rg) = rl.gap(rr) {
-                    let rk = f64::from(ref_kern.get(&(l.name.as_str(), r.name.as_str())).copied().unwrap_or(0));
-                    let rgap = rg + rk;
-                    if rgap <= 0.0 {
-                        // touches or overlaps in the base design: intended
-                        kept = true;
-                        req = f64::NEG_INFINITY;
-                    } else {
-                        req = req.min(rgap);
-                    }
+            let (mut floor_req, mut rhythm_req) = (gap_req, f64::NEG_INFINITY);
+            if let (Some(rl), Some(rr)) = (ref_by_name.get(l.name.as_str()), ref_by_name.get(r.name.as_str()))
+                && let Some(rg) = rl.gap(rr)
+            {
+                let rk = f64::from(ref_kern.get(&(l.name.as_str(), r.name.as_str())).copied().unwrap_or(0));
+                let rgap = rg + rk;
+                if rgap <= 0.0 {
+                    // touches or overlaps in the base design: intended
+                    return Some(Out::Touching);
+                }
+                floor_req = floor_req.min(rgap);
+                if heavier {
+                    rhythm_req = keep * rgap;
                 }
             }
-            if kept {
-                return Some((Fix { l: a, r: b, kern: k, unfixed: false, kept }, k));
+            let mut new = k;
+            if g0 + f64::from(k) < floor_req - 0.5 {
+                new = ((floor_req - g0).ceil() as i32).min(raise_cap.max(k));
             }
-            if g0 + f64::from(k) >= req - 0.5 {
-                return None;
+            let unfixed = g0 + f64::from(new) < floor_req - 0.5;
+            // Keep the base's rhythm, within a small correction (a bigger gap change is the shape's doing).
+            let lack = (rhythm_req - (g0 + f64::from(new))).ceil();
+            if lack >= f64::from(rhythm_min) {
+                new += (lack as i32).min(rhythm_cap);
             }
-            let want = (req - g0).ceil() as i32;
-            let new = want.min(raise_cap.max(k));
-            let unfixed = g0 + f64::from(new) < req - 0.5;
-            (new > k).then_some((Fix { l: a, r: b, kern: new, unfixed, kept }, k))
+            (new > k).then_some(Out::Raise { l: a, r: b, old: k, new, unfixed })
         })
         .collect();
     rep.checked = todo.len();
-    for f in fixes.into_iter().flatten() {
-        let (fix, old) = f;
-        let key = (me[fix.l].name.clone(), me[fix.r].name.clone());
-        if fix.kept {
+    for f in fixes {
+        let Out::Raise { l, r, old, new, unfixed } = f else {
             rep.kept_touching += 1;
             continue;
-        }
+        };
+        let key = (me[l].name.clone(), me[r].name.clone());
         if protected.contains(&key) {
             continue;
         }
-        if fix.unfixed {
+        if unfixed {
             rep.unfixed += 1;
         }
-        if fix.kern == 0 {
+        if new == 0 {
             table.remove(&key);
         } else {
-            table.insert(key.clone(), fix.kern.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16);
+            table.insert(key.clone(), new.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16);
         }
         rep.loosened += 1;
         if old == 0 {
             rep.added += 1;
         }
-        let d = fix.kern - old;
-        if rep.worst.as_ref().is_none_or(|w| d > w.2) {
-            rep.worst = Some((key.0, key.1, d));
+        if rep.worst.as_ref().is_none_or(|w| new - old > w.2) {
+            rep.worst = Some((key.0, key.1, new - old));
         }
     }
     rep

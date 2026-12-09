@@ -160,8 +160,58 @@ struct Info {
     right_sig: Vec<i32>,
 }
 
+/// Letters of the other cased European scripts (Latin Extended, Greek, Cyrillic) are kerned too.
+fn is_other_letter(c: char) -> bool {
+    c.is_alphabetic() && ('\u{c0}'..='\u{52f}').contains(&c) && !c.is_ascii()
+}
+
 fn is_base(c: char) -> bool {
-    c.is_ascii_alphanumeric() || KERN_PUNCT.contains(c)
+    c.is_ascii_alphanumeric() || KERN_PUNCT.contains(c) || is_other_letter(c)
+}
+
+/// The Latin letter a Cyrillic or Greek letter looks like (so the classic pair table applies).
+fn latin_look(c: char) -> char {
+    const MAP: &[(char, char)] = &[
+        ('\u{410}', 'A'),
+        ('\u{412}', 'B'),
+        ('\u{415}', 'E'),
+        ('\u{41a}', 'K'),
+        ('\u{41c}', 'M'),
+        ('\u{41d}', 'H'),
+        ('\u{41e}', 'O'),
+        ('\u{420}', 'P'),
+        ('\u{421}', 'C'),
+        ('\u{422}', 'T'),
+        ('\u{423}', 'Y'),
+        ('\u{425}', 'X'),
+        ('\u{430}', 'a'),
+        ('\u{435}', 'e'),
+        ('\u{43e}', 'o'),
+        ('\u{440}', 'p'),
+        ('\u{441}', 'c'),
+        ('\u{443}', 'y'),
+        ('\u{445}', 'x'),
+        ('\u{391}', 'A'),
+        ('\u{392}', 'B'),
+        ('\u{395}', 'E'),
+        ('\u{396}', 'Z'),
+        ('\u{397}', 'H'),
+        ('\u{399}', 'I'),
+        ('\u{39a}', 'K'),
+        ('\u{39b}', 'A'),
+        ('\u{39c}', 'M'),
+        ('\u{39d}', 'N'),
+        ('\u{39f}', 'O'),
+        ('\u{3a1}', 'P'),
+        ('\u{3a4}', 'T'),
+        ('\u{3a5}', 'Y'),
+        ('\u{3a7}', 'X'),
+        ('\u{3bf}', 'o'),
+        ('\u{3bd}', 'v'),
+        ('\u{3b3}', 'y'),
+        ('\u{3c7}', 'x'),
+    ];
+    MAP.iter().find(|(from, _)| *from == c).map_or(c, |(_, to)| *to)
 }
 
 fn signature(side: &SideMeasure, limit: f64, q: f64) -> Vec<i32> {
@@ -250,7 +300,7 @@ fn ink_gap(l: &Info, r: &Info) -> Option<f64> {
 }
 
 fn is_classic(l: char, r: char) -> bool {
-    let key: String = [l, r].iter().collect();
+    let key: String = [latin_look(l), latin_look(r)].iter().collect();
     CLASSIC.contains(&key.as_str())
 }
 
@@ -422,7 +472,7 @@ fn net_stem(font: &Font) -> f64 {
 pub fn build(font: &Font, cfg: &Config, ctx: &Ctx, diags: &mut Vec<Diagnostic>) -> Vec<KernPair> {
     let (mut table, auto_count, manual_keys, manual) = engine_table(font, cfg, ctx, diags);
     if cfg.spacing.kerning == KerningMode::Auto {
-        let rep = net::run(font, ctx, &mut table, None, &manual_keys, net_stem(font));
+        let rep = net::run(font, ctx, &mut table, None, &manual_keys, net_stem(font), 0.0);
         let label = format!("base weight {}", font.style.weight);
         diags.extend(net_diagnostics(&label, &rep));
     }
@@ -453,7 +503,7 @@ pub fn master_kerning(
         .into_iter()
         .map(|k| ((k.left, k.right), k.value))
         .collect();
-    let rep = net::run(geometry, ctx, &mut table, Some(base), &HashSet::new(), net_stem(geometry));
+    let rep = net::run(geometry, ctx, &mut table, Some(base), &HashSet::new(), net_stem(geometry), net_stem(base));
     diags.extend(net_diagnostics(label, &rep));
     pairs_of(table)
 }
@@ -472,11 +522,12 @@ fn net_diagnostics(label: &str, rep: &net::NetReport) -> Vec<Diagnostic> {
         return out;
     }
     if rep.loosened > 0 {
-        let worst = rep.worst.as_ref().map_or(String::new(), |(l, r, d)| format!("; largest change {d:+} on `{l}` + `{r}`"));
+        let worst =
+            rep.worst.as_ref().map_or(String::new(), |(l, r, d)| format!("; largest change {d:+} on `{l}` + `{r}`"));
         out.push(Diagnostic::info(
             "MF150",
             format!(
-                "kerning safety net, {label}: {} of {} pair(s) came closer than the minimum gap of {:.0} units ({:.0}% of the stem {:.0}) and were loosened ({} not in the table before){worst}",
+                "kerning safety net, {label}: {} of {} pair(s) came closer than allowed (at least {:.0} units = {:.0}% of the stem {:.0}, and a weight heavier than the base keeps at least 85% of the base's gap per pair) and were loosened ({} not in the table before){worst}",
                 rep.loosened,
                 rep.checked,
                 rep.min_gap,

@@ -233,10 +233,9 @@ class Face:
 
     def stem(self):
         runs = []
-        for ch in "lIHnhmuiEFLTdbpq":
-            name = self.cmap.get(ord(ch))
-            if not name:
-                continue
+        probes = [self.cmap.get(ord(ch)) for ch in "lIHnhmuiEFLTdbpq"]
+        probes = [n for n in probes if n] or self.letters[:40]
+        for name in probes:
             segs = self.ink(name)[3]
             ys = [p[1] for s in segs for p in s]
             if not ys:

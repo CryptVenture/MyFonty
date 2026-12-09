@@ -471,16 +471,16 @@ pub(crate) fn stem_ratio(base: u16, w: u16) -> f64 {
     synth::stem_multiplier(f64::from(w)) / synth::stem_multiplier(f64::from(base))
 }
 
-/// Keep the base's pair list; values come from the master (missing = 0 = dropped).
+/// Keep the base's pair list; values come from the master (missing = 0 = dropped). Positive pairs
+/// beyond the base's list are collision repairs of the kerning safety net (docs/SPACING.md 3b) and
+/// stay.
 pub(crate) fn restrict_kerning(master: &[KernPair], base_pairs: &[(String, String)]) -> Vec<KernPair> {
-    let table: HashMap<(&str, &str), i16> =
-        master.iter().map(|k| ((k.left.as_str(), k.right.as_str()), k.value)).collect();
-    base_pairs
+    let base: std::collections::HashSet<(&str, &str)> =
+        base_pairs.iter().map(|(l, r)| (l.as_str(), r.as_str())).collect();
+    master
         .iter()
-        .filter_map(|(l, r)| {
-            let v = *table.get(&(l.as_str(), r.as_str()))?;
-            (v != 0).then(|| KernPair { left: l.clone(), right: r.clone(), value: v })
-        })
+        .filter(|k| k.value != 0 && (k.value > 0 || base.contains(&(k.left.as_str(), k.right.as_str()))))
+        .cloned()
         .collect()
 }
 
