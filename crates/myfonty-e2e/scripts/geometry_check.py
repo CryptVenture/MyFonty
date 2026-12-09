@@ -178,7 +178,7 @@ def in_zone(zones, y):
     return any(a <= y <= b for a, b in zones)
 
 
-BAR_GLYPHS = {"H", "hyphen", "equal", "plus", "e", "E", "f", "t", "A", "B", "F"}
+BAR_GLYPHS = {"H", "hyphen", "equal", "plus", "e", "E", "A", "B", "F"}
 
 
 def bars(cs, bb):
@@ -241,7 +241,12 @@ base_stem = stem_of_h(base_font) or 0.1 * base_font["head"].unitsPerEm
 # quotes, bars) do not make lines of their own.
 tops, bottoms = [], []
 for g, cs in base_cs.items():
+    if not cs:
+        continue
+    outer = area(max(cs, key=lambda c: abs(area(c)))) > 0
     for c in cs:
+        if (area(c) > 0) != outer:
+            continue  # a counter: its top and bottom face inwards and are not height lines
         bb = bbox([c])
         if bb and bb[3] - bb[1] >= 2.5 * base_stem:
             tops.append(bb[3])

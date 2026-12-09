@@ -51,9 +51,10 @@ const MIN_SLOPE: f64 = 0.3;
 const KNOT_SLOPE: (f64, f64) = (0.45, 2.2);
 /// A contour taller than this many stems keeps its ends.
 const LONG_STROKE_STEMS: f64 = 2.5;
-/// Leftover errors below / above these (units) are left alone / not trusted to a local move.
+/// Leftover errors below this (units) are left alone, above this share of the em they are not trusted
+/// to a local move.
 const FINE_MIN: f64 = 0.15;
-const FINE_MAX: f64 = 8.0;
+const FINE_MAX_EM: f64 = 0.07;
 /// Rounds of knot finding and warping (the second removes what the first left of curve extremes).
 const ROUNDS: usize = 2;
 
@@ -557,7 +558,7 @@ fn fine_tune(base: &[Contour], mut out: Vec<Contour>, lv: &Levels) -> Vec<Contou
     for e in held_extremes(base, lv) {
         let Some(y) = counterpart_y(&e, &out) else { continue };
         let d = e.y - y;
-        if d.abs() < FINE_MIN || d.abs() > FINE_MAX {
+        if d.abs() < FINE_MIN || d.abs() > FINE_MAX_EM * lv.upem {
             continue;
         }
         let n = out[e.contour].len();
@@ -590,9 +591,27 @@ fn fine_tune(base: &[Contour], mut out: Vec<Contour>, lv: &Levels) -> Vec<Contou
     out
 }
 
+/// A curve that rises or falls steadily in the base must not grow a bump: the offset of a handle
+/// next to a sharp turn can swing it past its end node and make the segment overshoot (the shoulder
+/// of an `n` next to its flag serif). Such handles are pulled back between the end nodes' heights.
+pub fn remove_bumps(base: &[Contour], out: &mut [Contour]) {
+    for (bc, gc) in base.iter().zip(out.iter_mut()) {
+        for i in 0..gc.len() {
+            let (Seg::Cubic(..), Seg::Cubic(a, b, p)) = (bc.segs[i], gc.segs[i]) else { continue };
+            if !y_stationary(&bc.cubic(i)).is_empty() || y_stationary(&gc.cubic(i)).is_empty() {
+                continue;
+            }
+            let y0 = gc.node(i).y;
+            let (lo, hi) = (y0.min(p.y), y0.max(p.y));
+            gc.segs[i] = Seg::Cubic(Point::new(a.x, a.y.clamp(lo, hi)), Point::new(b.x, b.y.clamp(lo, hi)), p);
+        }
+    }
+}
+
 /// Put the pinned extremes of `grown` back on their base heights (see the module comment).
 pub fn hold_heights(base: &[Contour], grown: Vec<Contour>, lv: &Levels) -> Vec<Contour> {
     let mut out = grown;
+    remove_bumps(base, &mut out);
     for round in 0..ROUNDS {
         let (ks, err) = knots(base, &out, lv);
         if ks.is_empty() || (round > 0 && err < 0.2) {

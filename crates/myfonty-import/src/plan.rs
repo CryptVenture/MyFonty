@@ -20,10 +20,20 @@ pub const DETECT_THRESHOLD: f64 = 150.0;
 /// Interpolating between two masters may miss a calibrated stem by this fraction before an extra
 /// master is made.
 const STEM_TOLERANCE: f64 = 0.02;
-/// A weight is reachable while the glyphs lose at most this share of the requested growth on average ...
+/// A weight is reachable while the letters and digits lose at most this share of the requested growth
+/// on average ...
 const MAX_LOSS_MEAN: f64 = 0.06;
-/// ... and at most this share of glyphs loses more than 30% of it.
+/// ... and at most this share of them loses more than 30% of it.
 const MAX_LOSS_GLYPHS: f64 = 0.12;
+/// Marks, symbols and punctuation have hairlines (the registered sign, `@`, `~`, a comma) that cannot
+/// be thinned like a stem, and nobody sets a page in them: they may lose this much on average ...
+const MARK_LOSS_MEAN: f64 = 0.30;
+/// ... and this share of them may lose more than `MARK_LOSS_GLYPH` of it (such a glyph keeps most of
+/// its base weight in the lighter master; the build reports it).
+const MARK_LOSS_GLYPHS: f64 = 0.25;
+const MARK_LOSS_GLYPH: f64 = 0.6;
+/// A set with fewer letters and digits than this is judged as one class (icon and symbol fonts).
+const MIN_TEXT_GLYPHS: usize = 6;
 /// Fewest glyph tables needed for the geometry to judge a range.
 const MIN_RANGE_GLYPHS: usize = 3;
 /// Thinnest stem a thinned weight may have (share of the em).
@@ -67,34 +77,82 @@ fn name_key(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase()
 }
 
-/// The base contours of every imported glyph with ink, by name.
-type Probe = Vec<(String, Vec<Contour>)>;
+/// The base contours of every imported glyph with ink, by name, and whether it is a *text glyph*
+/// (a letter or digit of any script) rather than a mark, symbol or punctuation.
+type Probe = Vec<(String, Vec<Contour>, bool)>;
 
 fn probe_glyphs(font: &Font) -> Probe {
-    font.glyphs
+    let mut probe: Probe = font
+        .glyphs
         .iter()
         .filter(|g| g.kind == GlyphKind::Imported && !g.outline.elements().is_empty())
-        .map(|g| (g.name.clone(), geom::contours_of(&g.outline)))
-        .filter(|(_, c)| !c.is_empty())
-        .collect()
+        .map(|g| {
+            let text = g.codepoints.first().is_some_and(|c| c.is_alphanumeric());
+            (g.name.clone(), geom::contours_of(&g.outline), text)
+        })
+        .filter(|(_, c, _)| !c.is_empty())
+        .collect();
+    // A set with hardly any letters (icons, symbols, dingbats) has nothing to weigh against: all
+    // of it is judged as text.
+    if probe.iter().filter(|p| p.2).count() < MIN_TEXT_GLYPHS {
+        for p in &mut probe {
+            p.2 = true;
+        }
+    }
+    probe
 }
 
-/// What growing every glyph by `g` per side would cost: mean share of the requested growth that
-/// had to be held back, share of glyphs that lose more than 30% of it (or are held flat), and the
-/// glyphs that suffer most. This runs the real synthesis, so what it reports is what a build does.
-fn score(probe: &Probe, g: f64, params: &GrowParams, lv: &synth::Levels) -> (f64, f64, Vec<String>) {
-    let p = GrowParams { growth: g, ..*params };
-    let mut loss: Vec<(f64, &str)> =
-        probe.par_iter().map(|(n, cs)| (1.0 - synth::grow_glyph(cs, &p, lv).coverage, n.as_str())).collect();
-    let n = loss.len().max(1) as f64;
-    let mean = loss.iter().map(|l| l.0).sum::<f64>() / n;
-    let bad = loss.iter().filter(|l| l.0 > 0.3).count() as f64 / n;
-    loss.sort_by(|a, b| b.0.total_cmp(&a.0));
-    if std::env::var("MF_DBG").is_ok() {
-        eprintln!("DBGP g={g:.1} mean={mean:.3} bad={bad:.3} worst={:?}", loss.iter().take(14).map(|l| (l.1, (l.0*100.0).round())).collect::<Vec<_>>());
+/// What growing every glyph by `g` per side would cost, per class of glyph.
+struct Score {
+    /// Text glyphs: mean share of the requested growth held back, share that lose more than 30%
+    /// of it (or are held flat).
+    text: (f64, f64),
+    /// The same for marks and symbols, with the share that loses more than `MARK_LOSS_GLYPH`.
+    marks: (f64, f64),
+    /// The glyphs that suffer most.
+    worst: Vec<String>,
+}
+
+impl Score {
+    /// Is the weight clean enough? Letters and digits are held to the strict limits; the rare
+    /// symbols (the registered mark, `@`, a tilde) have hairlines that cannot get thinner, so they
+    /// may stay somewhat heavier than the family without blocking it: `limit_loss` is what a glyph
+    /// may keep of the weight difference and still be a sensible member of the family.
+    fn blocks(&self) -> bool {
+        self.text.0 > MAX_LOSS_MEAN
+            || self.text.1 > MAX_LOSS_GLYPHS
+            || self.marks.0 > MARK_LOSS_MEAN
+            || self.marks.1 > MARK_LOSS_GLYPHS
     }
-    let names = loss.iter().filter(|l| l.0 > 0.3).take(4).map(|l| l.1.to_string()).collect();
-    (mean, bad, names)
+
+    /// The figure to quote in a message.
+    fn headline(&self) -> f64 {
+        [self.text.0, self.text.1, self.marks.0, self.marks.1].into_iter().fold(0.0, f64::max)
+    }
+}
+
+/// Run the real synthesis at growth `g` on every probe glyph. This is what a build does, so what it
+/// reports is what a build gets.
+fn score(probe: &Probe, g: f64, params: &GrowParams, lv: &synth::Levels) -> Score {
+    let p = GrowParams { growth: g, ..*params };
+    let mut loss: Vec<(f64, &str, bool)> =
+        probe.par_iter().map(|(n, cs, t)| (1.0 - synth::grow_glyph(cs, &p, lv).coverage, n.as_str(), *t)).collect();
+    let stat = |text: bool, bad_at: f64| {
+        let v: Vec<f64> = loss.iter().filter(|l| l.2 == text).map(|l| l.0).collect();
+        let n = v.len().max(1) as f64;
+        (v.iter().sum::<f64>() / n, v.iter().filter(|x| **x > bad_at).count() as f64 / n)
+    };
+    let (text, marks) = (stat(true, 0.3), stat(false, MARK_LOSS_GLYPH));
+    // Name the offenders of whichever class fails.
+    loss.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let text_fails = text.0 > MAX_LOSS_MEAN || text.1 > MAX_LOSS_GLYPHS;
+    let worst = loss
+        .iter()
+        .filter(|l| if text_fails { l.2 && l.0 > 0.3 } else { !l.2 && l.0 > MARK_LOSS_GLYPH })
+        .take(4)
+        .map(|l| l.1.to_string())
+        .collect();
+    Score { text, marks, worst }
 }
 
 /// Decide the automatic family for `cfg` (which has no `[[masters]]`): measure the base, choose the
@@ -242,13 +300,17 @@ pub(crate) fn plan_from_font(cfg: &Config, font: &Font, cap_reliable: bool) -> R
                             100.0 * STEM_FLOOR_EM
                         ))
                     } else if judge {
-                        let (mean, bad, worst) = score(&probe, g, &params, &levels);
-                        if mean > MAX_LOSS_MEAN || bad > MAX_LOSS_GLYPHS {
+                        let sc = score(&probe, g, &params, &levels);
+                        if sc.blocks() {
                             Some(format!(
                                 "it needs {g:+.1} units per side and {:.0}% of the glyphs would lose counters or strokes to it ({}{})",
-                                100.0 * bad.max(mean),
-                                if worst.is_empty() { "spread over many glyphs".to_string() } else { worst.join(" ") },
-                                if bad > MAX_LOSS_GLYPHS || worst.is_empty() { "" } else { ", ..." }
+                                100.0 * sc.headline(),
+                                if sc.worst.is_empty() {
+                                    "spread over many glyphs".to_string()
+                                } else {
+                                    sc.worst.join(" ")
+                                },
+                                if sc.worst.is_empty() { "" } else { ", ..." }
                             ))
                         } else {
                             None
