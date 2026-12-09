@@ -1,0 +1,11 @@
+[package]
+name = "myfonty-sfnt"
+description = "TrueType and OpenType/CFF font writers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+myfonty-model.workspace = true

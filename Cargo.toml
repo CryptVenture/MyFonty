@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/myfonty-model",
+  "crates/myfonty-import",
+  "crates/myfonty-sfnt",
+  "crates/myfonty-web",
+  "crates/myfonty-core",
+  "crates/myfonty-cli",
+]
+exclude = ["apps/desktop/src-tauri"]
+# apps/desktop/src-tauri is its own workspace (own target dir) so the
+# Tauri build never blocks or bloats CLI builds. It is added once the Tauri app exists (kept out of the
+# default members so `cargo build` of the CLI never needs system webview libs).
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/CryptVenture/MyFonty"
+authors = ["MyFonty contributors"]
+
+[workspace.dependencies]
+# internal
+myfonty-model  = { path = "crates/myfonty-model" }
+myfonty-import = { path = "crates/myfonty-import" }
+myfonty-sfnt   = { path = "crates/myfonty-sfnt" }
+myfonty-web    = { path = "crates/myfonty-web" }
+myfonty-core   = { path = "crates/myfonty-core" }
+# shared external (add new ones HERE so versions stay unified)
+serde      = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml       = "0.9"
+thiserror  = "2"
+kurbo      = "0.13"
+rayon      = "1"
+unicode-normalization = "0.1"
+tempfile   = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

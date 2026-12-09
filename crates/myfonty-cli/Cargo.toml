@@ -1,0 +1,16 @@
+[package]
+name = "myfonty-cli"
+description = "MyFonty command line interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+myfonty-core.workspace = true
+myfonty-model.workspace = true
+
+[[bin]]
+name = "myfonty"
+path = "src/main.rs"

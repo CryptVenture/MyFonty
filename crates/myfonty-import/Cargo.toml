@@ -1,0 +1,13 @@
+[package]
+name = "myfonty-import"
+description = "SVG folder import: filename mapping, outline extraction, scaling and placement"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+myfonty-model.workspace = true
+rayon.workspace = true
+unicode-normalization.workspace = true

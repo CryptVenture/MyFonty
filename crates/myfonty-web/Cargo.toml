@@ -1,0 +1,11 @@
+[package]
+name = "myfonty-web"
+description = "WOFF, WOFF2, EOT, SVG font, CSS, specimen and manifest generators"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+myfonty-model.workspace = true
