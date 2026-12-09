@@ -223,7 +223,10 @@ fn relativize(p: &Path, base: &Path) -> PathBuf {
         Ok(rel) => rel,
         Err(_) => p,
     };
-    if rel.is_relative() {
+    // On Windows `/q/x` (root, no drive) and `C:x` (drive, no root) are neither absolute nor
+    // portable-relative: leave anything rooted or drive-qualified exactly as written.
+    let anchored = rel.has_root() || rel.components().any(|c| matches!(c, std::path::Component::Prefix(_)));
+    if !anchored {
         PathBuf::from(rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
     } else {
         rel.to_path_buf()
@@ -512,13 +515,15 @@ mod tests {
         // Outside the folder stays absolute; the folder itself is ".".
         let mut cfg = rich(base);
         cfg.input.dir = base.to_path_buf();
-        cfg.output.dir = PathBuf::from("/somewhere/else/dist");
+        // An absolute path on every platform (a bare "/x" has no drive on Windows).
+        let elsewhere = if cfg!(windows) { "C:/somewhere/else/dist" } else { "/somewhere/else/dist" };
+        cfg.output.dir = PathBuf::from(elsewhere);
         let file = base.join("q.json");
         save_config(&file, &cfg).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(v["input"]["dir"], ".");
-        assert_eq!(v["output"]["dir"], "/somewhere/else/dist");
-        assert_eq!(load_config(&file).unwrap().output.dir, PathBuf::from("/somewhere/else/dist"));
+        assert_eq!(v["output"]["dir"], elsewhere);
+        assert_eq!(load_config(&file).unwrap().output.dir, PathBuf::from(elsewhere));
     }
 
     #[test]

@@ -10,7 +10,7 @@ import io, json, logging, os, subprocess, sys, tempfile
 from fontTools.ttLib import TTFont
 
 path, exp_path = sys.argv[1], sys.argv[2]
-exp = json.load(open(exp_path))
+exp = json.load(open(exp_path, encoding="utf-8"))
 expected = {(l, r): v for l, r, v in exp["pairs"]}
 
 buf = io.StringIO()

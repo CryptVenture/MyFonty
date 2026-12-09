@@ -18,7 +18,7 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 
 path, exp_path = sys.argv[1], sys.argv[2]
-exp = json.load(open(exp_path))
+exp = json.load(open(exp_path, encoding="utf-8"))
 
 # ---- 1. decompile + recompile without warnings ---------------------------------------------------
 buf = io.StringIO()
