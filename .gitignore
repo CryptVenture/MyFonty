@@ -5,6 +5,8 @@ node_modules/
 *.swp
 /out/
 /dist/
+# built output of the demo project
+/NeuRounded/dist/
 apps/desktop/src-tauri/gen/
 apps/desktop/src-tauri/target/
 .openbrain/
