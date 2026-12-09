@@ -170,10 +170,10 @@ pub(crate) fn run(
         }
     }
     for (l, r) in table.keys() {
-        if let (Some(&a), Some(&b)) = (by_name.get(l.as_str()), by_name.get(r.as_str())) {
-            if !(me[a].letter && me[b].letter) {
-                todo.push((a, b));
-            }
+        if let (Some(&a), Some(&b)) = (by_name.get(l.as_str()), by_name.get(r.as_str()))
+            && !(me[a].letter && me[b].letter)
+        {
+            todo.push((a, b));
         }
     }
 
@@ -214,9 +214,11 @@ pub(crate) fn run(
         Touching,
         Raise { l: usize, r: usize, old: i32, new: i32, unfixed: bool },
     }
-    let cur = |a: usize, b: usize| -> i32 {
-        i32::from(table.get(&(me[a].name.clone(), me[b].name.clone())).copied().unwrap_or(0))
-    };
+    let by_index: HashMap<(usize, usize), i16> = table
+        .iter()
+        .filter_map(|((l, r), v)| Some(((*by_name.get(l.as_str())?, *by_name.get(r.as_str())?), *v)))
+        .collect();
+    let cur = |a: usize, b: usize| -> i32 { i32::from(by_index.get(&(a, b)).copied().unwrap_or(0)) };
     let fixes: Vec<Out> = todo
         .par_iter()
         .filter_map(|&(a, b)| {

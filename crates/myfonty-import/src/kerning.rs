@@ -319,14 +319,13 @@ fn spacing_mapping(s: &str) -> Option<char> {
     }
 }
 
+/// Result of [`engine_table`]: the table, the number of automatic pairs, the manual pairs applied (by
+/// name) and their count.
+type EngineTable = (BTreeMap<(String, String), i16>, usize, HashSet<(String, String)>, usize);
+
 /// The engine's table for the geometry in `font`: automatic pairs (when enabled) with the manual
 /// overrides merged. Returns the table, the number of automatic pairs and the manual pairs applied.
-fn engine_table(
-    font: &Font,
-    cfg: &Config,
-    ctx: &Ctx,
-    diags: &mut Vec<Diagnostic>,
-) -> (BTreeMap<(String, String), i16>, usize, HashSet<(String, String)>, usize) {
+fn engine_table(font: &Font, cfg: &Config, ctx: &Ctx, diags: &mut Vec<Diagnostic>) -> EngineTable {
     let sp = &cfg.spacing;
     let mut table: BTreeMap<(String, String), i16> = BTreeMap::new();
     let mut auto_count = 0usize;
