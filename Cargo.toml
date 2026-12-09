@@ -53,7 +53,7 @@ write-fonts   = "0.56"
 skrifa        = "0.50"
 
 # web formats
-brotli     = "8"
+brotli     = "9"
 flate2     = "1"
 sha2       = "0.11"
 
