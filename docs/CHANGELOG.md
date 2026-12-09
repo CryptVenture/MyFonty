@@ -21,8 +21,15 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 - Fixed the main source of distorted synthesized weights: stroke-thickness rays hit the coarse polygon of the
   curve itself, so round shapes grew about half as much as straight ones. Diagonals no longer skew (per-edge
   smoothing of the growth limits).
-- Synthesized weights now track the bearings of real families (a quarter of the stem growth per side) instead of
-  growing into the neighbours' space.
+- Synthesized weights now track the bearings of real families instead of growing into the neighbours' space: each
+  side moves by a slope measured on 14 system families (straight stems -0.10, rounds -0.04, diagonals and open sides
+  little, dots and `! ?` most, serif tips hardly, the space not at all, times the stem change), scaled by how much the
+  glyph really grew, within a floor (a bearing never loses more than half, glyphs never touch) and a ceiling (a Light
+  does not fall apart). The weights inherit the base's own spacing; the optical engine is no longer re-run on the grown
+  outlines (it made open sides `E F T r` looser and `i` tighter by 10 to 24 units). Rounds no longer tighten as much as
+  stems; hyphen-sized dashes no longer lengthen by the whole stem change; `respace = false` / `spacing.mode = keep`
+  still keep the left bearing. Artwork that keeps its artboard frame gets the same weight-aware bearings. Calibration
+  data, validation against real families and the rhythm test are in docs/WEIGHTS.md section 4.3.
 - Every static instance and the variable font carry identical vertical metrics (`usWinAscent/Descent` are taken
   from the whole family, not from each instance).
 - A glyph whose grown outline fails the plausibility check is held at its base outline (`MF079`) instead of

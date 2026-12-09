@@ -211,19 +211,105 @@ A synthesized master is the base outline moved point by point, so it always inte
 
 ### 4.3 Advances, bearings and kerning
 
-* With `respace = true` and `horizontal = ink`, the optical spacing engine (docs/SPACING.md) runs on each
-  synthesized master and the pair kerning is recomputed on that master's final geometry, restricted to the base's
+* With `respace = true` the bearings of a synthesized master are the base's, moved with the stem (next bullet), and
+  the pair kerning is recomputed on that master's final geometry, restricted to the base's
   pair list (docs/SPACING.md 3a); the kerning safety net then checks every letter pair of the master and loosens the
   ones whose ink would touch or that lost more than 15% of their base-weight gap (`MF150`, docs/SPACING.md 3b).
   Manual `[[kerning]]` values are base-weight values, applied unchanged in every weight. The variable font carries
   the per-master kerning as `GPOS` variation.
-* **Weight-aware bearings.** Real families tighten the bearings of heavier weights: measured on real Regular / Bold
-  pairs, each side's bearing changes by 14 to 48% of that side's stem growth (median about 25%). The synthesized
-  master moves each side by `0.25 * growth` (the "tracking" `WEIGHT_TRACKING`), clamped to +-0.04 em and keeping
-  `advance >= ink + 2`; glyphs with `lsb` / `rsb` / `advance` overrides keep their numbers. Before this, a bolder
-  weight grew into its neighbours' space and `HHHH` clotted.
-* Frame artwork, `keep`, or `respace = false`: the outline keeps its left bearing and the advance changes by the
-  change of the ink width.
+* **Weight-aware bearings** (`respace.rs`, `synth_bearings`). A synthesized master *inherits the base's own spacing*
+  (whatever made it: the optical engine, the artboard frame, `lsb` / `rsb` overrides) and moves every side bearing
+  with the stem like real families do. The optical engine is no longer run again on the grown outlines: its response
+  to a thicker stroke was noise next to the trend (on a test family it gave `E F T r` 10 to 17 units more on their open
+  side, and `i` 24 less).
+
+  `bearing' = bearing + slope(kind, shape) * (2 * growth) * rho`, per side, where `kind` and `shape` are the classes
+  of the optical engine (docs/SPACING.md: lower, upper, digit, punctuation, bracket, dash, symbol, other; each side
+  straight, mixed, round or diagonal, measured on the *base* outline, so every script and every kind of drawing is
+  classified the same way), `2 * growth` is the stem change and `rho` (0..1) is how much of the growth the glyph
+  really got (a glyph held at its base outline, or limited by a counter, does not move). Slopes, per unit of stem
+  change and side (negative = tighter when heavier, looser when lighter):
+
+  | side | straight | mixed | round | diagonal |
+  |---|---|---|---|---|
+  | lowercase | -0.10 | -0.07 | -0.04 | -0.08 |
+  | capitals | -0.07 | -0.055 | -0.03 | -0.04 |
+  | digits | -0.08 | -0.04 | -0.05 | -0.065 |
+  | `. , : ; ' "` (small marks) | -0.16 | | | |
+  | `! ? ...` other punctuation | -0.12 | | | |
+  | brackets, slashes | -0.07 | | | |
+  | dashes, symbols | -0.025 | | | |
+  | anything else (icons, other scripts) | -0.065 | | | |
+  | a side whose outermost ink is a **serif** tip | -0.015 | | | |
+
+  A serifed side is detected from the profile (a plateau of constant depth, the stem set back from the tip, with the
+  serifs at the very edge), not from the font name; the space glyph does not change at all. The result is clamped:
+  a bearing never loses more than half of itself (at least 0.8% of the em stays), so glyphs never touch, and never
+  gains more than 3% of the em or 60% of itself, so a Light does not fall apart. Advance = new ink width + new
+  bearings (rounded to whole units like the engine). Glyphs with `fixed_advance` keep advance and position, a
+  `lsb` / `rsb` override protects its side, a side that cannot be classified keeps its base bearing.
+  Hyphen-sized dashes gain 0.4 of the stem change in length instead of the whole of it (real families: hyphen 0.39,
+  en dash, em dash, minus and underscore 0.0; an offset lengthens every bar by the full stem change), see
+  `hold_bar_length`.
+* **Where the slopes come from** (calibration done with `fontTools` on the system families of a Mac: Helvetica Neue,
+  Avenir, Avenir Next, SF, SF Rounded, SF Compact, Futura, Optima, Gill Sans, Arial, Verdana as sans; Georgia, Charter,
+  Palatino, Baskerville, Times as serif, every face from Light to Black where it exists, `wght` instanced at 100..900
+  for the variable ones). For each glyph side the bounding-box bearing was fitted linearly against the vertical stem
+  (the `H` stem at 25% of the cap height) per family; the table is the median over the families, per (kind, shape) of
+  the engine. The gap between two neighbouring glyphs (the two facing bearings) per unit of stem change, lightest to
+  heaviest of each family:
+
+  | family | stem (units) | `H-H` | `n-n` | `o-o` | `l-l` |
+  |---|---|---|---|---|---|
+  | Helvetica Neue | 44 to 157 | +0.11 | -0.04 | +0.10 | -0.12 |
+  | Avenir Next | 22 to 238 | -0.37 | -0.44 | -0.28 | -0.45 |
+  | Avenir | 66 to 156 | -0.56 | -0.54 | -0.42 | -0.78 |
+  | SF | 36 to 187 | -0.12 | -0.29 | -0.28 | -0.28 |
+  | SF Rounded | 36 to 187 | -0.13 | -0.21 | -0.08 | -0.23 |
+  | SF Compact | 40 to 184 | -0.43 | -0.38 | -0.39 | -0.44 |
+  | Futura | 114 to 196 | -0.27 | -0.19 | -0.12 | -0.18 |
+  | Optima | 84 to 227 | -0.27 | -0.29 | -0.07 | -0.55 |
+  | Gill Sans | 53 to 330 | -0.06 | -0.07 | -0.03 | -0.09 |
+  | Arial | 95 to 221 | -0.10 | -0.13 | +0.01 | 0.00 |
+  | Verdana | 97 to 188 | -0.11 | -0.17 | -0.19 | -0.18 |
+  | Georgia | 104 to 173 | -0.44 | -0.22 | +0.01 | -0.11 |
+  | Charter | 90 to 178 | -0.07 | -0.04 | 0.00 | -0.11 |
+  | Baskerville | 95 to 173 | -0.17 | -0.30 | 0.00 | -0.14 |
+  | **median** | | **-0.13** | **-0.20** | **-0.07** | **-0.16** |
+
+  So real families *also* tighten when they get heavier (the white between two stems shrinks by 15 to 25% of the stem change, so
+  the white-to-stem ratio of a Black is typically 40 to 60% of its Regular's), they do it least for rounds and
+  open shapes, and the spread between designers is large (+0.1 to -0.5 for the same pair). There is no single true
+  curve; the table sits on the looser half of the spread (the medians times 0.8) on purpose. Three more facts from the
+  same data: the `space` advance does not change with the weight (slope 0.000); dots and `! ?` tighten twice as much
+  as stems (-0.2 per side; the dot itself grows by 0.9 of the stem change); a hyphen grows by 0.39 and an en/em dash
+  and the underscore by 0.0 of it.
+* **Validation against real families.** The Regular of a family was converted to SVG (artwork cropped to the ink) and
+  synthesized to the weight of the family's real Bold / Black / Light with `grow` set to the real stem change; the
+  bearing change per side was compared with the real face (13 families, sans and serif, 20 weight pairs, the letters and
+  digits: 36 straight, 23 round and 26 diagonal sides per pair). Mean signed error of the change (ours minus real, in units, scaled to the stem the synthesis really
+  reached) and mean absolute error, before this change (uniform `0.25 * growth` after re-running the engine) and now:
+
+  | sides | before: mean | before: mean abs | now: mean | now: mean abs |
+  |---|---|---|---|---|
+  | straight stems | -2.9 | 6.2 | +2.3 | 5.7 |
+  | rounds | -7.0 | 8.0 | +0.3 | 3.6 |
+  | diagonals / open | -3.0 | 5.8 | +2.6 | 4.6 |
+
+  (Negative = tighter than the real family.) Rounds were the worst: they tightened as much as stems, real families
+  barely move them. The errors that remain are the spread between the real families themselves.
+* **Spacing rhythm.** `crates/myfonty-e2e/tests/spacing_rhythm.rs` forces the whole standard family (`limit_range =
+  false`) on each of the eight `typefixtures` (high-contrast serif, monoline script, stencil, icons, Cyrillic/Greek,
+  digits, heavy and light sans) and checks, glyph by glyph against the base: no bearing loses more than half of itself,
+  none gains more than 3% of the em or 60%, `advance = lsb + ink + rsb` for every glyph, the space does not change and
+  the *gap shrink per unit of stem change* (the two facing bearings of a glyph next to itself, base minus master,
+  divided by the median change of the ink width) stays between -0.08 and 0.40 (real families: 0.1 to 0.25 for
+  stem pairs). Measured on the fixtures it is 0.08 to 0.15. On the WebVentures sans (stem 66 to 193) the stem-to-stem
+  gaps from Regular to Black are `H-H` 170 to 155, `n-n` 122 to 102, `o-o` 75 to 61, `l-l` 150 to 129
+  (before: 174 to 149, 117 to 109, 84 to 50, 152 to 128).
+* Artwork that keeps its **frame** (artboard bearings) gets the same treatment (the bearings are the designer's, moved
+  with the weight). `respace = false` or `spacing.mode = keep`: the outline keeps its left bearing and the advance
+  changes by the change of the ink width, nothing else.
 * **Vertical metrics are identical in every instance.** Ascent, descent, line gap (hhea, typo) and the win metrics are
   computed once for the *whole family* (`myfonty_sfnt::family_win_extent`) and written to every static instance and
   the variable font, so a text line does not jump when the weight changes. (Before, each static instance sized
