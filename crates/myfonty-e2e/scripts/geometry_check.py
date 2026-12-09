@@ -151,26 +151,31 @@ def bbox(cs):
 
 
 def zones_of(values, window=26.0, need=None):
-    """Heights where at least `need` glyphs have an extreme within `window` units (greedy, densest
-    window first, each zone is the hull of its members plus 4 units)."""
+    """Heights where at least `need` distinct glyphs have a contour extreme within `window` units
+    (greedy, densest window first; each zone is the hull of its members plus 4 units). `values` is a
+    list of `(height, glyph)`. A scatter no denser than chance (2.5x a uniform spread) is no line."""
     vals = sorted(values)
+    glyphs = len({g for _, g in vals})
     if need is None:
-        need = 3 if len(vals) < 40 else max(4, int(0.04 * len(vals)))
+        need = 3 if glyphs < 40 else max(4, int(0.04 * glyphs))
+    span = (vals[-1][0] - vals[0][0]) if vals else 1.0
+    need = max(need, 2.5 * glyphs * window / (max(span, window) + window))
     zones = []
-    while len(vals) >= need:
+    while len({g for _, g in vals}) >= need:
         best = None
         lo = 0
         for hi in range(len(vals)):
-            while vals[hi] - vals[lo] > window:
+            while vals[hi][0] - vals[lo][0] > window:
                 lo += 1
-            if best is None or hi - lo > best[0]:
-                best = (hi - lo, lo, hi)
-        if best is None or best[0] + 1 < need:
+            n = len({g for _, g in vals[lo:hi + 1]})
+            if best is None or n > best[0]:
+                best = (n, lo, hi)
+        if best is None or best[0] < need:
             break
         _, lo, hi = best
-        a, b = vals[lo] - 4.0, vals[hi] + 4.0
+        a, b = vals[lo][0] - 4.0, vals[hi][0] + 4.0
         zones.append((a, b))
-        vals = [v for v in vals if v < a or v > b]
+        vals = [v for v in vals if v[0] < a or v[0] > b]
     return zones
 
 
@@ -178,7 +183,7 @@ def in_zone(zones, y):
     return any(a <= y <= b for a, b in zones)
 
 
-BAR_GLYPHS = {"H", "hyphen", "equal", "plus", "e", "E", "A", "B", "F"}
+BAR_GLYPHS = {"H", "hyphen", "equal", "plus", "e", "E", "B", "F"}
 
 
 def bars(cs, bb):
@@ -198,7 +203,8 @@ def bars(cs, bb):
     out = []
     for k in range(0, len(ys) - 1, 2):
         lo, hi = ys[k], ys[k + 1]
-        if hi - lo < 0.25 * 1000 and lo > bb[1] + 3 and hi < bb[3] - 3:
+        margin = 0.1 * (bb[3] - bb[1])
+        if hi - lo < 0.25 * 1000 and lo > bb[1] + margin and hi < bb[3] - margin:
             # A bar hanging from a height line (the crossbar of t and f under the x-height) grows
             # away from that line on purpose.
             if in_zone(top_zones, hi) or in_zone(bottom_zones, lo):
@@ -214,9 +220,13 @@ def vmetrics(f):
 
 statics = {}
 for path in sorted(glob.glob(f"{out}/{prefix}-*.ttf")):
-    if path.endswith("-VF.ttf"):
+    if path.endswith("VF.ttf"):
         continue
     f = TTFont(path)
+    # Upright and italic statics of one family share their weight classes: check one style at a time
+    # (`"italic": true` in the spec selects the italic one).
+    if bool(f["OS/2"].fsSelection & 1) != bool(spec.get("italic", False)):
+        continue
     statics[f["OS/2"].usWeightClass] = (path, f)
 base_w = spec["base_weight"]
 if base_w not in statics:
@@ -227,7 +237,7 @@ base_font = statics[base_w][1]
 base_cs = {g: contours(base_font, g) for g in base_font.getGlyphOrder()}
 base_x = {g: crossings(c) for g, c in base_cs.items()}
 vm = vmetrics(base_font)
-vf_path = f"{out}/{prefix}-VF.ttf"
+vf_path = f"{out}/{prefix}-{'Italic-' if spec.get('italic') else ''}VF.ttf"
 try:
     vf = TTFont(vf_path)
     if vmetrics(vf) != vm:
@@ -249,8 +259,8 @@ for g, cs in base_cs.items():
             continue  # a counter: its top and bottom face inwards and are not height lines
         bb = bbox([c])
         if bb and bb[3] - bb[1] >= 2.5 * base_stem:
-            tops.append(bb[3])
-            bottoms.append(bb[1])
+            tops.append((bb[3], g))
+            bottoms.append((bb[1], g))
 top_zones, bottom_zones = zones_of(tops), zones_of(bottoms)
 height_tol = spec.get("height_tolerance", 2.0)
 bar_tol = spec.get("bar_tolerance", 3.0)

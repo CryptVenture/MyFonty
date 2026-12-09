@@ -27,6 +27,10 @@ const MIN_STROKE_EM: f64 = 0.010;
 const MIN_GAP_FRACTION: f64 = 0.22;
 const MIN_GAP_EM: f64 = 0.025;
 const SMOOTH_STEP: f64 = 0.5;
+/// A gap this narrow (share of the em) between a segment and a segment at most `WEDGE_SEGS` away on
+/// the same contour is a corner's notch, not an opening to protect.
+const WEDGE_GAP_EM: f64 = 0.045;
+const WEDGE_SEGS: usize = 3;
 /// Largest tilt (tangent) a straight edge may gain from unequal growth at its ends, and the
 /// smallest factor step allowed along a line.
 const LINE_TILT: f64 = 0.009;
@@ -54,6 +58,12 @@ pub struct Levels {
     /// Height lines measured over every glyph of the font (`heights::find_zones`).
     pub zones: heights::Zones,
 }
+
+/// A glyph whose held heights are still off by more than this many units after the warp (the
+/// clamp would have had to flatten something) is grown by a smaller share instead.
+const HEIGHT_RETRY_ERR: f64 = 2.5;
+/// Shares of the requested growth tried in turn when the heights cannot be held.
+const HEIGHT_RETRY_SHARES: [f64; 3] = [0.75, 0.5, 0.3];
 
 /// How one master is grown.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -208,6 +218,41 @@ fn node_dirs(c: &Contour, i: usize) -> (Option<Vec2>, Option<Vec2>) {
     (din, dout)
 }
 
+/// A contour whose last segment is a line ending on the start is stored without that line (the
+/// path's `close` draws it), and read back it gets one only when the last node is not already on
+/// the start. A drawing with a 1e-14 gap there (an SVG whose last `h` misses the start by rounding)
+/// therefore has the line, and a grown copy snapped to the 0.01 grid would not: the weights of one
+/// glyph would then differ in point count and the variable font could not be built. Make the
+/// grown contour agree with the base: separate the two points by a hair when the base has the
+/// line, join them when it has not.
+fn keep_structure(base: &[Contour], mut out: Vec<Contour>) -> Vec<Contour> {
+    for (b, g) in base.iter().zip(out.iter_mut()) {
+        let n = g.len();
+        if n < 2 || b.len() != n {
+            continue;
+        }
+        let (Seg::Line(_), Seg::Line(_)) = (b.segs[n - 1], g.segs[n - 1]) else { continue };
+        let base_gap = b.node(n - 1) != b.start;
+        let grown_gap = g.node(n - 1) != g.start;
+        if base_gap == grown_gap {
+            continue;
+        }
+        let end = if base_gap { Point::new(g.start.x + 1e-6, g.start.y) } else { g.start };
+        g.segs[n - 2] = match g.segs[n - 2] {
+            Seg::Line(_) => Seg::Line(end),
+            Seg::Cubic(a, c, _) => Seg::Cubic(a, c, end),
+        };
+    }
+    out
+}
+
+/// Do `base` and `out` keep one structure once stored as a path and read back, as every master of
+/// a variable font is? The last line of a contour is the part that may not survive the trip.
+fn same_when_stored(base: &[Contour], out: &[Contour]) -> bool {
+    let stored = |cs: &[Contour]| crate::geom::contours_of(&crate::geom::to_path(cs));
+    crate::geom::same_structure(&stored(base), &stored(out))
+}
+
 /// Node indices of `c` that are convex (ink on the right) sharp corners without a zero-length
 /// neighbour segment.
 pub fn corner_nodes(c: &Contour) -> Vec<usize> {
@@ -318,8 +363,13 @@ fn flatten_all(cs: &[Contour], tol: f64) -> Flat {
 }
 
 fn ray_hit(origin: Point, dir: Vec2, edges: &[(Point, Point)], max_t: f64) -> Option<f64> {
-    let mut best: Option<f64> = None;
-    for &(a, b) in edges {
+    ray_hit_edge(origin, dir, edges, max_t).map(|h| h.0)
+}
+
+/// Distance and index of the first edge a ray meets.
+fn ray_hit_edge(origin: Point, dir: Vec2, edges: &[(Point, Point)], max_t: f64) -> Option<(f64, usize)> {
+    let mut best: Option<(f64, usize)> = None;
+    for (k, &(a, b)) in edges.iter().enumerate() {
         let e = b - a;
         let den = dir.cross(e);
         if den.abs() < 1e-12 {
@@ -328,8 +378,8 @@ fn ray_hit(origin: Point, dir: Vec2, edges: &[(Point, Point)], max_t: f64) -> Op
         let ao = a - origin;
         let t = ao.cross(e) / den;
         let u = ao.cross(dir) / den;
-        if t > 1e-3 && t <= max_t && (-1e-9..=1.0 + 1e-9).contains(&u) && best.is_none_or(|bt| t < bt) {
-            best = Some(t);
+        if t > 1e-3 && t <= max_t && (-1e-9..=1.0 + 1e-9).contains(&u) && best.is_none_or(|bt| t < bt.0) {
+            best = Some((t, k));
         }
     }
     best
@@ -461,6 +511,35 @@ fn offset_contour(w: &Work<'_>, g: &[f64], p: &GrowParams) -> Contour {
             np[i] = c.node(i) + miter(w.din[i], w.dout[i], g[i], p.miter_limit);
         }
     }
+    // A short straight edge between two corners (the flat bottom of the inside vertex of `V`, `w`,
+    // `N`, drawn two units wide) turns round when both of its ends are mitred along their own
+    // bisectors: the ends swap places and the outline crosses itself. The offset of such an edge
+    // has vanished; its neighbours meet where their own offsets meet.
+    for i in 0..n {
+        let j = (i + 1) % n;
+        if done[i] || done[j] || !matches!(c.segs[i], Seg::Line(_)) {
+            continue;
+        }
+        let (old, new) = (c.node(j) - c.node(i), np[j] - np[i]);
+        if old.hypot() < 1e-9 || old.dot(new) >= 0.0 {
+            continue;
+        }
+        // Lines: the arriving edge of node i and the leaving edge of node j, both offset.
+        let (d1, d2) = (w.din[i], w.dout[j]);
+        let (p1, p2) = (np[i], np[j]);
+        let den = d1.cross(d2);
+        let mid = Point::new(0.5 * (p1.x + p2.x), 0.5 * (p1.y + p2.y));
+        let m = if den.abs() > 1e-6 {
+            let t = (p2 - p1).cross(d2) / den;
+            let q = p1 + d1 * t;
+            let reach = p.miter_limit.max(1.0) * g[i].abs().max(g[j].abs()) + old.hypot();
+            if q.distance(c.node(i)) <= reach + 1e-9 { q } else { mid }
+        } else {
+            mid
+        };
+        np[i] = m;
+        np[j] = m;
+    }
     let mut segs = Vec::with_capacity(n);
     for i in 0..n {
         let j = (i + 1) % n;
@@ -554,11 +633,29 @@ fn node_limits(work: &[Work<'_>], flat: &Flat, lv: &Levels, s: f64) -> Vec<Vec<(
     let min_gap_abs = MIN_GAP_EM * lv.upem;
     // The stretched space is `1/s` times taller than the glyph: look that much further.
     let reach = 2.0 * lv.upem / s.max(0.05);
-    let limit_at = |pt: Point, dir_out: Vec2| -> (f64, f64) {
+    let wedge_gap = WEDGE_GAP_EM * lv.upem;
+    // `origin` = (contour, the segments the point sits on).
+    let limit_at = |pt: Point, dir_out: Vec2, origin: (usize, [usize; 2], usize)| -> (f64, f64) {
         // dir_out: outward unit direction (towards empty space).
         let real = Vec2::new(dir_out.x, dir_out.y * s).hypot().max(1e-3);
-        let pos = match ray_hit(pt + dir_out * RAY_START, dir_out, &flat.edges, reach) {
-            Some(gap) => {
+        let pos = match ray_hit_edge(pt + dir_out * RAY_START, dir_out, &flat.edges, reach) {
+            // A narrow gap between a segment and its own near neighbours is the notch of a corner
+            // (the inside of the vertex of `V`, `w`, `N`), which only moves as the strokes grow: it is
+            // not an opening to keep, and the crossing test protects against real collisions.
+            Some((gap, hit))
+                if gap * real < wedge_gap && {
+                    let (cj, sj) = flat.owner[hit];
+                    let n = origin.2;
+                    cj == origin.0
+                        && origin.1.iter().any(|&so| {
+                            let d = (sj + n - so) % n;
+                            d.min(n - d) <= WEDGE_SEGS
+                        })
+                } =>
+            {
+                f64::INFINITY
+            }
+            Some((gap, _)) => {
                 let gap = gap + RAY_START;
                 // The smallest opening is measured in real (unstretched) units.
                 let keep = (MIN_GAP_FRACTION * gap).max(min_gap_abs / real);
@@ -579,14 +676,15 @@ fn node_limits(work: &[Work<'_>], flat: &Flat, lv: &Levels, s: f64) -> Vec<Vec<(
     };
     let min2 = |a: (f64, f64), b: (f64, f64)| (a.0.min(b.0), a.1.min(b.1));
     work.iter()
-        .map(|w| {
+        .enumerate()
+        .map(|(ci, w)| {
             let c = w.c;
             let n = c.len();
             let mut f = vec![(f64::INFINITY, f64::INFINITY); n];
             for (i, fi) in f.iter_mut().enumerate() {
                 let b = left(w.din[i]) + left(w.dout[i]);
                 let dir = if b.hypot() > 1e-6 { b / b.hypot() } else { left(w.dout[i]) };
-                *fi = min2(*fi, limit_at(c.node(i), dir));
+                *fi = min2(*fi, limit_at(c.node(i), dir, (ci, [(i + n - 1) % n, i], n)));
             }
             for i in 0..n {
                 if zero_seg(c, i) {
@@ -600,7 +698,7 @@ fn node_limits(work: &[Work<'_>], flat: &Flat, lv: &Levels, s: f64) -> Vec<Vec<(
                 if d.hypot() < 1e-9 {
                     continue;
                 }
-                let m = limit_at(mid, left(d / d.hypot()));
+                let m = limit_at(mid, left(d / d.hypot()), (ci, [i, i], n));
                 let j = (i + 1) % n;
                 f[i] = min2(f[i], m);
                 f[j] = min2(f[j], m);
@@ -640,8 +738,27 @@ pub fn node_limit_table(base: &[Contour], contrast: f64, lv: &Levels) -> Vec<Vec
 
 /// Grow (or thin) all contours of one glyph. The result has exactly the structure of the input.
 pub fn grow_glyph(base: &[Contour], p: &GrowParams, lv: &Levels) -> Grown {
+    let (first, err) = grow_once(base, p, lv);
+    if first.held || err <= HEIGHT_RETRY_ERR {
+        return first;
+    }
+    // The held heights could not be kept at this growth (a tight rounded detail whose offset runs
+    // away, a notch that fills): a weaker weight of this one glyph, with its heights right, is
+    // better than the full growth with a flattened, wavy foot. Try smaller shares, then hold.
+    for share in HEIGHT_RETRY_SHARES {
+        let q = GrowParams { growth: p.growth * share, ..*p };
+        let (g, e) = grow_once(base, &q, lv);
+        if !g.held && e <= HEIGHT_RETRY_ERR {
+            return Grown { coverage: g.coverage * share, clamped: true, ..g };
+        }
+    }
+    Grown { contours: base.to_vec(), clamped: true, coverage: 0.0, held: true }
+}
+
+/// One growth attempt: the outline and the largest height error left after the heights were held.
+fn grow_once(base: &[Contour], p: &GrowParams, lv: &Levels) -> (Grown, f64) {
     if base.is_empty() || p.growth.abs() < 1e-9 {
-        return Grown { contours: base.to_vec(), clamped: false, coverage: 1.0, held: false };
+        return (Grown { contours: base.to_vec(), clamped: false, coverage: 1.0, held: false }, 0.0);
     }
     // Stretched space: y / s, so that an isotropic offset becomes anisotropic when mapped back.
     let kh = (1.0 - p.contrast).clamp(0.0, 1.0);
@@ -734,14 +851,18 @@ pub fn grow_glyph(base: &[Contour], p: &GrowParams, lv: &Levels) -> Grown {
 
     let mut out: Vec<Contour> = grown.iter().map(|c| c.map_points(from_t)).collect();
 
+    let mut height_err = 0.0;
     if p.keep_heights {
-        out = heights::hold_heights(base, out, lv);
+        let (held, err) = heights::hold_heights(base, out, lv);
+        out = held;
+        height_err = err;
     }
     // Output grid: 0.01 units, like placement.
     let q = |v: f64| (v * 100.0).round() / 100.0;
     let out: Vec<Contour> = out.iter().map(|c| c.map_points(|pt| Point::new(q(pt.x), q(pt.y)))).collect();
-    if !plausible(base, &out, p.growth, p.miter_limit) {
-        return Grown { contours: base.to_vec(), clamped: true, coverage: 0.0, held: true };
+    let out = keep_structure(base, out);
+    if !plausible(base, &out, p.growth, p.miter_limit) || !same_when_stored(base, &out) {
+        return (Grown { contours: base.to_vec(), clamped: true, coverage: 0.0, held: true }, 0.0);
     }
     let coverage = {
         let (mut num, mut den) = (0.0, 0.0);
@@ -755,7 +876,7 @@ pub fn grow_glyph(base: &[Contour], p: &GrowParams, lv: &Levels) -> Grown {
         }
         if den > 1e-9 { (num / den).clamp(0.0, 1.0) } else { 1.0 }
     };
-    Grown { contours: out, clamped, coverage, held: false }
+    (Grown { contours: out, clamped, coverage, held: false }, height_err)
 }
 
 #[cfg(test)]
@@ -764,7 +885,16 @@ mod tests {
     use kurbo::BezPath;
 
     fn lv() -> Levels {
-        Levels { upem: 1000.0, cap: 700.0, xh: 500.0, asc: 740.0, desc: 200.0, overshoot: 10.0, stem: 80.0, zones: heights::Zones::default() }
+        Levels {
+            upem: 1000.0,
+            cap: 700.0,
+            xh: 500.0,
+            asc: 740.0,
+            desc: 200.0,
+            overshoot: 10.0,
+            stem: 80.0,
+            zones: heights::Zones::default(),
+        }
     }
 
     fn params(g: f64) -> GrowParams {
@@ -784,6 +914,77 @@ mod tests {
 
     fn bb(cs: &[Contour]) -> kurbo::Rect {
         cs.iter().map(Contour::bbox).reduce(|a, b| a.union(b)).unwrap()
+    }
+
+    /// A glyph made of overlapping drawn contours, as `oe` of a rounded sans is: two ellipses and a
+    /// bar that touch. The last line of the outer contour misses its start by rounding noise in the
+    /// drawing; snapped to the output grid the grown copy must still store with the same number of
+    /// segments as the base, at every growth, or the variable font cannot be built.
+    #[test]
+    fn overlapping_contours_keep_their_structure_when_stored() {
+        let d = "M106.56,61.78c1.12,7.36,4.13,15.28,10.11,18.96,12.89,7.92,27.83,5.79,39.36-3.19,4.66-3.63,12.46-2.1,15.15,2.17,3.01,4.75,1.62,12.13-3.47,15.88-23.01,16.99-55.84,14.68-75.43-6.84-22.45,25.39-60.66,24.04-81.67-1.7-13.85-19.88-14.17-45.22-.76-65.66,20.75-26.71,60.74-28.41,83.39-3.92,17.84-21.03,50-23.59,69.92-4.92,10.74,10.07,14.27,24.53,14.53,38.73-1.04,6.24-5.42,10.48-11.41,10.48h-59.72ZM151.49,43.72c-.2-6.02-3.15-13.78-7.46-17.44-5.1-4.33-13.33-5.61-19.5-4.05-10.29,2.6-16.39,11-18.18,21.6L151.49,43.72ZM71.84,76.5c10.13-12.18,10.98-29.18,3.51-41.89-5.2-8.84-14.49-12.43-24.26-11.67-7.43.57-15.8,5.87-19.85,14.09-10.11,20.5,1.05,45.34,17.95,47.29C57.56,85.28,66.18,83.3,71.84,76.5Z";
+        let mut path = BezPath::from_svg(d).unwrap();
+        path.apply_affine(kurbo::Affine::new([5.0, 0.0, 0.0, -5.0, 0.0, 535.0]));
+        let base = geom::contours_of(&path);
+        for keep in [false, true] {
+            for g in [-30.0, -15.0, 10.0, 20.0, 30.0, 40.0, 60.0, 80.0] {
+                for contrast in [0.0, 0.1, 0.3] {
+                    let mut p = params(g);
+                    p.contrast = contrast;
+                    p.keep_heights = keep;
+                    let out = grow_glyph(&base, &p, &lv());
+                    assert!(same_when_stored(&base, &out.contours), "keep={keep} g={g} contrast={contrast}");
+                    assert!(geom::same_structure(&base, &out.contours));
+                }
+            }
+        }
+    }
+
+    /// Two overlapping ellipses (an `oe`-like drawing built from code, no data file): same checks.
+    #[test]
+    fn procedural_overlapping_ellipses_keep_their_structure() {
+        use kurbo::Shape;
+        let mut path = BezPath::new();
+        for (cx, rx) in [(250.0, 230.0), (560.0, 230.0)] {
+            let e = kurbo::Ellipse::new((cx, 260.0), (rx, 260.0), 0.0);
+            path.extend(e.path_elements(0.1));
+        }
+        // A counter in the left bowl, drawn the other way round.
+        let hole = kurbo::Ellipse::new((250.0, 260.0), (110.0, 170.0), 0.0);
+        let mut h = BezPath::from_vec(hole.path_elements(0.1).collect());
+        h = kurbo::BezPath::from_vec(h.reverse_subpaths().elements().to_vec());
+        path.extend(h);
+        let base = geom::contours_of(&path);
+        for g in [-20.0, 15.0, 35.0, 55.0] {
+            let out = grow_glyph(&base, &params(g), &lv());
+            assert!(same_when_stored(&base, &out.contours), "g={g}");
+            assert!(geom::same_structure(&base, &out.contours), "g={g}");
+        }
+    }
+
+    /// The failure behind a rounded sans `oe`: a contour whose last node misses the start by 1e-13
+    /// (so the base keeps a closing line) is grown and snapped to the 0.01 grid, which would close
+    /// the gap and drop the line when stored.
+    #[test]
+    fn a_closing_gap_of_rounding_noise_survives_growth() {
+        let s = Point::new(100.0, 0.0);
+        let c = Contour {
+            start: s,
+            segs: vec![
+                Seg::Line(Point::new(100.0, 400.0)),
+                Seg::Line(Point::new(180.0, 400.0)),
+                Seg::Line(Point::new(180.0, 0.0)),
+                Seg::Line(Point::new(100.0 + 1e-13, 0.0)),
+                Seg::Line(s),
+            ],
+        };
+        let base = vec![c];
+        assert!(same_when_stored(&base, &base));
+        for g in [-10.0, 10.0, 25.0] {
+            let out = grow_glyph(&base, &params(g), &lv());
+            assert!(!out.held, "g={g}");
+            assert!(same_when_stored(&base, &out.contours), "g={g}");
+        }
     }
 
     #[test]
@@ -858,6 +1059,23 @@ mod tests {
         let b = bb(&g.contours);
         assert!(b.y0.abs() < 0.02 && (b.y1 - 700.0).abs() < 0.02, "{b:?}");
         assert!((b.x1 - b.x0 - 104.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn round_corners_with_held_heights_stay_round() {
+        let mut c = rect(100.0, 0.0, 180.0, 700.0);
+        let nodes = corner_nodes(&c);
+        insert_corner_segments(&mut c, &nodes, CornerStyle::Round);
+        let mut p = params(29.25);
+        p.contrast = 0.11;
+        p.corners = CornerStyle::Round;
+        p.keep_heights = true;
+        let g = grow_glyph(&[c], &p, &lv());
+        assert!(!g.held, "round corners: the glyph is grown, not held");
+        let b = bb(&g.contours);
+        assert!((b.y0).abs() < 0.5 && (b.y1 - 700.0).abs() < 0.5, "heights {} {}", b.y0, b.y1);
+        let area = g.contours[0].area().abs();
+        assert!(area < b.area() - 1.0, "corners are rounded: {area} < {}", b.area());
     }
 
     #[test]

@@ -55,6 +55,8 @@ const LONG_STROKE_STEMS: f64 = 2.5;
 /// to a local move.
 const FINE_MIN: f64 = 0.15;
 const FINE_MAX_EM: f64 = 0.07;
+/// Height error assigned to an extreme the grown outline no longer has (units).
+const HEIGHT_LOST: f64 = 50.0;
 /// Rounds of knot finding and warping (the second removes what the first left of curve extremes).
 const ROUNDS: usize = 2;
 
@@ -122,10 +124,17 @@ pub fn extremes(cs: &[Contour]) -> Vec<Extreme> {
     for (ci, c) in cs.iter().enumerate() {
         let n = c.len();
         for i in 0..n {
-            if zero_seg(c, i) {
+            let (zero_out, zero_in) = (zero_seg(c, i), zero_seg(c, (i + n - 1) % n));
+            if zero_out && zero_in {
                 continue;
             }
             if let (Some(a), Some(b)) = node_dirs(c, i) {
+                // A corner drawn as a zero-length pair (rounded / bevelled corners are opened later):
+                // the extreme belongs to the node on the horizontal edge, which is the first of the
+                // pair at a corner where the edge arrives and the second where it leaves.
+                if (zero_out && a.y.abs() >= b.y.abs()) || (zero_in && b.y.abs() > a.y.abs()) {
+                    continue;
+                }
                 let y = c.node(i).y;
                 if a.y > -TILT && b.y < TILT && a.y >= b.y - 1e-6 && a.x + b.x > 0.3 {
                     out.push(Extreme { contour: ci, seg: i, t: 0.0, y, top: true });
@@ -133,7 +142,7 @@ pub fn extremes(cs: &[Contour]) -> Vec<Extreme> {
                     out.push(Extreme { contour: ci, seg: i, t: 0.0, y, top: false });
                 }
             }
-            if let Seg::Cubic(..) = c.segs[i] {
+            if let (Seg::Cubic(..), false) = (c.segs[i], zero_out) {
                 let cb = c.cubic(i);
                 for (t, ypp) in y_stationary(&cb) {
                     let sx = x_speed(&cb, t);
@@ -190,6 +199,22 @@ pub fn find_zones(glyphs: &[Vec<Contour>], upem: f64, stem: f64) -> Zones {
             let s = &mut span[e.contour];
             s.0 = s.0.min(e.y);
             s.1 = s.1.max(e.y);
+        }
+        // The glyph's own highest and lowest points count even when they are pointed tips (the
+        // apex of `<`, `>`): they are no flat extreme but they end on the same line as their
+        // neighbours. Only the glyph-wide extremes qualify (a counter never is one).
+        let boxes: Vec<_> = cs.iter().map(|c| c.bbox()).collect();
+        let (gtop, gbot) = boxes.iter().fold((f64::MIN, f64::MAX), |a, b| (a.0.max(b.y1), a.1.min(b.y0)));
+        for (ci, b) in boxes.iter().enumerate() {
+            if b.y1 - b.y0 < LONG_STROKE_STEMS * stem {
+                continue;
+            }
+            if (b.y1 - gtop).abs() < 0.5 && !all.iter().any(|e| e.contour == ci && e.top && (e.y - b.y1).abs() < 0.5) {
+                tops.push((b.y1, gi));
+            }
+            if (b.y0 - gbot).abs() < 0.5 && !all.iter().any(|e| e.contour == ci && !e.top && (e.y - b.y0).abs() < 0.5) {
+                bottoms.push((b.y0, gi));
+            }
         }
         for e in all {
             let s = span[e.contour];
@@ -428,7 +453,7 @@ impl Flex {
             lo = lo.min(a.y.min(b.y));
             hi = hi.max(a.y.max(b.y));
         }
-        if !(hi > lo) {
+        if hi.partial_cmp(&lo) != Some(std::cmp::Ordering::Greater) {
             return Flex { y0: 0.0, bin: 1.0, cum: vec![0.0], w: Vec::new() };
         }
         let bin = ((hi - lo) / 4000.0).max(1.0);
@@ -528,6 +553,79 @@ fn warp_fn<'a>(ks: &'a [(f64, f64)], flex: &'a Flex) -> impl Fn(f64) -> f64 + 'a
     }
 }
 
+/// The highest top and lowest bottom of a base contour are held lines; a grown contour never passes
+/// them. A concave notch (the crotch between the stem and the arch of `m`, `n`, `h`) that the offset
+/// pushes up with its mitre would otherwise stand above the x-height as a spike: the notch is filled
+/// instead, up to the line. Returns the outline and the largest correction made.
+fn clamp_to_base_extents(base: &[Contour], mut out: Vec<Contour>, lv: &Levels) -> (Vec<Contour>, f64) {
+    let mut moved: f64 = 0.0;
+    let held = held_extremes(base, lv);
+    // A counter is wound against the biggest contour; its top and bottom face the ink and are no
+    // height line, however well they happen to line up with one.
+    let lead = base.iter().map(Contour::area).fold(0.0f64, |a, x| if x.abs() > a.abs() { x } else { a });
+    for (ci, (bc, gc)) in base.iter().zip(out.iter_mut()).enumerate() {
+        let bb = bc.bbox();
+        let outer = bc.area() * lead >= 0.0;
+        // A pointed tip (the apex of `<`, a spike of a star) is no flat extreme, but when it ends
+        // on a height line of the font, the mitre must not carry it past that line either.
+        let tall = bb.y1 - bb.y0 >= LONG_STROKE_STEMS * lv.stem;
+        let top = held.iter().any(|e| e.contour == ci && e.top && (e.y - bb.y1).abs() < 0.6)
+            || (tall && outer && lv.zones.contains(bb.y1, true));
+        let bottom = held.iter().any(|e| e.contour == ci && !e.top && (e.y - bb.y0).abs() < 0.6)
+            || (tall && outer && lv.zones.contains(bb.y0, false));
+        if !top && !bottom {
+            continue;
+        }
+        let (y_top, y_bot) = (if top { bb.y1 } else { f64::INFINITY }, if bottom { bb.y0 } else { f64::NEG_INFINITY });
+        let n = gc.len();
+        // Nodes first, their handles move with them.
+        let mut dy = vec![0.0f64; n];
+        for (i, d) in dy.iter_mut().enumerate() {
+            let y = gc.node(i).y;
+            if y > y_top + 0.05 {
+                *d = y_top - y;
+            } else if y < y_bot - 0.05 {
+                *d = y_bot - y;
+            }
+            moved = moved.max(d.abs());
+        }
+        if dy.iter().any(|d| *d != 0.0) {
+            let old = gc.clone();
+            for i in 0..n {
+                let j = (i + 1) % n;
+                gc.segs[i] = match old.segs[i] {
+                    Seg::Line(p) => Seg::Line(Point::new(p.x, p.y + dy[j])),
+                    Seg::Cubic(a, b, p) => Seg::Cubic(
+                        Point::new(a.x, a.y + dy[i]),
+                        Point::new(b.x, b.y + dy[j]),
+                        Point::new(p.x, p.y + dy[j]),
+                    ),
+                };
+            }
+            gc.start = Point::new(old.start.x, old.start.y + dy[0]);
+        }
+        // Curves that still bulge past a line between their nodes: pull the handles in.
+        for i in 0..n {
+            let Seg::Cubic(a, b, p) = gc.segs[i] else { continue };
+            let cb = gc.cubic(i);
+            let (mut lo, mut hi) = (cb.p0.y.min(cb.p3.y), cb.p0.y.max(cb.p3.y));
+            for (t, _) in y_stationary(&cb) {
+                let y = cb.eval(t).y;
+                lo = lo.min(y);
+                hi = hi.max(y);
+            }
+            let over = (hi - y_top).max(0.0) + (y_bot - lo).max(0.0);
+            if over > 0.05 {
+                moved = moved.max(over);
+                let k = 4.0 / 3.0 * over;
+                let shift = |q: Point| Point::new(q.x, if hi > y_top { q.y - k } else { q.y + k });
+                gc.segs[i] = Seg::Cubic(shift(a), shift(b), p);
+            }
+        }
+    }
+    (out, moved)
+}
+
 /// Which extremes are held: the ones on a height line, plus the ends of long strokes.
 fn held_extremes(base: &[Contour], lv: &Levels) -> Vec<Extreme> {
     let all = extremes(base);
@@ -609,7 +707,7 @@ pub fn remove_bumps(base: &[Contour], out: &mut [Contour]) {
 }
 
 /// Put the pinned extremes of `grown` back on their base heights (see the module comment).
-pub fn hold_heights(base: &[Contour], grown: Vec<Contour>, lv: &Levels) -> Vec<Contour> {
+pub fn hold_heights(base: &[Contour], grown: Vec<Contour>, lv: &Levels) -> (Vec<Contour>, f64) {
     let mut out = grown;
     remove_bumps(base, &mut out);
     for round in 0..ROUNDS {
@@ -621,5 +719,20 @@ pub fn hold_heights(base: &[Contour], grown: Vec<Contour>, lv: &Levels) -> Vec<C
         let f = warp_fn(&ks, &flex);
         out = out.iter().map(|c| c.map_points(|p| Point::new(p.x, f(p.y)))).collect();
     }
-    fine_tune(base, out, lv)
+    let out = fine_tune(base, out, lv);
+    let err = height_error(base, &out, lv);
+    let (out, moved) = clamp_to_base_extents(base, out, lv);
+    (out, err.max(moved))
+}
+
+/// The largest distance between a held extreme of `base` and its counterpart in `out`.
+pub fn height_error(base: &[Contour], out: &[Contour], lv: &Levels) -> f64 {
+    let mut worst: f64 = 0.0;
+    for e in held_extremes(base, lv) {
+        match counterpart_y(&e, out) {
+            Some(y) => worst = worst.max((y - e.y).abs()),
+            None => worst = worst.max(HEIGHT_LOST),
+        }
+    }
+    worst
 }
