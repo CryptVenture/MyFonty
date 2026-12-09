@@ -163,13 +163,6 @@ fn canonical_target(path: &Path) -> std::io::Result<PathBuf> {
     Ok(std::fs::canonicalize(parent)?.join(name))
 }
 
-/// Comparison key of a canonical path. Windows file names are case-insensitive, and
-/// `canonicalize` reports the on-disk case only for files that exist, so a save location that does
-/// not exist yet (picked in the save dialog) is compared without regard to case there.
-fn path_key(canon: &Path) -> PathBuf {
-    if cfg!(windows) { PathBuf::from(canon.to_string_lossy().to_lowercase()) } else { canon.to_path_buf() }
-}
-
 /// Paths the webview may ask the Rust side to touch. Everything is canonicalised (symlinks and
 /// `..` resolved) before it is compared, and roots are registered only by trusted events: a
 /// finished build, an opened project, a folder or save location picked in a native dialog.
@@ -214,7 +207,7 @@ impl Trust {
             return;
         }
         if let Ok(c) = canonical_target(path) {
-            self.save_targets.insert(path_key(&c));
+            self.save_targets.insert(c);
         }
     }
 
@@ -307,13 +300,17 @@ impl Trust {
             return Err(Error::Config(format!("{} is not a .toml, .json or .myfonty project file", path.display())));
         }
         let canon = canonical_target(path).map_err(|e| Error::io(path, e))?;
-        if !self.save_targets.contains(&path_key(&canon)) {
+        // Exact match on canonical forms, no case folding of our own: `canonicalize` yields the
+        // on-disk spelling (Windows, macOS) for anything that exists, and a not-yet-existing file
+        // is its canonical parent plus the name as written. A spelling that differs from the picked
+        // one therefore fails closed instead of being guessed equal. The stored path is returned.
+        let Some(trusted) = self.save_targets.get(&canon) else {
             return Err(Error::Config(format!(
                 "{} was not opened or chosen in the save dialog; use Save As",
                 path.display()
             )));
-        }
-        Ok(canon)
+        };
+        Ok(trusted.clone())
     }
 }
 
@@ -635,8 +632,11 @@ mod tests {
         let fresh = dir.join("new.toml");
         t.trust_save_target(&fresh);
         assert!(t.authorize_save(&fresh).is_ok());
-        if cfg!(windows) {
-            assert!(t.authorize_save(&dir.join("NEW.toml")).is_ok(), "Windows paths ignore case");
+        // other spellings of the trusted files never reach a different file: refused, or the very same path
+        for (trusted, variant) in [(&file, dir.join(PROJECT_FILE.to_uppercase())), (&fresh, dir.join("NEW.TOML"))] {
+            if let Ok(p) = t.authorize_save(&variant) {
+                assert_eq!(p, canonical_target(trusted).unwrap(), "{} resolved elsewhere", variant.display());
+            }
         }
         t.trust_save_target(&dir.join("evil.sh"));
         assert!(t.authorize_save(&dir.join("evil.sh")).is_err());
