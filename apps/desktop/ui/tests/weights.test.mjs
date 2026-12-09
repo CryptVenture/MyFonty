@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PRESETS, baseName, nextMaster, validateWeights, weightStops, weightRange, tickPercent, describeWeight, previewConfig,
-  groupArtifacts, weightsSummary, testerPlan, wghtSetting, faceWeight, coverageMap, coverageOf, drawnMasters,
+  groupArtifacts, weightsSummary, wantsAuto, setAutoFamily, effectiveCfg, hasMasters, testerPlan, wghtSetting, faceWeight, coverageMap, coverageOf, drawnMasters,
 } from '../weights.js';
 import { SECTIONS, findField } from '../schema.js';
 
@@ -17,7 +17,8 @@ test('presets cover thin to black', () => {
   assert.equal(PRESETS[0].name, 'Thin');
   assert.equal(baseName(cfg()), 'Regular');
   assert.equal(baseName({ names: { subfamily: 'Book' }, style: { weight: 400 } }), 'Book');
-  assert.equal(baseName({ names: {}, style: { weight: 700, italic: true } }), 'Bold Italic');
+  assert.equal(baseName({ names: {}, style: { weight: 700, italic: true } }), 'Bold');
+  assert.equal(baseName({ names: {}, style: { weight: 600 } }), 'SemiBold', 'same rule as the core weight_name');
 });
 
 test('a new weight starts at an unused preset', () => {
@@ -170,4 +171,20 @@ test('the Weights section exists and its fields are the model keys', () => {
   assert.equal(findField('synthesis.strength').min, 0.1);
   assert.equal(findField('synthesis.miter_limit').max, 20);
   assert.equal(findField('synthesis.contrast').type, 'opt-number');
+});
+
+test('automatic weights: nothing until the backend answers, then the listed family', () => {
+  const c = cfg({ masters: [], instances: [], style: { weight: 600, italic: false }, synthesis: { auto_weights: true } });
+  assert.equal(wantsAuto(c), true);
+  assert.equal(hasMasters(c), false, 'unknown family: show nothing rather than guess');
+  const fam = { masters: [{ name: 'Light', weight: 300, dir: null, grow: null }, { name: 'Black', weight: 900, dir: null, grow: null }], instances: [{ name: 'Bold', weight: 700 }] };
+  setAutoFamily(c, fam);
+  assert.equal(hasMasters(c), true);
+  assert.deepEqual(weightStops(c).map((s) => s.weight), [300, 600, 700, 900]);
+  assert.deepEqual(weightRange(c, null), [300, 900]);
+  // a different base weight invalidates the answer
+  assert.equal(hasMasters({ ...c, style: { weight: 400 } }), false);
+  // listed masters win over automatic ones
+  assert.equal(wantsAuto({ ...c, masters: [{ name: 'X', weight: 800 }] }), false);
+  assert.equal(effectiveCfg({ ...c, synthesis: { auto_weights: false } }).masters.length, 0);
 });

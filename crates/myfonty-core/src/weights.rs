@@ -1,10 +1,11 @@
 //! Multi-weight families: configuration checks, project-file path handling and the folder scan of
 //! the weight folders. See docs/WEIGHTS.md (design) and docs/CONFIG.md (`[[masters]]`).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use myfonty_model::{Config, Diagnostic, Error, Format, Result};
+use myfonty_model::{Config, Diagnostic, Error, Format, InstanceConfig, MasterConfig, Result};
 use serde::Serialize;
 
 pub use myfonty_web::{WeightSummary, weight_range, weight_summaries};
@@ -226,22 +227,63 @@ pub struct MasterScan {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Name of the base master: `names.subfamily`, else the standard name of `style.weight` (the same
+/// rule the importer uses, so validation and building agree).
 fn base_style_name(cfg: &Config) -> String {
-    if !cfg.names.subfamily.is_empty() {
-        return cfg.names.subfamily.clone();
+    let given = cfg.names.subfamily.trim();
+    if given.is_empty() { myfonty_import::weight_name(cfg.style.weight).to_string() } else { given.to_string() }
+}
+
+/// The configuration a build, preview or scan works from: with `synthesis.auto_weights` and no
+/// `[[masters]]`, the standard family is filled in (explicit weights are never replaced).
+pub(crate) fn with_auto_weights(cfg: &Config) -> Cow<'_, Config> {
+    if !cfg.synthesis.auto_weights || !cfg.masters.is_empty() {
+        return Cow::Borrowed(cfg);
     }
-    match (cfg.style.weight >= 600, cfg.style.italic) {
-        (false, false) => "Regular",
-        (true, false) => "Bold",
-        (false, true) => "Italic",
-        (true, true) => "Bold Italic",
+    let (masters, instances) = standard_weight_family(cfg);
+    let mut c = cfg.clone();
+    c.masters = masters;
+    if c.instances.is_empty() {
+        c.instances = instances;
     }
-    .to_string()
+    Cow::Owned(c)
+}
+
+/// The weights `standard_weight_family` offers: Light to Black.
+const STANDARD_WEIGHTS: [u16; 7] = [300, 400, 500, 600, 700, 800, 900];
+
+/// A ready-made family around the base weight: every standard weight from Light (300) to Black (900)
+/// except the base itself. The lightest and heaviest of the family (base included) become synthesized
+/// masters, the weights between them become instances, so the variable font covers the whole range.
+/// Weights whose standard name is already the base's name are left out (a name must be unique).
+/// The result is meant to replace `masters` / `instances`; the caller keeps `style.weight` as it is.
+pub fn standard_weight_family(cfg: &Config) -> (Vec<MasterConfig>, Vec<InstanceConfig>) {
+    let base = cfg.style.weight;
+    let base_name = file_part(&base_style_name(cfg)).to_lowercase();
+    let weights: Vec<u16> = STANDARD_WEIGHTS.iter().copied().filter(|w| *w != base).collect();
+    let (lo, hi) = (
+        weights.iter().copied().min().unwrap_or(base).min(base),
+        weights.iter().copied().max().unwrap_or(base).max(base),
+    );
+    let (mut masters, mut instances) = (Vec::new(), Vec::new());
+    for w in weights {
+        let name = myfonty_import::weight_name(w).to_string();
+        if file_part(&name).to_lowercase() == base_name {
+            continue;
+        }
+        if w == lo || w == hi {
+            masters.push(MasterConfig { name, weight: w, dir: None, grow: None });
+        } else {
+            instances.push(InstanceConfig { name, weight: w });
+        }
+    }
+    (masters, instances)
 }
 
 /// Scan the base folder and every master folder and compare their file stems. Cheap (no geometry);
 /// empty when the project has no masters. Folder problems are reported per master as diagnostics.
 pub fn scan_weights(cfg: &Config) -> Result<Vec<MasterScan>> {
+    let cfg = &*with_auto_weights(cfg);
     crate::validate_ignore(cfg)?;
     if cfg.masters.is_empty() {
         return Ok(Vec::new());
@@ -462,5 +504,36 @@ mod tests {
         let s = scan_weights(&c).unwrap();
         let bold = s.iter().find(|m| m.name == "Bold").unwrap();
         assert!(bold.diagnostics.iter().any(|d| d.message.contains("master `Bold`")), "{:?}", bold.diagnostics);
+    }
+
+    #[test]
+    fn standard_family_spans_light_to_black_around_the_base() {
+        let mut c = Config::default();
+        c.style.weight = 600;
+        let (m, i) = standard_weight_family(&c);
+        let ms: Vec<_> = m.iter().map(|x| (x.name.as_str(), x.weight)).collect();
+        let is: Vec<_> = i.iter().map(|x| (x.name.as_str(), x.weight)).collect();
+        assert_eq!(ms, [("Light", 300), ("Black", 900)]);
+        assert_eq!(is, [("Regular", 400), ("Medium", 500), ("Bold", 700), ("ExtraBold", 800)]);
+        c.masters = m;
+        c.instances = i;
+        assert!(validate_weights(&c).is_ok(), "the family must validate against its own base");
+        // a base below the range: the base is the lightest, so only the top is a master
+        c.masters.clear();
+        c.instances.clear();
+        c.style.weight = 200;
+        let (m, i) = standard_weight_family(&c);
+        assert_eq!(m.iter().map(|x| x.weight).collect::<Vec<_>>(), [900]);
+        assert_eq!(i.len(), 6);
+    }
+
+    #[test]
+    fn auto_weights_fill_in_only_when_nothing_is_listed() {
+        let mut c = Config::default();
+        assert!(with_auto_weights(&c).masters.is_empty(), "off by default");
+        c.synthesis.auto_weights = true;
+        assert_eq!(with_auto_weights(&c).masters.len(), 1 + 1, "400 base: Light and Black");
+        c.masters = vec![MasterConfig { name: "Bold".into(), weight: 700, dir: None, grow: None }];
+        assert_eq!(with_auto_weights(&c).masters, c.masters, "listed masters win");
     }
 }

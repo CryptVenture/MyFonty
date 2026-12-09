@@ -46,8 +46,8 @@ pub use project::{
 };
 pub use version::{apply_version_bump, bump_version, is_font_version, parse_font_version};
 pub use weights::{
-    MasterScan, SYNTH_MITER_RANGE, SYNTH_STRENGTH_RANGE, WEIGHT_RANGE, WeightSummary, scan_weights, validate_weights,
-    weight_range, weight_summaries,
+    MasterScan, SYNTH_MITER_RANGE, SYNTH_STRENGTH_RANGE, WEIGHT_RANGE, WeightSummary, scan_weights,
+    standard_weight_family, validate_weights, weight_range, weight_summaries,
 };
 
 pub fn scan(cfg: &Config) -> Result<ScanResult> {
@@ -151,6 +151,7 @@ pub fn preview(cfg: &Config) -> Result<Preview> {
 /// weight before building. `None` (or a project without masters) shows the base master. Nothing is
 /// cached: every call imports again.
 pub fn preview_weight(cfg: &Config, weight: Option<f32>) -> Result<Preview> {
+    let cfg = &*weights::with_auto_weights(cfg);
     validate_spacing(cfg)?;
     validate_ignore(cfg)?;
     validate_weights(cfg)?;
@@ -338,6 +339,7 @@ impl FontFile {
 /// variable font `<family>-VF.ttf` (+ `.woff` / `.woff2`) and/or one static font per instance
 /// `<family>-<Instance>.*` in every selected format, see [`validate_weights`] and docs/WEIGHTS.md.
 pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
+    let cfg = &*weights::with_auto_weights(cfg);
     output::validate_basename(cfg.output.basename.as_deref())?;
     validate_tolerance(cfg.metrics.tolerance)?;
     validate_spacing(cfg)?;

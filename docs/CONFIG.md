@@ -355,6 +355,7 @@ How masters **without** a `dir` are made from the base. Ignored for drawn master
 |---|---|---|---|
 | `strength` | float | `1.0` | Scales the automatic growth (1.0 = calibrated so stems change by the weight difference). 0.1 to 4. CLI: `--synth-strength`. |
 | `contrast` | float, optional | measured | How much less horizontal strokes change than vertical ones: 0 = equal, 1 = horizontals unchanged. Omit it to measure the base (crossbar of `H` against its stem). 0 to 1. CLI: `--synth-contrast`. |
+| `auto_weights` | bool | `false` | With no `[[masters]]`, synthesize the standard weights Light 300 to Black 900 around `style.weight`. Listed masters win. CLI: `--auto-weights`. New desktop projects turn it on. |
 | `corners` | `"miter"` \| `"round"` \| `"bevel"` | `"miter"` | How corners of a grown outline are finished: sharp up to `miter_limit`, rounded, or cut. CLI: `--synth-corners`. |
 | `miter_limit` | float | `4.0` | Miter limit for `corners = "miter"` (ratio, 1 to 20). CLI: `--synth-miter-limit`. |
 | `keep_heights` | bool | `true` | Keep baseline, x-height and cap height where they are instead of letting heavier weights grow taller. CLI: `--no-keep-heights`. |

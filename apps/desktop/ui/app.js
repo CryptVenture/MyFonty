@@ -8,7 +8,7 @@ import { mountBuild, runBuild } from './build.js';
 import { mountTester, showTester } from './tester.js';
 import { renderWelcome, remember, forget } from './welcome.js';
 import { allDiagnostics, countBySeverity } from './diagnostics.js';
-import { previewConfig, hasMasters, weightRange } from './weights.js';
+import { previewConfig, hasMasters, weightRange, wantsAuto, autoFamilyKnown, setAutoFamily } from './weights.js';
 
 // In a plain browser (no Tauri) a mock backend makes the UI inspectable.
 const MOCK = !window.__TAURI__;
@@ -38,9 +38,20 @@ const previewKey = () => {
   return JSON.stringify({ input, style, metrics, features, glyphs, spacing, kerning, masters, instances, synthesis });
 };
 
+/** Ask the backend which weights `auto_weights` makes (its rule, not a copy of it), then tell the views. */
+async function syncAutoFamily() {
+  const cfg = state.cfg;
+  if (!cfg || !wantsAuto(cfg) || autoFamilyKnown(cfg)) return;
+  try {
+    setAutoFamily(cfg, await api.standardWeights(cfg));
+    emit('cfg-changed');
+  } catch { /* the preview and build report the real problem */ }
+}
+
 /** `scan: false` re-reads only the glyph outlines (used while scrubbing the weight). */
 async function runPreview({ scan = true } = {}) {
   if (!state.cfg) return;
+  await syncAutoFamily();
   lastKey = previewKey();
   const my = ++previewSeq;
   state.previewBusy = true;
@@ -83,6 +94,7 @@ const ctx = {
     if (path === 'names.family') state.name = state.cfg.names.family || state.name;
     updateTitle();
     emit('cfg-changed');
+    syncAutoFamily();
     if (previewKey() !== lastKey) schedulePreview();
   },
   refreshNow: () => runPreview(),

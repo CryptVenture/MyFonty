@@ -132,6 +132,7 @@ builds a variable font and one static font per weight. The base master is the fo
   flag for every master you want.)
 * `--no-variable` skips `<Family>-VF.*`; `--no-static-instances` skips the per-weight files. Switching both
   off with masters present is an error.
+* `--auto-weights`: with no `--master`, synthesize the standard weights Light (300) to Black (900) around `--weight` (config: `synthesis.auto_weights`).
 * `--synth-strength N` (0.1 to 4), `--synth-contrast N` (0 to 1), `--synth-corners miter|round|bevel`,
   `--synth-miter-limit N` (1 to 20), `--no-keep-heights`, `--no-respace` tune synthesized weights.
 

@@ -516,3 +516,7 @@ table.kt tbody td.num { text-align: right; }
 .install-variable { display: flex; gap: 6px; align-items: center; font-size: 13px; }
 .install-lines { margin: 0; padding-left: 18px; display: grid; gap: 4px; user-select: text; -webkit-user-select: text; }
 .install-result { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; user-select: text; -webkit-user-select: text; }
+
+/* Weights: the list of automatically made weights */
+.auto-weights { display: flex; flex-wrap: wrap; gap: .35rem .5rem; list-style: none; margin: .5rem 0; padding: 0; }
+.auto-weights li { border: 1px solid var(--line, #d0d0d0); border-radius: 999px; padding: .1rem .6rem; font-size: .85rem; }

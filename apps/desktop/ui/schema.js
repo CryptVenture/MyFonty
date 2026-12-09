@@ -65,6 +65,7 @@ export const SECTIONS = [
     custom: 'weights',
     groups: [
       { title: 'What to build', fields: [
+        { path: 'synthesis.auto_weights', label: 'Make the standard weights for me', type: 'bool', help: 'Light, Regular, Medium, SemiBold, Bold, ExtraBold and Black are synthesized from your glyphs, around the base weight you set under Style. Weights you add yourself below replace this automatic set.' },
         { path: 'variable.enabled', label: 'Build the variable font', type: 'bool', help: 'One font file that covers every weight in between (TTF, WOFF, WOFF2). Browsers and design apps let you pick any weight.' },
         { path: 'variable.static_instances', label: 'Build one font file per style', type: 'bool', help: 'A separate font for the base, every extra weight and every instance, in each selected format (OTF and EOT included).' },
       ] },

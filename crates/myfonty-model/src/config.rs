@@ -561,6 +561,9 @@ pub struct SynthConfig {
     pub keep_heights: bool,
     /// Recompute optical side bearings and kerning for each synthesized weight.
     pub respace: bool,
+    /// When no `[[masters]]` are listed, synthesize the standard weights (Light 300 to Black 900)
+    /// around `style.weight` automatically. Listed `[[masters]]` always win. Off by default.
+    pub auto_weights: bool,
 }
 
 impl Default for SynthConfig {
@@ -572,6 +575,7 @@ impl Default for SynthConfig {
             miter_limit: 4.0,
             keep_heights: true,
             respace: true,
+            auto_weights: false,
         }
     }
 }

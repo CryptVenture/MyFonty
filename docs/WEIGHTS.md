@@ -66,6 +66,19 @@ folder that does not exist, is the base folder or is shared by two masters, `gro
 glyph is an error diagnostic (`MF070`, plus the usual `MF010`/`MF045`). Instances outside the range of the masters
 are *dropped with a warning* (`MF077`).
 
+### Automatic standard weights
+
+You do not have to list weights one by one. `[synthesis] auto_weights = true` (CLI `--auto-weights`, a checkbox in the
+desktop app's Weights section, on for new desktop projects) fills in the standard family when no `[[masters]]` are
+listed: Light 300, Regular 400, Medium 500, SemiBold 600, Bold 700, ExtraBold 800 and Black 900, except the base
+weight itself. The lightest and heaviest of the family (base included) become synthesized masters and the weights
+between them are instances, so the variable font covers Light to Black and every weight gets a static file too.
+Listed `[[masters]]` always win, and listed `[[instances]]` replace the automatic ones. Set `style.weight` to what your
+drawing really looks like first: the family is built around it (a heavy design declared as 400 gives extreme Bold and
+Black). The rule lives in `myfonty_core::standard_weight_family`, which the desktop app asks, so it is defined once.
+The desktop button **Edit these weights** copies the automatic family into the list so you can rename, remove or point
+a weight at a folder you drew.
+
 ## 2. Drawn masters
 
 Same pipeline as the base (scan, naming, SVG parsing, placement, orient, optical spacing, `input.limits`; one bad

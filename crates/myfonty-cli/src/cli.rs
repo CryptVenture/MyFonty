@@ -484,6 +484,12 @@ pub struct ConfigArgs {
     #[arg(long, hide = true, overrides_with = "no_respace")]
     pub respace: bool,
 
+    /// With no `--master`, synthesize the standard weights (Light 300 to Black 900) around `--weight`.
+    #[arg(long, help_heading = "Weights", overrides_with = "no_auto_weights")]
+    pub auto_weights: bool,
+    #[arg(long, hide = true, overrides_with = "auto_weights")]
+    pub no_auto_weights: bool,
+
     // ---- features -------------------------------------------------------------------------
     /// Build `liga` from ligature files such as f_i.svg (default on).
     #[arg(long, help_heading = "Features", overrides_with = "no_ligatures")]

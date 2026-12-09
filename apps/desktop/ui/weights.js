@@ -20,12 +20,28 @@ const filePart = (s) => String(s ?? '').replace(/\s+/g, '').replace(/[^A-Za-z0-9
 export function baseName(cfg) {
   const s = (cfg.names?.subfamily ?? '').trim();
   if (s) return s;
-  const bold = (cfg.style?.weight ?? 400) >= 600;
-  const italic = !!cfg.style?.italic;
-  return bold ? (italic ? 'Bold Italic' : 'Bold') : (italic ? 'Italic' : 'Regular');
+  // The same rule as the core's `weight_name`: the standard name of the nearest hundred.
+  const w = cfg.style?.weight ?? 400;
+  const name = w < 150 ? 'Thin' : w < 250 ? 'ExtraLight' : w < 350 ? 'Light' : w < 450 ? 'Regular' : w < 550 ? 'Medium'
+    : w < 650 ? 'SemiBold' : w < 750 ? 'Bold' : w < 850 ? 'ExtraBold' : w < 950 ? 'Black' : 'ExtraBlack';
+  return name;
 }
 
-export const hasMasters = (cfg) => (cfg?.masters?.length ?? 0) > 0;
+// `synthesis.auto_weights` with no listed masters: the backend decides the family (its rule is the
+// only one), the UI keeps the last answer here, keyed by what the answer depends on.
+let auto = { key: '', masters: [], instances: [] };
+export const autoKey = (cfg) => `${cfg?.style?.weight}|${cfg?.names?.subfamily ?? ''}|${cfg?.style?.italic ? 1 : 0}`;
+/** Does the project ask for automatic weights that are not listed yet? */
+export const wantsAuto = (cfg) => !!cfg?.synthesis?.auto_weights && !(cfg?.masters?.length > 0);
+export function setAutoFamily(cfg, family) { auto = { key: autoKey(cfg), masters: family?.masters ?? [], instances: family?.instances ?? [] }; }
+export const autoFamilyKnown = (cfg) => auto.key === autoKey(cfg);
+/** The project as the build will see it: automatic weights filled in (once the backend has said which). */
+export function effectiveCfg(cfg) {
+  if (!wantsAuto(cfg) || !autoFamilyKnown(cfg)) return cfg;
+  return { ...cfg, masters: auto.masters, instances: (cfg.instances?.length ? cfg.instances : auto.instances) };
+}
+
+export const hasMasters = (cfg) => (effectiveCfg(cfg)?.masters?.length ?? 0) > 0;
 
 /** The closest preset for a weight (used for the preset select). */
 export function presetFor(weight) {
@@ -101,8 +117,9 @@ export function previewConfig(cfg) {
 }
 
 /** Weights of the project as scrubber stops, sorted: the base, every master and every instance. */
-export function weightStops(cfg) {
-  if (!hasMasters(cfg)) return [];
+export function weightStops(source) {
+  const cfg = effectiveCfg(source);
+  if (!(cfg?.masters?.length > 0)) return [];
   const out = [{ name: baseName(cfg), weight: cfg.style.weight, kind: 'base' }];
   for (const m of cfg.masters) out.push({ name: m.name, weight: m.weight, kind: m.dir ? 'drawn' : 'synthetic' });
   for (const i of cfg.instances ?? []) out.push({ name: i.name, weight: i.weight, kind: 'instance' });

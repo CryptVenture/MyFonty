@@ -19,6 +19,7 @@ export const pathKind = (path) => call('path_kind', { path });
 export const scanFolder = (config) => call('scan_folder', { config });
 export const previewFolder = (config) => call('preview_folder', { config });
 export const previewWeight = (config, weight) => call('preview_weight', { config, weight: weight ?? null });
+export const standardWeights = (config) => call('standard_weights', { config });
 export const buildFont = (config) => call('build_font', { config });
 export const packageBuild = (config) => call('package_build', { config });
 export const licenseOptions = () => call('license_options');

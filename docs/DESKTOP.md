@@ -108,6 +108,9 @@ Events to the UI: `progress`, `menu` (payload = menu item id), `close-requested`
   glyph, so it gets "Go to glyph". The Build result mentions `kerning_pairs`.
 * **Weights** (Settings, see [WEIGHTS.md](WEIGHTS.md) and [VARIABLE.md](VARIABLE.md)): make a family with
   more than one weight.
+  * *Make the standard weights for me* (on for new projects): with no weights listed, Light to Black are
+    synthesized around the base weight and the list shows them; **Edit these weights** copies them into the
+    editable list below. The family comes from the core (command `standard_weights`).
   * *Base weight* is a read-only note: your SVG folder at `style.weight` (change it under Style).
   * *Extra weights* is a list (`[[masters]]`): name, weight 1 to 1000 (number box plus presets Thin 100,
     ExtraLight 200, Light 300, Regular 400, Medium 500, SemiBold 600, Bold 700, ExtraBold 800, Black 900), and a

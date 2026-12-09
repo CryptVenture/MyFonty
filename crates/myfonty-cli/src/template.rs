@@ -171,6 +171,10 @@ const DOCS: &[(&str, &str)] = &[
     ("synthesis.corners", "Corner finish of grown outlines: \"miter\" (sharp), \"round\" or \"bevel\"."),
     ("synthesis.miter_limit", "Miter limit for corners = \"miter\", 1..=20 (ratio); sharper corners are bevelled."),
     ("synthesis.keep_heights", "Keep baseline, x-height and cap height in place when a weight grows or shrinks."),
+    (
+        "synthesis.auto_weights",
+        "With no [[masters]], synthesize the standard weights Light (300) to Black (900) around style.weight.",
+    ),
     ("synthesis.respace", "Recompute side bearings and kerning for each synthesized weight."),
 ];
 

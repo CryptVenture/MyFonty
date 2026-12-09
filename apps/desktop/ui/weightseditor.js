@@ -1,9 +1,9 @@
 // The Weights settings section: base weight note, extra masters, extra instances.
 // Edits go straight into `state.cfg` (masters / instances) and mark the project edited.
-import { state } from './state.js';
+import { state, on } from './state.js';
 import { h, basename } from './ui.js';
 import { pickFolder } from './api.js';
-import { PRESETS, WEIGHT_MIN, WEIGHT_MAX, baseName, nextMaster, validateWeights, presetFor } from './weights.js';
+import { PRESETS, WEIGHT_MIN, WEIGHT_MAX, baseName, nextMaster, validateWeights, presetFor, wantsAuto, effectiveCfg, autoFamilyKnown } from './weights.js';
 
 let ctx;
 let host;
@@ -14,6 +14,9 @@ export function weightsEditor(context) {
   ctx = context;
   host = h('div', { class: 'weights-editor' });
   paint();
+  // The automatic weights arrive from the backend after the checkbox or the base weight changes.
+  // Never repaint while a row is being typed in (it would drop the focus).
+  on('cfg-changed', () => { if (host?.isConnected && !host.contains(document.activeElement)) paint(); });
   return host;
 }
 
@@ -57,9 +60,31 @@ function mastersCard(cfg, v) {
   return h('section', { class: 'group weights-card', 'aria-labelledby': 'w-masters-h' },
     h('h3', { class: 'weights-h', id: 'w-masters-h', text: 'Extra weights' }),
     h('p', { class: 'help', text: 'Add a weight, then say where it comes from: a folder of SVGs you drew for that weight (same file names as the base), or let MyFonty make it from the base.' }),
-    cfg.masters.length ? list : h('p', { class: 'empty-note', text: 'No extra weights: this builds a single-style font.' }),
+    cfg.masters.length ? list : autoNote(cfg),
     h('div', { class: 'weights-actions' },
       h('button', { type: 'button', class: 'btn', onclick: () => { cfg.masters.push(nextMaster(cfg)); changed('masters'); paint(); }, text: 'Add a weight' })));
+}
+
+/** What an empty list means: a single style, or the automatic standard weights (listed, with a way to edit them). */
+function autoNote(cfg) {
+  if (!wantsAuto(cfg)) return h('p', { class: 'empty-note', text: 'No extra weights: this builds a single-style font.' });
+  const eff = effectiveCfg(cfg);
+  const all = [...eff.masters.map((m) => ({ ...m, how: 'synthesized' })), ...(eff.instances ?? []).map((i) => ({ ...i, how: 'interpolated' }))]
+    .sort((a, b) => a.weight - b.weight);
+  const list = autoFamilyKnown(cfg) && all.length
+    ? h('ul', { class: 'auto-weights', 'aria-label': 'Weights made automatically' }, ...all.map((w) => h('li', { text: `${w.name} ${w.weight} (${w.how})` })))
+    : h('p', { class: 'help', text: 'Working out the weights…' });
+  return h('div', { class: 'auto-note' },
+    h('p', { class: 'empty-note', text: `Making the standard weights automatically, around your base weight (${baseName(cfg)} ${cfg.style.weight}).` }),
+    list,
+    h('button', { type: 'button', class: 'btn', disabled: !(autoFamilyKnown(cfg) && all.length),
+      title: 'Copy these weights into the list below so you can rename, remove or point them at folders you drew',
+      onclick: () => {
+        cfg.masters = eff.masters.map((m) => structuredClone(m));
+        cfg.instances = (eff.instances ?? []).map((i) => structuredClone(i));
+        cfg.synthesis.auto_weights = false;
+        changed('masters'); paint();
+      }, text: 'Edit these weights' }));
 }
 
 function masterRow(cfg, m, i, problem) {

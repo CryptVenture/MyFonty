@@ -193,6 +193,16 @@ const handlers = {
   path_kind: ({ path }) => (path.includes('missing') ? 'missing' : isProjectFile(path) ? 'file' : 'dir'),
   scan_folder: async ({ config }) => { await sleep(120); return makeScan(config); },
   preview_folder: async ({ config }) => { await sleep(250); return makePreview(config); },
+  // Browser-only copy of core `standard_weight_family`.
+  standard_weights: ({ config }) => {
+    const names = { 300: 'Light', 400: 'Regular', 500: 'Medium', 600: 'SemiBold', 700: 'Bold', 800: 'ExtraBold', 900: 'Black' };
+    const base = config.style.weight;
+    const ws = [300, 400, 500, 600, 700, 800, 900].filter((w) => w !== base);
+    const lo = Math.min(base, ...ws), hi = Math.max(base, ...ws);
+    const masters = [], instances = [];
+    for (const w of ws) (w === lo || w === hi ? masters : instances).push(w === lo || w === hi ? { name: names[w], weight: w, dir: null, grow: null } : { name: names[w], weight: w });
+    return { masters, instances };
+  },
   preview_weight: async ({ config, weight }) => { await sleep(150); return makePreview(config, weight); },
   build_font: async ({ config }) => {
     const steps = [['import', 'Importing SVG glyphs'], ['build', 'Building font tables'], ['validate', 'Validating'], ['encode', 'Encoding formats'], ['write', 'Writing files'], ['done', 'Done']];

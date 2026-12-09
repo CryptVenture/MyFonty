@@ -110,6 +110,14 @@ async fn scan_folder(config: Config) -> UiResult<ScanView> {
     .await
 }
 
+/// The weights `synthesis.auto_weights` makes for this project (the core's rule, so the UI never
+/// guesses): `{masters, instances}`.
+#[tauri::command]
+fn standard_weights(config: Config) -> serde_json::Value {
+    let (masters, instances) = myfonty_core::standard_weight_family(&config);
+    serde_json::json!({ "masters": masters, "instances": instances })
+}
+
 #[tauri::command]
 async fn preview_folder(config: Config) -> UiResult<Preview> {
     blocking(move || myfonty_core::preview(&config)).await
@@ -328,6 +336,7 @@ pub fn run() {
             scan_folder,
             preview_folder,
             preview_weight,
+            standard_weights,
             build_font,
             package_build,
             license_options,

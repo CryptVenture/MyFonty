@@ -14,6 +14,7 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 
 ### Added
 
+- Automatic weights: `synthesis.auto_weights` / `--auto-weights` (and a checkbox, on for new projects, in the desktop Weights section) make Light to Black plus the variable font without listing each weight; the desktop app shows the weights and can turn them into an editable list.
 - Release pipeline and installers (`docs/INSTALLERS.md`, `docs/RELEASING.md`): a tag builds a macOS universal `.dmg`, Windows
   NSIS (per-user) and MSI installers, Linux `.deb`, `.rpm` and `.AppImage` (GNOME and KDE integration: `.desktop`
   entry, hicolor icons, `.myfonty` MIME type, AppStream metainfo), static Linux/macOS/Windows CLI archives, CLI-only
