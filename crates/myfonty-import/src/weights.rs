@@ -4,26 +4,17 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use kurbo::{BezPath, Shape};
+use kurbo::BezPath;
 use myfonty_model::{
     Axis, Config, CornerStyle, Diagnostic, Error, Font, GlyphKind, Instance, KernPair, Master, MasterConfig,
-    MasterGlyph, ProgressEvent, ProgressSink, Result, Severity, SpacingMode, Stage,
+    MasterGlyph, ProgressEvent, ProgressSink, Result, Severity, Stage,
 };
 use rayon::prelude::*;
 
 use crate::compat::{Family, Repairs};
 use crate::geom::{self, Contour};
 use crate::pipeline::{self, StageOut};
-use crate::spacing::{self, SpaceInput};
 use crate::synth::{self, GrowParams};
-
-/// Share of the stem growth per side by which the side bearings follow it (heavier = tighter,
-/// lighter = looser).
-pub(crate) const WEIGHT_TRACKING: f64 = 0.25;
-
-fn upem_of(font: &Font) -> f64 {
-    f64::from(font.metrics.units_per_em.max(1))
-}
 
 /// Most detail lines per diagnostic family before a "... and N more" total.
 const DETAIL_CAP: usize = 20;
@@ -650,83 +641,11 @@ fn synthesize_master(
     diags: &mut Vec<Diagnostic>,
 ) -> Master {
     let font = &base.font;
-    let n = font.glyphs.len();
     let mut outlines: Vec<BezPath> = grown.iter().map(|g| geom::to_path(&g.contours)).collect();
     let mut advances: Vec<u16> = font.glyphs.iter().map(|g| g.advance).collect();
-    let respace = cfg.synthesis.respace
-        && base.plan.horizontal == myfonty_model::HorizontalMode::Ink
-        && cfg.spacing.mode != SpacingMode::Keep;
-
-    // Glyphs spaced by the optical engine (imported ones), others keep their bearings.
-    let mut spaced: Vec<usize> = Vec::new();
-    if respace {
-        spaced = (0..n).filter(|&i| base.meta[i].is_some() && !outlines[i].elements().is_empty()).collect();
-    }
-    let is_spaced: Vec<bool> = {
-        let mut v = vec![false; n];
-        for &i in &spaced {
-            v[i] = true;
-        }
-        v
-    };
-    for i in 0..n {
-        if is_spaced[i] || outlines[i].elements().is_empty() {
-            continue;
-        }
-        // Keep both bearings: shift the outline so the left bearing stays, widen the advance by the
-        // change of the ink width.
-        let (old, new) = (font.glyphs[i].outline.bounding_box(), outlines[i].bounding_box());
-        let dx = ((old.x0 - new.x0) * 100.0).round() / 100.0;
-        if dx != 0.0 {
-            outlines[i].apply_affine(kurbo::Affine::translate((dx, 0.0)));
-        }
-        let adv = f64::from(font.glyphs[i].advance) + (new.width() - old.width());
-        advances[i] = adv.round().clamp(0.0, f64::from(u16::MAX)) as u16;
-    }
-    if !spaced.is_empty() {
-        let inputs: Vec<SpaceInput<'_>> = spaced
-            .iter()
-            .map(|&i| {
-                let m = base.meta[i].as_ref().expect("spaced glyphs have metadata");
-                SpaceInput {
-                    name: &font.glyphs[i].name,
-                    mapping: &m.mapping,
-                    lsb_override: m.lsb,
-                    rsb_override: m.rsb,
-                    fixed_advance: m.fixed_advance,
-                    scale_set: m.scale_set,
-                }
-            })
-            .collect();
-        let mut outs: Vec<BezPath> = spaced.iter().map(|&i| std::mem::take(&mut outlines[i])).collect();
-        let mut advs: Vec<u16> = spaced.iter().map(|&i| advances[i]).collect();
-        let mut sink = Vec::new();
-        spacing::apply(
-            &cfg.spacing,
-            &base.sctx,
-            f64::from(base.metrics.side_bearing),
-            &inputs,
-            &mut outs,
-            &mut advs,
-            &mut sink,
-        );
-        let lim = 0.04 * upem_of(font);
-        let delta = (-WEIGHT_TRACKING * growth).clamp(-lim, lim);
-        for (k, &i) in spaced.iter().enumerate() {
-            outlines[i] = std::mem::take(&mut outs[k]);
-            advances[i] = advs[k];
-            let m = base.meta[i].as_ref().expect("spaced glyphs have metadata");
-            let own = m.lsb.is_some() || m.rsb.is_some() || m.fixed_advance;
-            if own || delta.abs() < 0.05 || outlines[i].elements().is_empty() {
-                continue;
-            }
-            let ink = outlines[i].bounding_box().width();
-            let adv = (f64::from(advances[i]) + 2.0 * delta).max(ink + 2.0).round();
-            let shift = ((adv - f64::from(advances[i])) / 2.0 * 100.0).round() / 100.0;
-            outlines[i].apply_affine(kurbo::Affine::translate((shift, 0.0)));
-            advances[i] = adv.clamp(0.0, f64::from(u16::MAX)) as u16;
-        }
-    }
+    // Bearings and advances: the base's own spacing moved with the stem like real families do
+    // (respace.rs), or, with `respace = false` / `spacing.mode = keep`, the left bearing kept.
+    crate::respace::synth_bearings(cfg, base, &mut outlines, &mut advances, growth);
 
     // Kerning: the engine on this master's final geometry, restricted to the base's pairs, then the
     // collision safety net (MF150-MF152).
