@@ -16,4 +16,15 @@ fn main() {
     println!("cargo:rustc-env=MYFONTY_PROFILE={profile}");
     println!("cargo:rustc-env=MYFONTY_GIT={git}");
     println!("cargo:rerun-if-changed=build.rs");
+    // Re-run when HEAD moves, or `--version` keeps reporting the commit of the first build.
+    if let Ok(o) = Command::new("git").args(["rev-parse", "--git-path", "HEAD"]).output()
+        && o.status.success()
+    {
+        println!("cargo:rerun-if-changed={}", String::from_utf8_lossy(&o.stdout).trim());
+    }
+    if let Ok(o) = Command::new("git").args(["rev-parse", "--git-path", "logs/HEAD"]).output()
+        && o.status.success()
+    {
+        println!("cargo:rerun-if-changed={}", String::from_utf8_lossy(&o.stdout).trim());
+    }
 }
