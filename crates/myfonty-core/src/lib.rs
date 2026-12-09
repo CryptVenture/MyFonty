@@ -606,10 +606,14 @@ fn build_weights(
     let instances: Vec<(String, f32)> = var.instances.iter().map(|i| (i.name.clone(), i.weight)).collect();
     let steps = usize::from(cfg.variable.enabled) + if cfg.variable.static_instances { instances.len() } else { 0 };
     let mut files: Vec<FontFile> = Vec::new();
+    // One line box for the whole family: the variable font's extent when it is built, else the
+    // control boxes of every master.
+    let mut win: Option<(i32, i32)> = None;
 
     if cfg.variable.enabled {
         progress(sink, Stage::Build, 0, steps.max(1), "Building the variable font");
-        let vf = weights_api::build_variable_ttf(font, tolerance)?;
+        let (vf, vf_win) = weights_api::build_variable_ttf(font, tolerance)?;
+        win = Some(vf_win);
         let vf_stem = if italic { format!("{prefix}-Italic-VF") } else { format!("{prefix}-VF") };
         diagnostics.extend(encode::validate_bytes(&vf, Some(&format!("{vf_stem}.ttf"))));
         *diagnostics = suppress(cfg, std::mem::take(diagnostics));
@@ -635,7 +639,7 @@ fn build_weights(
         }
     }
 
-    let win = myfonty_sfnt::family_win_extent(font);
+    let win = win.or_else(|| myfonty_sfnt::family_win_extent(font));
     if cfg.variable.static_instances {
         let done = std::sync::atomic::AtomicUsize::new(usize::from(cfg.variable.enabled));
         let built: Vec<Result<(Vec<FontFile>, Vec<Diagnostic>)>> = instances

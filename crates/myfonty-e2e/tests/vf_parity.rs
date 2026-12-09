@@ -43,9 +43,7 @@ fn config(p: &Project, ty: Option<FontType>, italic: bool, forced: bool) -> Conf
             // instances at 500 / 600 / 800 that the calibration curve (not the masters) places
             let bold = p.tmp.path().join("svg-bold");
             fixtures::write_weight_set(&bold, &fixtures::weight_chars(), 1.0);
-            for (name, weight, dir) in
-                [("Light", 300, None), ("Bold", 700, Some(bold)), ("Black", 900, None)]
-            {
+            for (name, weight, dir) in [("Light", 300, None), ("Bold", 700, Some(bold)), ("Black", 900, None)] {
                 cfg.masters.push(MasterConfig { name: name.into(), weight, dir, grow: None });
             }
             for (name, weight) in [("Medium", 500), ("SemiBold", 600), ("ExtraBold", 800)] {
@@ -75,7 +73,8 @@ fn check(ty: Option<FontType>, italic: bool, forced: bool) -> Option<BuildReport
     let py = python_or_skip();
     let p = Project::empty();
     let cfg = config(&p, ty, italic, forced);
-    let base_weight = if forced { cfg.style.weight } else { myfonty_core::plan_weights(&cfg, &NullSink).unwrap().base_weight };
+    let base_weight =
+        if forced { cfg.style.weight } else { myfonty_core::plan_weights(&cfg, &NullSink).unwrap().base_weight };
     let report = build(&cfg);
     for a in report.artifacts.iter().filter(|a| matches!(a.format, Some(Format::Ttf))) {
         let d = myfonty_core::validate_file(&report.output_dir.join(&a.file_name)).unwrap();

@@ -56,9 +56,7 @@ pub fn instance_font(font: &Font, name: &str, weight: f32) -> Result<Font> {
     sources.extend(var.masters.iter().map(|m| Source { weight: m.location, master: Some(m) }));
     sources.sort_by(|a, b| a.weight.total_cmp(&b.weight));
     let (lo, hi) = (sources[0].weight, sources[sources.len() - 1].weight);
-    // The user's weight is interpolated at its design weight (`avar`): the same position the
-    // variable font reaches at that weight.
-    let w = var.tuning.design_weight(weight.clamp(lo, hi)).clamp(lo, hi);
+    let w = weight.clamp(lo, hi);
 
     // Bracketing pair.
     let mut k = 0;
@@ -66,8 +64,9 @@ pub fn instance_font(font: &Font, name: &str, weight: f32) -> Result<Font> {
         k += 1;
     }
     let (a, b) = if sources.len() == 1 { (&sources[0], &sources[0]) } else { (&sources[k], &sources[k + 1]) };
-    let span = f64::from(b.weight - a.weight);
-    let t = if span > 0.0 { (f64::from(w - a.weight) / span).clamp(0.0, 1.0) } else { 0.0 };
+    // The share of the way from `a` to `b` is where an engine puts the variable font at this weight:
+    // F2Dot14-snapped coordinate through `avar` (`WeightTuning::design_t`).
+    let t = if b.weight > a.weight { var.tuning.design_t(w, a.weight, b.weight, lo, default, hi) } else { 0.0 };
 
     let mut out = font.clone();
     out.variation = None;

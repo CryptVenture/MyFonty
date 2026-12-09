@@ -872,10 +872,8 @@ pub(crate) fn common_tables_extra(
         None => (ascent, descent),
     };
     if let Some((a, d)) = extras.win_extent {
-        // The family extent is exact, not a floor: every weight and the variable font must carry the
-        // same usWin values, so the line box never depends on one instance's own quadratic points.
-        win_ascent = a.max(ascent);
-        win_descent = d.max(descent);
+        win_ascent = win_ascent.max(a);
+        win_descent = win_descent.max(d);
     }
     let mut sel = SelectionFlags::USE_TYPO_METRICS;
     if rn.italic {

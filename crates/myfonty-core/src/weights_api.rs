@@ -13,6 +13,7 @@ pub(crate) fn instance_font(font: &Font, name: &str, weight: f32) -> Result<Font
 }
 
 /// The variable TrueType font (fvar/gvar/avar/STAT/HVAR/MVAR) of a multi-master `font`.
-pub(crate) fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
-    myfonty_sfnt::build_variable_ttf(font, tolerance)
+/// Also returns the `(usWinAscent, usWinDescent)` the font carries, which the static instances share.
+pub(crate) fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<(Vec<u8>, (i32, i32))> {
+    myfonty_sfnt::build_variable_ttf_with_extent(font, tolerance)
 }

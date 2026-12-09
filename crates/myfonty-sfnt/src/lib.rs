@@ -20,7 +20,7 @@ pub use gpos::{KernLayout, KerningStats, LEGACY_KERN_MAX_PAIRS, kerning_stats};
 pub use opentype::build_otf_with_win_extent;
 pub use truetype::{DEFAULT_TOLERANCE, build_ttf_with_tolerance, build_ttf_with_win_extent};
 pub use validate::{describe, validate};
-pub use variable::{GlyphPoints, build_variable_ttf, compatible_master_points};
+pub use variable::{GlyphPoints, build_variable_ttf, build_variable_ttf_with_extent, compatible_master_points};
 
 /// TrueType (glyf) font bytes (cubic -> quadratic tolerance 0.5 font unit).
 pub fn build_ttf(font: &Font) -> Result<Vec<u8>> {

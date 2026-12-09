@@ -1334,3 +1334,157 @@ fn italic_variable_font_names_its_instances_and_pairs_with_the_upright_in_stat()
         !pf.stat().unwrap().design_axes().unwrap().iter().any(|a| a.axis_tag() == read_fonts::types::Tag::new(b"ital"))
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// avar and MVAR (docs/VARIABLE.md, "Weight map and metrics")
+// ---------------------------------------------------------------------------------------------
+
+/// Three masters 300 / 400 / 900 with a weight map that bends the 500..800 range and an underline
+/// that thickens 1.6x at 900 and thins to 0.8x at 300.
+fn tuned() -> Font {
+    use myfonty_model::WeightTuning;
+    let mut font = three_master();
+    font.variation.as_mut().unwrap().tuning = WeightTuning {
+        weight_map: vec![
+            (300.0, 300.0),
+            (400.0, 400.0),
+            (500.0, 520.0),
+            (600.0, 650.0),
+            (700.0, 760.0),
+            (800.0, 850.0),
+            (900.0, 900.0),
+        ],
+        line_scale: vec![(300.0, 0.8), (900.0, 1.6)],
+    };
+    font
+}
+
+#[test]
+fn avar_bends_the_weights_between_the_masters() {
+    let font = tuned();
+    let data = build_variable_ttf(&font, 0.5).unwrap();
+    assert!(problems(&data).is_empty(), "{:?}", problems(&data));
+    let f = FontRef::new(&data).unwrap();
+    let avar = f.avar().unwrap();
+    let map = avar.axis_segment_maps().iter().next().unwrap().unwrap();
+    let pts: Vec<(f64, f64)> =
+        map.axis_value_maps().iter().map(|p| (p.from_coordinate().to_f64(), p.to_coordinate().to_f64())).collect();
+    // normalised: 400 -> 0, 900 -> 1, 300 -> -1; 500 -> 0.2 maps to (520 - 400) / 500
+    assert_eq!(pts.first(), Some(&(-1.0, -1.0)));
+    assert_eq!(pts.last(), Some(&(1.0, 1.0)));
+    assert!(pts.iter().any(|(a, b)| (a - 0.2).abs() < 1e-3 && (b - 0.24).abs() < 1e-3), "{pts:?}");
+    // an outline at wght 500 is the interpolation at the design weight 520, not at 500
+    let gid = 2u32; // "A" has stem-dependent geometry
+    let (lo, hi) = (master_glyph(&font, 400.0, gid as usize).0, master_glyph(&font, 900.0, gid as usize).0);
+    let want = lerp_path(&lo, &hi, 120.0 / 500.0);
+    let got = outline_at(&f, gid, 500.0);
+    assert!(max_distance(&got, &want) < 1.0, "{}", max_distance(&got, &want));
+    let linear = lerp_path(&lo, &hi, 100.0 / 500.0);
+    assert!(
+        max_distance(&got, &linear) > 0.4,
+        "the weight map must change the outline: {}",
+        max_distance(&got, &linear)
+    );
+    // masters stay exact
+    for w in [300.0f32, 400.0, 900.0] {
+        let (m, _) = master_glyph(&font, f64::from(w), gid as usize);
+        assert!(max_distance(&outline_at(&f, gid, w), &m) < 1.0, "{w}");
+    }
+}
+
+#[test]
+fn an_identity_weight_map_writes_no_avar() {
+    let data = build_variable_ttf(&three_master(), 0.5).unwrap();
+    let f = FontRef::new(&data).unwrap();
+    assert!(f.avar().is_err() && f.mvar().is_err(), "no avar / MVAR without tuning");
+}
+
+#[test]
+fn mvar_moves_the_underline_and_strikeout_with_the_weight() {
+    use read_fonts::types::Tag;
+    let font = tuned();
+    let data = build_variable_ttf(&font, 0.5).unwrap();
+    let f = FontRef::new(&data).unwrap();
+    let mvar = f.mvar().unwrap();
+    let tags: Vec<String> = mvar.value_records().iter().flatten().map(|r| r.value_tag().to_string()).collect();
+    assert_eq!(tags, ["strs", "undo", "unds"], "records in binary tag order; nothing else varies");
+    let at = |tag: &[u8; 4], w: f32| mvar.metric_delta(Tag::new(tag), &coords_at(&f, w)).unwrap().to_f64();
+    // thickness 50: 0.8x at 300 -> 40 (-10); 1.6x at 900 -> 80 (+30); position moves by half the change
+    assert_eq!(at(b"unds", 300.0), -10.0);
+    assert_eq!(at(b"unds", 900.0), 30.0);
+    assert_eq!(at(b"strs", 900.0), 30.0);
+    assert_eq!(at(b"undo", 900.0), -15.0);
+    assert_eq!(at(b"unds", 400.0), 0.0);
+    // the default master keeps the font's own values, and nothing else varies
+    assert_eq!(f.post().unwrap().underline_thickness().to_i16(), 50);
+    assert_eq!(f.post().unwrap().underline_position().to_i16(), -100);
+    for tag in [b"hasc", b"hdsc", b"hlgp", b"xhgt", b"cpht"] {
+        assert!(mvar.metric_delta(Tag::new(tag), &coords_at(&f, 900.0)).unwrap_or_default().to_f64() == 0.0);
+    }
+    // hhea / OS/2 are the default master's, so every weight has the same line box
+    assert_eq!(f.os2().unwrap().s_typo_ascender(), 800);
+}
+
+#[test]
+fn the_validator_checks_mvar_tags_and_the_default_instance_name() {
+    use myfonty_sfnt::{Flavor, assemble};
+    let data = build_variable_ttf(&tuned(), 0.5).unwrap();
+    assert!(problems(&data).is_empty(), "{:?}", problems(&data));
+    let f = FontRef::new(&data).unwrap();
+    let tables: Vec<([u8; 4], Vec<u8>)> = f
+        .table_directory
+        .table_records()
+        .iter()
+        .map(|r| (r.tag().to_be_bytes(), f.table_data(r.tag()).unwrap().as_bytes().to_vec()))
+        .collect();
+    let mutate = |tag: &[u8; 4], edit: &dyn Fn(&mut Vec<u8>)| {
+        let mut t = tables.clone();
+        edit(&mut t.iter_mut().find(|x| &x.0 == tag).unwrap().1);
+        assemble(t, Flavor::TrueType)
+    };
+    let codes = |d: &[u8]| -> Vec<String> { validate(d).into_iter().map(|x| x.code).collect() };
+    // header 12 bytes, then records of (tag, outer, inner): an unknown tag, then a repeated and unsorted one
+    let bad = mutate(b"MVAR", &|d: &mut Vec<u8>| d[12..16].copy_from_slice(b"zzzz"));
+    let c = codes(&bad);
+    assert!(c.iter().any(|c| c == "MF160"), "{:?}", validate(&bad));
+    let bad = mutate(b"MVAR", &|d: &mut Vec<u8>| {
+        let first: Vec<u8> = d[12..20].to_vec();
+        d[20..24].copy_from_slice(&first[..4]); // second record repeats the first tag
+    });
+    assert!(codes(&bad).iter().any(|c| c == "MF160"), "{:?}", validate(&bad));
+    // the weight axis name of the default instance must agree with the font's style name: rename ID 17/2
+    let bad = mutate(b"OS/2", &|d: &mut Vec<u8>| {
+        let sel = u16::from_be_bytes([d[62], d[63]]) | 0x20; // BOLD bit while the style says Regular
+        d[62..64].copy_from_slice(&sel.to_be_bytes());
+    });
+    assert!(codes(&bad).iter().any(|c| c == "MF162"), "{:?}", validate(&bad));
+}
+
+#[test]
+fn the_variable_font_is_named_after_its_default_instance() {
+    // a SemiBold (600) default is not "Bold": it needs the typographic pair and no bold bits
+    let mut font =
+        var_font(600.0, &[400.0, 900.0], Kern::Classes, &[("Regular", 400.0), ("SemiBold", 600.0), ("Black", 900.0)]);
+    font.names.subfamily = String::new(); // what the importer leaves: `subfamily()` would say Bold for weight >= 600
+    let data = build_variable_ttf(&font, 0.5).unwrap();
+    assert!(problems(&data).is_empty(), "{:?}", problems(&data));
+    let names = name_records(&data);
+    assert_eq!(names[&2], "Regular");
+    assert_eq!(names[&17], "SemiBold");
+    assert_eq!(names[&16], "Var Test");
+    let f = FontRef::new(&data).unwrap();
+    assert!(!f.os2().unwrap().fs_selection().contains(read_fonts::tables::os2::SelectionFlags::BOLD));
+    assert_eq!(f.head().unwrap().mac_style().bits() & 1, 0);
+    assert_eq!(f.os2().unwrap().us_weight_class(), 600);
+}
+
+#[test]
+fn win_extent_is_returned_for_the_static_instances() {
+    use myfonty_sfnt::build_variable_ttf_with_extent;
+    let font = three_master();
+    let (data, (asc, desc)) = build_variable_ttf_with_extent(&font, 0.5).unwrap();
+    let f = FontRef::new(&data).unwrap();
+    let os2 = f.os2().unwrap();
+    assert_eq!((i32::from(os2.us_win_ascent()), i32::from(os2.us_win_descent())), (asc, desc));
+    assert!(asc >= 800 && desc >= 200);
+}

@@ -450,7 +450,8 @@ pub(crate) fn attach(cfg: &Config, base: &mut StageOut, progress: &dyn ProgressS
         crate::instance::weight_tuning(
             f32::from(base_weight),
             &locs,
-            stem,
+            measure.stem,
+            &stems,
             upem,
             base.font.metrics.underline_thickness,
         )

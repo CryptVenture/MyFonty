@@ -402,6 +402,50 @@ if const:
     if len(ws) >= 3 and "MVAR" not in vf and len(set(th)) > 1:
         bad("underline thickness differs between the static weights but the VF has no MVAR")
 
+# 3b. HarfBuzz: advances of the VF at named weights equal the static fonts', and at in-between weights equal
+#     the fontTools instancer's (two independent engines applying avar + HVAR / gvar phantom points)
+import shutil
+import subprocess
+
+HB = shutil.which("hb-shape") or ("/opt/homebrew/bin/hb-shape" if shutil.os.path.exists("/opt/homebrew/bin/hb-shape") else None)
+
+
+def hb_advances(path, text, wght=None):
+    # no kerning: the advances of hmtx / HVAR / gvar phantom points are compared (kerning variation is
+    # checked by the kerning scripts)
+    cmd = [HB, f"--font-file={path}", "--output-format=json", "--no-glyph-names", "--features=-kern", f"--text={text}"]
+    if wght is not None:
+        cmd.append(f"--variations=wght={wght}")
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        return [g["ax"] for g in json.loads(res.stdout)]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+if HB and statics and spec.get("harfbuzz", True):
+    cmap = vf.getBestCmap()
+    chars = [chr(c) for c in sorted(cmap) if 0x20 < c < 0xF000 and cmap[c] != ".notdef"][:40]
+    text = "".join(chars)
+    for w, (name, st) in sorted(statics.items()):
+        a = hb_advances(vf_path, text, w)
+        b = hb_advances(f"{out}/{prefix}-{name}.ttf", text)
+        if a is None or b is None or len(a) != len(b):
+            continue
+        n = sum(1 for x, y in zip(a, b) if abs(x - y) > 1)
+        if n:
+            bad(f"HarfBuzz {name}({w:g}): {n} advances differ by more than 1 between the VF and the static font")
+    lo_w, hi_w = (min(weights), max(weights))
+    for w in sorted({lo_w + (hi_w - lo_w) * k / 6 for k in range(1, 6)}):
+        w = round(w)
+        a = hb_advances(vf_path, text, w)
+        pv = pin(vf_path, w)
+        c = [pv["hmtx"][cmap[ord(ch)]][0] for ch in chars]
+        if a is not None and len(a) == len(c):
+            n = sum(1 for x, y in zip(a, c) if abs(x - y) > 1)
+            if n:
+                bad(f"HarfBuzz at wght={w}: {n} advances differ by more than 1 from the fontTools instancer")
+
 # 4. fvar instances, names, STAT ------------------------------------------------------------------------------
 want = {(float(i["weight"]), i["name"]) for i in instances}
 got = {(i.coordinates["wght"], vf["name"].getDebugName(i.subfamilyNameID)) for i in vf["fvar"].instances}

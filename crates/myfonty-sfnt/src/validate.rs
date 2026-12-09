@@ -29,6 +29,10 @@
 //! | MF117 | `GDEF` `ItemVariationStore` malformed |
 //! | MF118 | a `GPOS` `VariationIndex` device table references a missing delta set / `GDEF` store |
 //! | MF119 | variable font consistency (outlines that cannot vary, `OS/2` weight vs `fvar` default) |
+//! | MF160 | `MVAR` value tag unknown, repeated or out of binary order |
+//! | MF161 | `MVAR` drives a metric (underline, strikeout, heights, ascent) to an impossible value at an axis extreme |
+//! | MF162 | the named instance at the default weight disagrees with the font's style name / bold bit |
+//! | MF163 | an `fvar` instance has no `STAT` axis value, or `STAT` calls it something else |
 //! | MF147 | the italic bit of `OS/2.fsSelection` and `head.macStyle` disagree |
 //! | MF148 | the style name (IDs 2 / 17) disagrees with the italic bit, or `REGULAR` is set together with `ITALIC` |
 //! | MF149 | `hhea` caret slope does not match `post.italicAngle` |

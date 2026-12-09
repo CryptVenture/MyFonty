@@ -1,4 +1,4 @@
-//! Variable-font checks for [`crate::validate`] (codes MF110-MF119, see docs/VARIABLE.md).
+//! Variable-font checks for [`crate::validate`] (codes MF110-MF119 and MF160-MF169, see docs/VARIABLE.md).
 //!
 //! Everything here is skipped for a static font: the checks only run when the font has an `fvar`
 //! table or any other variation table (`gvar`, `avar`, `HVAR`, `MVAR`).
@@ -13,8 +13,10 @@ use read_fonts::{
         layout::DeviceOrVariationIndex,
         variations::{DeltaSetIndexMap, ItemVariationStore},
     },
-    types::{GlyphId, Tag},
+    types::{F2Dot14, GlyphId, Tag},
 };
+
+use read_fonts::tables::os2::SelectionFlags;
 
 use crate::validate::Report;
 
@@ -67,7 +69,9 @@ pub(crate) fn check_variable(font: &FontRef, truetype: bool, n_glyphs: u16, r: &
     }
     if has(b"MVAR") {
         check_mvar(font, &axes, r);
+        check_mvar_values(font, &axes, r);
     }
+    check_weight_names(font, &axes, r);
     let gdef_store = font.gdef().ok().and_then(|g| g.item_var_store()).and_then(Result::ok);
     if let Some(store) = &gdef_store {
         check_store(store, &axes, "GDEF", "MF117", r);
@@ -620,5 +624,175 @@ fn check_gpos_devices(font: &FontRef, store: Option<&ItemVariationStore>, r: &mu
     }
     if bad > 0 {
         r.err("MF118", format!("{bad} of {checked} GPOS VariationIndex device table(s) reference a missing delta set"));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// MF160-MF169: metrics variation and agreement between the named weights (docs/VARIABLE.md)
+// ---------------------------------------------------------------------------------------------
+
+/// Every `MVAR` tag of the registry (https://learn.microsoft.com/en-us/typography/opentype/spec/mvar).
+const MVAR_TAGS: &[&[u8; 4]] = &[
+    b"hasc", b"hdsc", b"hlgp", b"hcla", b"hcld", b"hcof", b"hcrn", b"hcrs", b"vasc", b"vdsc", b"vlgp", b"vcof",
+    b"vcrn", b"vcrs", b"xhgt", b"cpht", b"sbxs", b"sbys", b"sbxo", b"sbyo", b"spxs", b"spys", b"spxo", b"spyo",
+    b"strs", b"stro", b"unds", b"undo", b"gsp0", b"gsp1", b"gsp2", b"gsp3", b"gsp4", b"gsp5", b"gsp6", b"gsp7",
+    b"gsp8", b"gsp9", b"gspa", b"gspb", b"gspc", b"gspd", b"gspe", b"gspf",
+];
+
+/// A `name` string by ID (the Windows English record preferred).
+fn name_string(font: &FontRef, id: u16) -> Option<String> {
+    let name = font.name().ok()?;
+    let data = name.string_data();
+    let mut found: Option<String> = None;
+    for rec in name.name_record() {
+        if rec.name_id().to_u16() != id {
+            continue;
+        }
+        if let Ok(s) = rec.string(data) {
+            let text = s.chars().collect::<String>();
+            if rec.platform_id() == 3 && rec.language_id() == 0x409 {
+                return Some(text);
+            }
+            found.get_or_insert(text);
+        }
+    }
+    found
+}
+
+/// MF160 (tags) and MF161 (values at the axis extremes) of `MVAR`.
+fn check_mvar_values(font: &FontRef, axes: &Axes, r: &mut Report) {
+    let Ok(mvar) = font.mvar() else { return };
+    let records: Vec<_> = mvar.value_records().iter().flatten().collect();
+    let tags: Vec<Tag> = records.iter().map(|rec| rec.value_tag()).collect();
+    for (i, t) in tags.iter().enumerate() {
+        if !MVAR_TAGS.iter().any(|k| Tag::new(k) == *t) {
+            r.warn("MF160", format!("MVAR value tag `{t}` is not in the registry: no renderer will apply it"));
+        }
+        if tags[..i].contains(t) {
+            r.err("MF160", format!("MVAR value tag `{t}` appears twice"));
+        }
+    }
+    if tags.windows(2).any(|w| w[0].to_be_bytes() > w[1].to_be_bytes()) {
+        r.err("MF160", "MVAR value records are not in binary order of their tag (binary search would miss records)");
+    }
+    let upem = font.head().map(|h| f64::from(h.units_per_em())).unwrap_or(1000.0);
+    let base = |tag: &[u8; 4]| -> Option<f64> {
+        Some(match tag {
+            b"unds" => f64::from(font.post().ok()?.underline_thickness().to_i16()),
+            b"undo" => f64::from(font.post().ok()?.underline_position().to_i16()),
+            b"strs" => f64::from(font.os2().ok()?.y_strikeout_size()),
+            b"stro" => f64::from(font.os2().ok()?.y_strikeout_position()),
+            b"hasc" => f64::from(font.hhea().ok()?.ascender().to_i16()),
+            b"hdsc" => f64::from(font.hhea().ok()?.descender().to_i16()),
+            b"xhgt" => f64::from(font.os2().ok()?.sx_height()?),
+            b"cpht" => f64::from(font.os2().ok()?.s_cap_height()?),
+            _ => return None,
+        })
+    };
+    for (ai, (axis, ..)) in axes.list.iter().enumerate() {
+        for extreme in [-1.0f32, 1.0] {
+            let coords: Vec<F2Dot14> =
+                (0..axes.list.len()).map(|i| F2Dot14::from_f32(if i == ai { extreme } else { 0.0 })).collect();
+            for tag in [b"unds", b"strs", b"undo", b"stro", b"hasc", b"hdsc", b"xhgt", b"cpht"] {
+                let Some(b) = base(tag) else { continue };
+                // An unset base (0: the font does not state the metric) is not judged.
+                if matches!(tag, b"unds" | b"strs" | b"xhgt" | b"cpht") && b <= 0.0 {
+                    continue;
+                }
+                let Some(d) = mvar.metric_delta(Tag::new(tag), &coords) else { continue };
+                let v = b + d.to_f64();
+                let name = String::from_utf8_lossy(tag).into_owned();
+                let at = format!("at `{axis}` = {}", if extreme < 0.0 { "min" } else { "max" });
+                match tag {
+                    b"unds" | b"strs" if v < 1.0 => {
+                        r.err("MF161", format!("MVAR `{name}` gives {v:.0} {at}: the line would vanish"));
+                    }
+                    b"unds" | b"strs" if v > upem / 3.0 => {
+                        r.warn("MF161", format!("MVAR `{name}` gives {v:.0} {at}: more than a third of the em"));
+                    }
+                    b"hasc" if v <= 0.0 => r.err("MF161", format!("MVAR `hasc` gives {v:.0} {at}")),
+                    b"hdsc" if v >= 0.0 => r.err("MF161", format!("MVAR `hdsc` gives {v:.0} {at}")),
+                    b"xhgt" | b"cpht" if v <= 0.0 => r.err("MF161", format!("MVAR `{name}` gives {v:.0} {at}")),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// Agreement between the names of the weights: MF162 (the default instance and the style names of
+/// the font) and MF163 (every named instance has a STAT value with the same name).
+fn check_weight_names(font: &FontRef, axes: &Axes, r: &mut Report) {
+    let Some(wi) = axes.list.iter().position(|a| a.0 == Tag::new(b"wght")) else { return };
+    let Ok(fvar) = font.fvar() else { return };
+    let Ok(instances) = fvar.instances() else { return };
+    let def = axes.list[wi].2;
+    let mut named: Vec<(f64, String)> = Vec::new();
+    for inst in instances.iter().flatten() {
+        let Some(c) = inst.coordinates.get(wi) else { continue };
+        if let Some(n) = name_string(font, inst.subfamily_name_id.to_u16()) {
+            named.push((c.get().to_f64(), n));
+        }
+    }
+    // "Bold Italic" and "Bold" are the same weight (the italic is the `ital` axis value); every plain
+    // name (Regular, Normal, Roman, Book, nothing) is one weight too.
+    let norm = |s: &str| {
+        let n = s.split_whitespace().filter(|t| !t.eq_ignore_ascii_case("italic")).collect::<Vec<_>>().join(" ");
+        if n.is_empty() || ["regular", "normal", "roman", "book"].contains(&n.to_ascii_lowercase().as_str()) {
+            "regular".to_string()
+        } else {
+            n.to_ascii_lowercase()
+        }
+    };
+    // MF162: the default instance and the style the font names itself with.
+    if let Some((_, inst)) = named.iter().find(|(w, _)| (*w - def).abs() < 0.5) {
+        let style = name_string(font, 17).or_else(|| name_string(font, 2));
+        if let Some(style) = style
+            && norm(&style) != norm(inst)
+        {
+            r.warn(
+                "MF162",
+                format!("the named instance at the default weight is `{inst}` but the font's style name is `{style}`"),
+            );
+        }
+        if let (Some(id2), Ok(os2)) = (name_string(font, 2), font.os2()) {
+            let bold_bit = os2.fs_selection().contains(SelectionFlags::BOLD);
+            let bold_name = id2.split_whitespace().any(|t| t.eq_ignore_ascii_case("bold"));
+            if bold_bit != bold_name {
+                r.warn("MF162", format!("OS/2.fsSelection BOLD is {bold_bit} but the style name (ID 2) is `{id2}`"));
+            }
+        }
+    }
+    // MF163: STAT values for the named instances.
+    if let Ok(stat) = font.stat()
+        && let Ok(design) = stat.design_axes()
+        && let Some(ai) = design.iter().position(|d| d.axis_tag() == Tag::new(b"wght"))
+        && let Some(Ok(values)) = stat.offset_to_axis_values()
+    {
+        use read_fonts::tables::stat::AxisValue;
+        let mut stat_values: Vec<(f64, String)> = Vec::new();
+        for v in values.axis_values().iter().flatten() {
+            let (idx, value, id) = match &v {
+                AxisValue::Format1(t) => (t.axis_index(), t.value().to_f64(), t.value_name_id().to_u16()),
+                AxisValue::Format3(t) => (t.axis_index(), t.value().to_f64(), t.value_name_id().to_u16()),
+                _ => continue,
+            };
+            if usize::from(idx) == ai
+                && let Some(n) = name_string(font, id)
+            {
+                stat_values.push((value, n));
+            }
+        }
+        if !stat_values.is_empty() {
+            for (w, n) in &named {
+                match stat_values.iter().find(|(x, _)| (x - w).abs() < 0.5) {
+                    None => r.warn("MF163", format!("fvar instance `{n}` (wght {w}) has no STAT axis value")),
+                    Some((_, sn)) if !norm(sn).eq_ignore_ascii_case(&norm(n)) => {
+                        r.warn("MF163", format!("fvar instance `{n}` (wght {w}) is called `{sn}` in STAT"))
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 }

@@ -38,7 +38,8 @@ use write_fonts::{
 };
 
 use crate::common::{
-    Extras, Flavor, GlyphBounds, Table, assemble, common_tables_extra, resolve_names_as, sanitize_ps_name, set_loca_format,
+    Extras, Flavor, GlyphBounds, Table, assemble, common_tables_extra, resolve_names_as, sanitize_ps_name,
+    set_loca_format,
 };
 use crate::gpos::{VarVal, build_var_gpos, normalize_var};
 use crate::truetype::{PREP, Pt, clamp_u16, has_overlap, round_pt};
@@ -470,37 +471,12 @@ fn variation_region(setup: &Setup, m: usize) -> VariationRegion {
 /// `avar`: the segment map that puts a user weight at its calibrated design weight
 /// (`WeightTuning::weight_map`). `None` when the map is the identity.
 fn avar_table(var: &Variation, setup: &Setup) -> Result<Option<Vec<u8>>> {
-    let map = &var.tuning.weight_map;
-    if map.len() < 2 {
+    let r = &setup.range;
+    let kept = var.tuning.avar_points(r.min as f32, r.default as f32, r.max as f32);
+    if kept.is_empty() {
         return Ok(None);
     }
-    let mut pairs: Vec<(i16, i16)> = vec![(-16384, -16384), (0, 0), (16384, 16384)];
-    for &(u, d) in map {
-        let from = f2dot14(setup.range.normalize(f64::from(u))).to_bits();
-        let to = f2dot14(setup.range.normalize(f64::from(d))).to_bits();
-        if !(-16384..=16384).contains(&from) || !(-16384..=16384).contains(&to) {
-            continue;
-        }
-        if !pairs.iter().any(|p| p.0 == from) {
-            pairs.push((from, to));
-        }
-    }
-    pairs.sort_unstable();
-    // The map must not run backwards; a point that would is dropped.
-    let mut kept: Vec<(i16, i16)> = Vec::with_capacity(pairs.len());
-    for p in pairs {
-        match kept.last() {
-            Some(last) if p.1 < last.1 => {}
-            _ => kept.push(p),
-        }
-    }
-    if kept.iter().all(|(f, t)| f == t) {
-        return Ok(None);
-    }
-    let maps = kept
-        .into_iter()
-        .map(|(f, t)| AxisValueMap::new(F2Dot14::from_bits(f), F2Dot14::from_bits(t)))
-        .collect();
+    let maps = kept.into_iter().map(|(f, t)| AxisValueMap::new(F2Dot14::from_bits(f), F2Dot14::from_bits(t))).collect();
     let avar = Avar::new(vec![SegmentMaps::new(maps)]);
     dump_table(&avar).map(Some).map_err(|e| build_err(format!("avar: {e}")))
 }
@@ -523,8 +499,12 @@ fn mvar_table(font: &Font, var: &Variation, setup: &Setup) -> Result<Option<Vec<
     let mut b = VariationStoreBuilder::new(1);
     let mut ids: Vec<([u8; 4], Option<u32>)> = Vec::new();
     for (tag, deltas) in [(*b"strs", &dthick), (*b"undo", &dpos), (*b"unds", &dthick)] {
-        let row: Vec<_> =
-            deltas.iter().enumerate().filter(|(_, d)| d[0] != 0).map(|(i, d)| (variation_region(setup, i), d[0])).collect();
+        let row: Vec<_> = deltas
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d[0] != 0)
+            .map(|(i, d)| (variation_region(setup, i), d[0]))
+            .collect();
         ids.push((tag, if row.is_empty() { None } else { Some(b.add_deltas(row)) }));
     }
     if b.is_empty() {
@@ -583,6 +563,13 @@ impl Names {
 /// `tolerance` is the cubic -> quadratic error bound in font units, as for the static builder.
 /// Errors when `font.variation` is `None` or inconsistent.
 pub fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
+    build_variable_ttf_with_extent(font, tolerance).map(|(bytes, _)| bytes)
+}
+
+/// [`build_variable_ttf`] that also returns the `(usWinAscent, usWinDescent)` it wrote: the extent of
+/// every master's glyph points. Pass it to the static builders (`build_ttf_with_win_extent`,
+/// `build_otf_with_win_extent`) so every weight and the variable font share one line box.
+pub fn build_variable_ttf_with_extent(font: &Font, tolerance: f64) -> Result<(Vec<u8>, (i32, i32))> {
     let tol = if tolerance.is_finite() && tolerance > 0.0 { tolerance.min(50.0) } else { crate::DEFAULT_TOLERANCE };
     let var = font
         .variation
@@ -704,7 +691,12 @@ pub fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
     };
 
     // ---- names, fvar, STAT ------------------------------------------------------------------
-    let default_style = var.instances.iter().find(|i| f64::from(i.weight) == setup.range.default).map(|i| i.name.trim().to_string()).filter(|n| !n.is_empty());
+    let default_style = var
+        .instances
+        .iter()
+        .find(|i| f64::from(i.weight) == setup.range.default)
+        .map(|i| i.name.trim().to_string())
+        .filter(|n| !n.is_empty());
     let rn = resolve_names_as(font, default_style.as_deref());
     let axis = &var.axes[0];
     let mut names = Names { entries: Vec::new() };
@@ -809,11 +801,16 @@ pub fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
     // The family extent (control boxes of every master) is the floor, so the variable font and each
     // static instance share one line box.
     if let Some((a, d)) = crate::common::family_win_extent(font) {
-        // Exactly what the static instances carry (see `family_win_extent`).
-        win_asc = a;
-        win_desc = d;
+        win_asc = win_asc.max(a);
+        win_desc = win_desc.max(d);
     }
-    let extras = Extras { gpos: gpos_bytes, names: names.entries, win_extent: Some((win_asc, win_desc)), style: default_style };
+    // The static instances carry exactly this (`build_variable_ttf_with_extent`), so the line box
+    // is the same in every weight and in the variable font.
+    let win = (
+        win_asc.max(i32::from(font.metrics.ascent.unsigned_abs())),
+        win_desc.max(i32::from(font.metrics.descent.unsigned_abs())),
+    );
+    let extras = Extras { gpos: gpos_bytes, names: names.entries, win_extent: Some(win), style: default_style };
     let mut tables = common_tables_extra(font, Flavor::TrueType, &bounds, &extras)?;
     for (tag, data) in &mut tables {
         if tag == b"head" {
@@ -868,7 +865,7 @@ pub fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
         tables.push((*b"GDEF", g));
     }
     let tables: Vec<Table> = tables;
-    Ok(assemble(tables, Flavor::TrueType))
+    Ok((assemble(tables, Flavor::TrueType), win))
 }
 
 #[cfg(test)]

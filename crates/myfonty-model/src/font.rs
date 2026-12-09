@@ -126,6 +126,59 @@ impl WeightTuning {
         d + (user - u)
     }
 
+    /// The `avar` segment map in `F2Dot14` raw bits for the axis `lo / default / hi`:
+    /// `(normalised user coordinate, normalised design coordinate)`, strictly ascending in the first and
+    /// not decreasing in the second, always containing -1, 0 and 1. Empty when the map is the identity.
+    /// The variable-font writer stores exactly these points and [`WeightTuning::design_t`] reads them
+    /// back, so a static instance lands where an engine puts the variable font.
+    pub fn avar_points(&self, lo: f32, default: f32, hi: f32) -> Vec<(i16, i16)> {
+        if self.weight_map.len() < 2 {
+            return Vec::new();
+        }
+        let mut pairs: Vec<(i16, i16)> = vec![(-16384, -16384), (0, 0), (16384, 16384)];
+        for &(u, d) in &self.weight_map {
+            let (from, to) = (f2dot14_bits(normalize(u, lo, default, hi)), f2dot14_bits(normalize(d, lo, default, hi)));
+            if !(-16384..=16384).contains(&from) || !(-16384..=16384).contains(&to) {
+                continue;
+            }
+            if !pairs.iter().any(|p| p.0 == from) {
+                pairs.push((from, to));
+            }
+        }
+        pairs.sort_unstable();
+        // The map must not run backwards; a point that would is dropped.
+        let mut kept: Vec<(i16, i16)> = Vec::with_capacity(pairs.len());
+        for p in pairs {
+            match kept.last() {
+                Some(last) if p.1 < last.1 => {}
+                _ => kept.push(p),
+            }
+        }
+        if kept.iter().all(|(f, t)| f == t) { Vec::new() } else { kept }
+    }
+
+    /// Where between the masters at `a` and `b` (both ordered and on the axis `lo / default / hi`) an
+    /// engine puts the variable font at the user weight `user`: the normalised coordinate snapped to
+    /// the `F2Dot14` grid, run through `avar`, snapped again, as a share of the way from `a` to `b`.
+    /// Static instances use this so their outlines, advances and kerning are what the variable font
+    /// gives at that weight (a plain linear share when there is no weight map).
+    pub fn design_t(&self, user: f32, a: f32, b: f32, lo: f32, default: f32, hi: f32) -> f64 {
+        let q = |v: f64| f64::from(f2dot14_bits(v)) / 16384.0;
+        let x0 = q(normalize(user, lo, default, hi));
+        let pts = self.avar_points(lo, default, hi);
+        let x = if pts.len() < 2 {
+            x0
+        } else {
+            let p: Vec<(f64, f64)> =
+                pts.iter().map(|(f, t)| (f64::from(*f) / 16384.0, f64::from(*t) / 16384.0)).collect();
+            let seg = p.windows(2).find(|w| x0 <= w[1].0).unwrap_or(&p[p.len() - 2..]);
+            let (f0, t0, f1, t1) = (seg[0].0, seg[0].1, seg[1].0, seg[1].1);
+            q(if f1 > f0 { t0 + (t1 - t0) * (x0 - f0) / (f1 - f0) } else { t1 })
+        };
+        let (na, nb) = (q(normalize(a, lo, default, hi)), q(normalize(b, lo, default, hi)));
+        if nb > na { ((x - na) / (nb - na)).clamp(0.0, 1.0) } else { 0.0 }
+    }
+
     /// Underline `(position, thickness)` of the master at `location`, given the default master's
     /// values: the thickness scales by the master's factor, the position moves by half the change so
     /// the top edge stays. Unset values (zero, the writer substitutes its own) stay as they are;
@@ -153,6 +206,22 @@ impl WeightTuning {
         let pos = f32::from(default_position) - ((t - t0) / 2.0).round();
         (pos.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16, t as i16)
     }
+}
+
+/// Axis coordinate -> -1..=1 (default 0, minimum -1, maximum 1), as `fvar` normalises.
+fn normalize(v: f32, lo: f32, default: f32, hi: f32) -> f64 {
+    let (v, lo, d, hi) = (f64::from(v), f64::from(lo), f64::from(default), f64::from(hi));
+    if v < d {
+        if d > lo { ((v - d) / (d - lo)).max(-1.0) } else { 0.0 }
+    } else if v > d {
+        if hi > d { ((v - d) / (hi - d)).min(1.0) } else { 0.0 }
+    } else {
+        0.0
+    }
+}
+
+fn f2dot14_bits(v: f64) -> i16 {
+    (v.clamp(-2.0, 1.999_938) * 16384.0).round() as i16
 }
 
 #[derive(Debug, Clone, PartialEq)]
