@@ -42,7 +42,7 @@ usvg       = { version = "0.51", default-features = false }
 # CLI
 clap          = { version = "4", features = ["derive", "env", "wrap_help", "string"] }
 clap_complete = "4"
-clap_mangen   = "0.2"
+clap_mangen   = "0.3"
 indicatif     = "0.18"
 anstream      = "1"
 anstyle       = "1"
