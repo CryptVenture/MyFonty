@@ -525,7 +525,10 @@ const SIZE_RULES: &[(&str, Reference, f64, f64, f64)] = &[
     ("0123456789", Reference::Cap, 0.82, 1.22, 1.3),
     ("()[]{}", Reference::Cap, 0.8, 1.7, 0.7),
     (".,", Reference::Cap, 0.0, 0.55, 1.6),
-    (":;", Reference::Cap, 0.0, 0.9, 1.0),
+    (":", Reference::Cap, 0.0, 0.9, 1.0),
+    // A semicolon is an x-height dot plus a tail that hangs below the baseline, so it is
+    // normally about as tall as a capital and often taller.
+    (";", Reference::Cap, 0.0, 1.45, 1.0),
     ("'\"\u{2018}\u{2019}\u{201c}\u{201d}", Reference::Cap, 0.0, 0.5, 2.0),
     ("-", Reference::Cap, 0.0, 0.3, 12.0),
 ];

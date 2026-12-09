@@ -207,6 +207,24 @@ fn mislabeled_sizes_warn_but_normal_sets_do_not() {
 }
 
 #[test]
+fn a_semicolon_with_a_descending_tail_is_not_flagged_but_a_runaway_one_is() {
+    let d = tempfile::tempdir().unwrap();
+    glyph_set(d.path());
+    // Dot at x-height plus a tail below the baseline: about as tall as a capital.
+    svg(d.path(), "U+003B.svg", 20.0, 95.0, "M0 0h20v20h-20zM0 60h20v35h-20z");
+    let ok = run(&cfg(d.path()));
+    assert!(
+        !ok.diagnostics.iter().any(|g| g.code == "MF063" && g.glyph.as_deref() == Some("semicolon")),
+        "{:?}",
+        ok.diagnostics
+    );
+    // Twice a capital is clearly the wrong artwork.
+    svg(d.path(), "U+003B.svg", 20.0, 220.0, "M0 0h20v20h-20zM0 180h20v40h-20z");
+    let bad = run(&cfg(d.path()));
+    assert!(bad.diagnostics.iter().any(|g| g.code == "MF063" && g.glyph.as_deref() == Some("semicolon")));
+}
+
+#[test]
 fn performance_500_glyphs() {
     let mut path = BezPath::new();
     path.move_to((0.0, 0.0));
