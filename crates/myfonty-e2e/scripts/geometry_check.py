@@ -6,7 +6,10 @@ usage: geometry_check.py <output-dir> <prefix> <spec.json>
 spec.json: {"base_weight": 400,
             "weights": [300, 400, 700],
             "stems": {"300": 56.0, ...},   # optional: expected vertical stem of `H` (U+0048) per weight
-            "stem_tolerance": 0.12}
+            "stem_tolerance": 0.12,
+            "height_tolerance": 2.0,       # optional: units a height line may drift (default 2)
+            "bar_tolerance": 3.0,          # optional: units a bar centre line may drift (default 3)
+            "report": false}               # optional: print the numbers even when everything is ok
 
 Checks, every instance against the base instance:
   * the same glyph order, the same contour count per glyph
@@ -15,6 +18,15 @@ Checks, every instance against the base instance:
     (an inverted counter)
   * identical vertical metrics (hhea, OS/2 typo and win) in every static instance and the VF
   * advance widths and total ink grow monotonically with the weight for the probe glyph `H`
+  * heights stay constant: a glyph whose base top (bottom) sits on a height line (at least three glyphs
+    with a top / bottom within 26 units: baseline, x-height, cap height, ascender, descender and their
+    overshoots, whatever the design) has the same top (bottom) in every weight, within `height_tolerance`
+  * bar centre lines stay: the horizontal strokes crossing the vertical centre line of H - = + e E f t
+    (not touching the top or bottom of the glyph) keep their centre within `bar_tolerance` units
+  * counters stay open: a counter that is at least 4% of the em wide / tall in the base is still 1.5%
+    in every weight and keeps at least 3% of its area
+  * glyphs widen with the weight, they never squash: the ink width does not shrink going heavier
+    (nor grow going lighter) by more than 2 units
   * when `stems` is given, the measured stem of `H` is within `stem_tolerance` of the target
 Exit status 0 = ok, 1 = problems (printed one per line).
 """
@@ -132,6 +144,69 @@ def stem_of_h(font):
     return xs[1] - xs[0] if len(xs) >= 2 else None
 
 
+def bbox(cs):
+    xs = [p[0] for c in cs for p in c]
+    ys = [p[1] for c in cs for p in c]
+    return (min(xs), min(ys), max(xs), max(ys)) if xs else None
+
+
+def zones_of(values, window=26.0, need=None):
+    """Heights where at least `need` glyphs have an extreme within `window` units (greedy, densest
+    window first, each zone is the hull of its members plus 4 units)."""
+    vals = sorted(values)
+    if need is None:
+        need = 3 if len(vals) < 40 else max(4, int(0.04 * len(vals)))
+    zones = []
+    while len(vals) >= need:
+        best = None
+        lo = 0
+        for hi in range(len(vals)):
+            while vals[hi] - vals[lo] > window:
+                lo += 1
+            if best is None or hi - lo > best[0]:
+                best = (hi - lo, lo, hi)
+        if best is None or best[0] + 1 < need:
+            break
+        _, lo, hi = best
+        a, b = vals[lo] - 4.0, vals[hi] + 4.0
+        zones.append((a, b))
+        vals = [v for v in vals if v < a or v > b]
+    return zones
+
+
+def in_zone(zones, y):
+    return any(a <= y <= b for a, b in zones)
+
+
+BAR_GLYPHS = {"H", "hyphen", "equal", "plus", "e", "E", "f", "t", "A", "B", "F"}
+
+
+def bars(cs, bb):
+    """Centres of the horizontal strokes on the vertical centre line of a glyph (not at its top or
+    bottom): the runs of ink along the scan line that are thinner than a quarter of the em."""
+    if not bb:
+        return []
+    x = 0.5 * (bb[0] + bb[2])
+    ys = []
+    for c in cs:
+        n = len(c)
+        for i in range(n):
+            a, b = c[i], c[(i + 1) % n]
+            if (a[0] <= x < b[0]) or (b[0] <= x < a[0]):
+                ys.append(a[1] + (x - a[0]) / (b[0] - a[0]) * (b[1] - a[1]))
+    ys.sort()
+    out = []
+    for k in range(0, len(ys) - 1, 2):
+        lo, hi = ys[k], ys[k + 1]
+        if hi - lo < 0.25 * 1000 and lo > bb[1] + 3 and hi < bb[3] - 3:
+            # A bar hanging from a height line (the crossbar of t and f under the x-height) grows
+            # away from that line on purpose.
+            if in_zone(top_zones, hi) or in_zone(bottom_zones, lo):
+                continue
+            out.append(0.5 * (lo + hi))
+    return out
+
+
 def vmetrics(f):
     o, h = f["OS/2"], f["hhea"]
     return (h.ascent, h.descent, h.lineGap, o.sTypoAscender, o.sTypoDescender, o.sTypoLineGap, o.usWinAscent, o.usWinDescent)
@@ -160,6 +235,23 @@ try:
 except FileNotFoundError:
     pass
 
+base_bb = {g: bbox(c) for g, c in base_cs.items()}
+base_stem = stem_of_h(base_font) or 0.1 * base_font["head"].unitsPerEm
+# Height lines: where several glyphs have a contour top (bottom) at one height. Small marks (dots,
+# quotes, bars) do not make lines of their own.
+tops, bottoms = [], []
+for g, cs in base_cs.items():
+    for c in cs:
+        bb = bbox([c])
+        if bb and bb[3] - bb[1] >= 2.5 * base_stem:
+            tops.append(bb[3])
+            bottoms.append(bb[1])
+top_zones, bottom_zones = zones_of(tops), zones_of(bottoms)
+height_tol = spec.get("height_tolerance", 2.0)
+bar_tol = spec.get("bar_tolerance", 3.0)
+upem = base_font["head"].unitsPerEm
+stats = {}
+
 stems = {}
 for w, (path, f) in sorted(statics.items()):
     label = path.rsplit("/", 1)[-1]
@@ -183,6 +275,42 @@ for w, (path, f) in sorted(statics.items()):
             a0, a1 = area(c0), area(c1)
             if a0 and (a0 > 0) != (a1 > 0):
                 bad(f"{label}: {g} contour {i} flipped its winding (an inverted counter)")
+        # heights
+        b0, b1 = base_bb[g], bbox(cs)
+        if b0 and b1:
+            worst = stats.setdefault(w, {"top": (0.0, ""), "bottom": (0.0, ""), "centre": (0.0, ""), "squash": (0.0, "")})
+            if in_zone(top_zones, b0[3]) and abs(b1[3] - b0[3]) > height_tol:
+                bad(f"{label}: {g} top is {b1[3]:.1f}, the base has {b0[3]:.1f} (a height line moved)")
+            if in_zone(bottom_zones, b0[1]) and abs(b1[1] - b0[1]) > height_tol:
+                bad(f"{label}: {g} bottom is {b1[1]:.1f}, the base has {b0[1]:.1f} (a height line moved)")
+            if in_zone(top_zones, b0[3]):
+                worst["top"] = max(worst["top"], (abs(b1[3] - b0[3]), g))
+            if in_zone(bottom_zones, b0[1]):
+                worst["bottom"] = max(worst["bottom"], (abs(b1[1] - b0[1]), g))
+            # widening, never squashing
+            w0, w1 = b0[2] - b0[0], b1[2] - b1[0]
+            if (w > base_w and w1 < w0 - 2.0) or (w < base_w and w1 > w0 + 2.0):
+                bad(f"{label}: {g} ink width {w0:.0f} -> {w1:.0f} goes the wrong way for the weight (squashed)")
+            worst["squash"] = max(worst["squash"], ((w0 - w1) if w > base_w else (w1 - w0), g))
+        # bar centre lines
+        bb0, bb1 = (bars(base_cs[g], b0), bars(cs, b1)) if g in BAR_GLYPHS else ([], [])
+        if bb0 and len(bb0) == len(bb1):
+            for k, (c0, c1) in enumerate(zip(bb0, bb1)):
+                worst["centre"] = max(worst["centre"], (abs(c1 - c0), g))
+                if abs(c1 - c0) > bar_tol:
+                    bad(f"{label}: {g} bar {k} centre {c0:.1f} -> {c1:.1f} (drift {abs(c1 - c0):.1f})")
+        # counters: the holes are the contours that wind against the biggest one
+        if b:
+            big = max(range(len(b)), key=lambda k: abs(area(b[k])))
+            sign = area(b[big]) > 0
+            for i, (c0, c1) in enumerate(zip(b, cs)):
+                a0, a1 = area(c0), area(c1)
+                if a0 == 0 or (a0 > 0) == sign:
+                    continue
+                q0, q1 = bbox([c0]), bbox([c1])
+                m0, m1 = min(q0[2] - q0[0], q0[3] - q0[1]), min(q1[2] - q1[0], q1[3] - q1[1])
+                if m0 >= 0.04 * upem and (m1 < 0.015 * upem or abs(a1) < 0.03 * abs(a0)) and w > base_w:
+                    bad(f"{label}: {g} counter {i} closes ({m0:.0f} -> {m1:.0f} units, area x{abs(a1) / abs(a0):.2f})")
 
 ordered = [(w, s) for w, s in sorted(stems.items()) if s is not None]
 for (w0, s0), (w1, s1) in zip(ordered, ordered[1:]):
@@ -196,6 +324,9 @@ for w, target in spec.get("stems", {}).items():
     elif abs(got - target) > tol * target:
         bad(f"stem at {w}: measured {got:.1f}, target {target:.1f} (tolerance {tol:.0%})")
 
+if spec.get("report"):
+    for w, d in sorted(stats.items()):
+        print("weight", w, {k: (round(v[0], 1), v[1]) for k, v in d.items()})
 if problems:
     print("\n".join(problems))
     sys.exit(1)

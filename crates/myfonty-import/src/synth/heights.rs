@@ -25,8 +25,9 @@ use kurbo::{CubicBez, ParamCurve, Point, Vec2};
 use super::{Flat, Levels, flatten_all, left, node_dirs, zero_seg};
 use crate::geom::{Contour, Seg};
 
-/// Tilt (unit-tangent y) up to which an edge still counts as horizontal at an extreme.
-const TILT: f64 = 0.2;
+/// Tilt (unit-tangent y) up to which an edge still counts as horizontal at an extreme (a node on
+/// the shoulder of a curve is not one: the curve goes on beyond it).
+const TILT: f64 = 0.03;
 /// A zone is searched in a window of this width (share of the em) ...
 const ZONE_WINDOW_EM: f64 = 0.026;
 /// ... and padded by this much on each side.
@@ -50,6 +51,9 @@ const MIN_SLOPE: f64 = 0.3;
 const KNOT_SLOPE: (f64, f64) = (0.45, 2.2);
 /// A contour taller than this many stems keeps its ends.
 const LONG_STROKE_STEMS: f64 = 2.5;
+/// Leftover errors below / above these (units) are left alone / not trusted to a local move.
+const FINE_MIN: f64 = 0.15;
+const FINE_MAX: f64 = 8.0;
 /// Rounds of knot finding and warping (the second removes what the first left of curve extremes).
 const ROUNDS: usize = 2;
 
@@ -283,12 +287,13 @@ fn flat_edge(c: &Contour, i: usize, min_len: f64) -> Option<(f64, bool)> {
     Some((0.5 * (a.y + b.y), left(d / d.hypot()).y > 0.0))
 }
 
-/// `(base centre, grown centre)` of the horizontal bars of the outline that are not at a pinned edge.
-fn bar_centres(base: &[Contour], grown: &[Contour], pins: &[f64], upem: f64) -> Vec<(f64, f64)> {
+/// `(base centre, grown bottom edge, grown top edge)` of the horizontal bars of the outline that are
+/// not at a pinned edge.
+fn bar_centres(base: &[Contour], grown: &[Contour], pins: &[f64], upem: f64) -> Vec<(f64, f64, f64)> {
     let flat = flatten_all(base, 0.1);
     let min_len = BAR_MIN_EDGE_EM * upem;
     let seg_y = |cs: &[Contour], ci: usize, si: usize| 0.5 * (cs[ci].node(si).y + cs[ci].segs[si].end().y);
-    let mut out: Vec<(f64, f64)> = Vec::new();
+    let mut out: Vec<(f64, f64, f64)> = Vec::new();
     for (ci, c) in base.iter().enumerate() {
         for i in 0..c.len() {
             let Some((ytop, true)) = flat_edge(c, i, min_len) else { continue };
@@ -306,10 +311,10 @@ fn bar_centres(base: &[Contour], grown: &[Contour], pins: &[f64], upem: f64) -> 
             if pins.iter().any(|p| (p - ytop).abs() < 1.5 || (p - ybot).abs() < 1.5) {
                 continue;
             }
-            let g = 0.5 * (seg_y(grown, ci, i) + seg_y(grown, cj, sj));
+            let (gt, gb) = (seg_y(grown, ci, i), seg_y(grown, cj, sj));
             let c0 = 0.5 * (ytop + ybot);
-            if !out.iter().any(|k| (k.0 - c0).abs() < 1.0) {
-                out.push((c0, g));
+            if gt > gb && !out.iter().any(|k| (k.0 - c0).abs() < 1.0) {
+                out.push((c0, gb, gt));
             }
         }
     }
@@ -344,26 +349,7 @@ fn first_hit(origin: Point, dir: Vec2, flat: &Flat, max_t: f64) -> Option<(f64, 
 fn knots(base: &[Contour], grown: &[Contour], lv: &Levels) -> (Vec<(f64, f64)>, f64) {
     let mut ex: Vec<(f64, f64)> = Vec::new();
     let mut max_err: f64 = 0.0;
-    let all = extremes(base);
-    // The highest top and lowest bottom of each contour that is long compared with a stem keep
-    // their place even off the height lines (a bar `|`, brackets, a slash, the arms of `<`): a long
-    // stroke grows across, not along.
-    let long = LONG_STROKE_STEMS * lv.stem;
-    let mut hi = vec![f64::MIN; base.len()];
-    let mut lo = vec![f64::MAX; base.len()];
-    for e in &all {
-        if e.top {
-            hi[e.contour] = hi[e.contour].max(e.y);
-        } else {
-            lo[e.contour] = lo[e.contour].min(e.y);
-        }
-    }
-    for e in all {
-        let end = if e.top { (e.y - hi[e.contour]).abs() < 0.5 } else { (e.y - lo[e.contour]).abs() < 0.5 };
-        let tall = hi[e.contour] - lo[e.contour] >= long;
-        if !(pinned(lv, e.y, e.top) || (end && tall)) {
-            continue;
-        }
+    for e in held_extremes(base, lv) {
         if let Some(g) = counterpart_y(&e, grown) {
             ex.push((g, e.y));
             max_err = max_err.max((g - e.y).abs());
@@ -387,9 +373,12 @@ fn knots(base: &[Contour], grown: &[Contour], lv: &Levels) -> (Vec<(f64, f64)>, 
     ks = monotone(ks);
     // Bar centres, where they fit between the pinned lines.
     let upem = lv.upem;
-    for bar in bar_centres(base, grown, &pin_ys, upem) {
+    for (c0, gb, gt) in bar_centres(base, grown, &pin_ys, upem) {
+        // Both edges, so that the bar moves rigidly onto its old centre line.
+        let half = 0.5 * (gt - gb);
         let mut cand = ks.clone();
-        cand.push(bar);
+        cand.push((gb, c0 - half));
+        cand.push((gt, c0 + half));
         cand.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
         let cleaned = monotone(cand.clone());
         if cleaned.len() == cand.len() {
@@ -538,6 +527,69 @@ fn warp_fn<'a>(ks: &'a [(f64, f64)], flex: &'a Flex) -> impl Fn(f64) -> f64 + 'a
     }
 }
 
+/// Which extremes are held: the ones on a height line, plus the ends of long strokes.
+fn held_extremes(base: &[Contour], lv: &Levels) -> Vec<Extreme> {
+    let all = extremes(base);
+    let long = LONG_STROKE_STEMS * lv.stem;
+    let mut hi = vec![f64::MIN; base.len()];
+    let mut lo = vec![f64::MAX; base.len()];
+    for e in &all {
+        if e.top {
+            hi[e.contour] = hi[e.contour].max(e.y);
+        } else {
+            lo[e.contour] = lo[e.contour].min(e.y);
+        }
+    }
+    all.into_iter()
+        .filter(|e| {
+            let end = if e.top { (e.y - hi[e.contour]).abs() < 0.5 } else { (e.y - lo[e.contour]).abs() < 0.5 };
+            let tall = hi[e.contour] - lo[e.contour] >= long;
+            pinned(lv, e.y, e.top) || (end && tall)
+        })
+        .collect()
+}
+
+/// What a smooth warp cannot do: two extremes a few units apart at different places (the stem and
+/// the arm of `K`) that the offset moved by different amounts. Each leftover error is removed by
+/// moving the nodes of the segment concerned straight up or down, handles with them.
+fn fine_tune(base: &[Contour], mut out: Vec<Contour>, lv: &Levels) -> Vec<Contour> {
+    let mut shift: Vec<Vec<(f64, f64)>> = out.iter().map(|c| vec![(0.0, 0.0); c.len()]).collect();
+    for e in held_extremes(base, lv) {
+        let Some(y) = counterpart_y(&e, &out) else { continue };
+        let d = e.y - y;
+        if d.abs() < FINE_MIN || d.abs() > FINE_MAX {
+            continue;
+        }
+        let n = out[e.contour].len();
+        let nodes = if e.t == 0.0 { vec![e.seg] } else { vec![e.seg, (e.seg + 1) % n] };
+        for i in nodes {
+            let s = &mut shift[e.contour][i];
+            s.0 += d;
+            s.1 += 1.0;
+        }
+    }
+    for (c, sh) in out.iter_mut().zip(&shift) {
+        let n = c.len();
+        let dy: Vec<f64> = sh.iter().map(|s| if s.1 > 0.0 { s.0 / s.1 } else { 0.0 }).collect();
+        if dy.iter().all(|d| *d == 0.0) {
+            continue;
+        }
+        let old = c.clone();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let seg = match old.segs[i] {
+                Seg::Line(p) => Seg::Line(Point::new(p.x, p.y + dy[j])),
+                Seg::Cubic(a, b, p) => {
+                    Seg::Cubic(Point::new(a.x, a.y + dy[i]), Point::new(b.x, b.y + dy[j]), Point::new(p.x, p.y + dy[j]))
+                }
+            };
+            c.segs[i] = seg;
+        }
+        c.start = Point::new(old.start.x, old.start.y + dy[0]);
+    }
+    out
+}
+
 /// Put the pinned extremes of `grown` back on their base heights (see the module comment).
 pub fn hold_heights(base: &[Contour], grown: Vec<Contour>, lv: &Levels) -> Vec<Contour> {
     let mut out = grown;
@@ -550,5 +602,5 @@ pub fn hold_heights(base: &[Contour], grown: Vec<Contour>, lv: &Levels) -> Vec<C
         let f = warp_fn(&ks, &flex);
         out = out.iter().map(|c| c.map_points(|p| Point::new(p.x, f(p.y)))).collect();
     }
-    out
+    fine_tune(base, out, lv)
 }
