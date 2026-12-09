@@ -163,6 +163,13 @@ fn canonical_target(path: &Path) -> std::io::Result<PathBuf> {
     Ok(std::fs::canonicalize(parent)?.join(name))
 }
 
+/// Comparison key of a canonical path. Windows file names are case-insensitive, and
+/// `canonicalize` reports the on-disk case only for files that exist, so a save location that does
+/// not exist yet (picked in the save dialog) is compared without regard to case there.
+fn path_key(canon: &Path) -> PathBuf {
+    if cfg!(windows) { PathBuf::from(canon.to_string_lossy().to_lowercase()) } else { canon.to_path_buf() }
+}
+
 /// Paths the webview may ask the Rust side to touch. Everything is canonicalised (symlinks and
 /// `..` resolved) before it is compared, and roots are registered only by trusted events: a
 /// finished build, an opened project, a folder or save location picked in a native dialog.
@@ -207,7 +214,7 @@ impl Trust {
             return;
         }
         if let Ok(c) = canonical_target(path) {
-            self.save_targets.insert(c);
+            self.save_targets.insert(path_key(&c));
         }
     }
 
@@ -300,7 +307,7 @@ impl Trust {
             return Err(Error::Config(format!("{} is not a .toml, .json or .myfonty project file", path.display())));
         }
         let canon = canonical_target(path).map_err(|e| Error::io(path, e))?;
-        if !self.save_targets.contains(&canon) {
+        if !self.save_targets.contains(&path_key(&canon)) {
             return Err(Error::Config(format!(
                 "{} was not opened or chosen in the save dialog; use Save As",
                 path.display()
@@ -613,12 +620,24 @@ mod tests {
         assert!(t.authorize_save(&file).is_err(), "nothing is opened yet");
         t.trust_project(&open_project(&file).unwrap());
         assert!(t.authorize_save(&file).is_ok());
-        assert!(t.authorize_save(&dir.join("./sub/../myfonty.toml")).is_err(), "unknown folder component");
+        // `..` is resolved before the comparison, so it can only ever lead to the trusted file itself;
+        // Unix refuses a missing `sub` outright, Windows resolves the `..` lexically.
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let via_dotdot = t.authorize_save(&dir.join("./sub/../").join(PROJECT_FILE)).unwrap();
+        assert_eq!(via_dotdot, t.authorize_save(&file).unwrap());
+        assert!(t.authorize_save(&dir.join("sub/../authorized_keys")).is_err(), "traversal onto an untrusted file");
+        assert!(
+            t.authorize_save(&dir.join("sub").join("..").join("..").join("myfonty.toml")).is_err(),
+            "escapes the project folder"
+        );
         assert!(t.authorize_save(&victim).is_err());
         // a path picked in the save dialog (does not exist yet) becomes writable, but only with a project extension
         let fresh = dir.join("new.toml");
         t.trust_save_target(&fresh);
         assert!(t.authorize_save(&fresh).is_ok());
+        if cfg!(windows) {
+            assert!(t.authorize_save(&dir.join("NEW.toml")).is_ok(), "Windows paths ignore case");
+        }
         t.trust_save_target(&dir.join("evil.sh"));
         assert!(t.authorize_save(&dir.join("evil.sh")).is_err());
         // the writer itself also refuses foreign extensions
