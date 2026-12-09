@@ -206,11 +206,7 @@ fn hold_bar_length(outline: &mut BezPath, target: f64) {
 }
 
 /// Slope of both sides of a glyph from its (base) outline; `None` when it cannot be measured.
-pub(crate) fn classify_sides(
-    outline: &BezPath,
-    ch: Option<char>,
-    ctx: &spacing::Ctx,
-) -> Option<[SideClass; 2]> {
+pub(crate) fn classify_sides(outline: &BezPath, ch: Option<char>, ctx: &spacing::Ctx) -> Option<[SideClass; 2]> {
     let profile = spacing::Profile::new(outline, ctx.step)?;
     let cat = spacing::categorize(ch);
     let zone = ctx.zone_range(cat.zone, (profile.y0, profile.y1));
@@ -321,7 +317,9 @@ mod tests {
         assert!(s(Kind::Upper, Shape4::Straight) < s(Kind::Upper, Shape4::Round));
         assert!(slope(Kind::Punct, Shape4::Round, true) < s(Kind::Lower, Shape4::Straight));
         assert!(SERIF_SLOPE.abs() < s(Kind::Lower, Shape4::Round).abs());
-        for k in [Kind::Lower, Kind::Upper, Kind::Digit, Kind::Punct, Kind::Bracket, Kind::Symbol, Kind::Dash, Kind::Other] {
+        for k in
+            [Kind::Lower, Kind::Upper, Kind::Digit, Kind::Punct, Kind::Bracket, Kind::Symbol, Kind::Dash, Kind::Other]
+        {
             for sh in [Shape4::Straight, Shape4::Mixed, Shape4::Round, Shape4::Diagonal] {
                 let v = slope(k, sh, false);
                 assert!((-0.25..=0.0).contains(&v), "{k:?} {sh:?} {v}");

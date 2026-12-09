@@ -83,11 +83,17 @@ fn check_master(font: &Font, k: usize, label: &str) -> Rhythm {
             // floor: never lose more than half of a positive bearing (a little rounding slack)
             if sb_b > 0.0 {
                 let floor = (0.5 * sb_b).max(0.008 * upem).min(sb_b);
-                assert!(sb_m >= floor - 1.01, "{label} `{name}` {side}: bearing {sb_b:.1} -> {sb_m:.1} (floor {floor:.1})");
+                assert!(
+                    sb_m >= floor - 1.01,
+                    "{label} `{name}` {side}: bearing {sb_b:.1} -> {sb_m:.1} (floor {floor:.1})"
+                );
             }
             // ceiling: a Light stays within a bounded loosening
             let ceiling = sb_b + (0.03 * upem).min(0.6 * sb_b.max(0.02 * upem));
-            assert!(sb_m <= ceiling + 1.01, "{label} `{name}` {side}: bearing {sb_b:.1} -> {sb_m:.1} (ceiling {ceiling:.1})");
+            assert!(
+                sb_m <= ceiling + 1.01,
+                "{label} `{name}` {side}: bearing {sb_b:.1} -> {sb_m:.1} (ceiling {ceiling:.1})"
+            );
         }
         // only glyphs that really moved say anything about the rhythm
         if (m.2 - b.2).abs() > 0.5 * stem_change.abs() && stem_change.abs() > 0.02 * upem {
