@@ -244,7 +244,7 @@ right = "period"
 value = -40
 ```
 
-A pair naming a glyph that is not in the font is reported as a warning (the `MF060`-`MF063` and `MF150`-`MF152` diagnostics are listed in
+A pair naming a glyph that is not in the font is reported as a warning (the `MF060`-`MF063` and `MF150`-`MF153` diagnostics are listed in
 [SPACING.md](SPACING.md); a manual value is a base-weight value and is applied unchanged to synthesized weights, see SPACING.md 3a) and skipped. On the command line add pairs with the repeatable `--kern LEFT,RIGHT=VALUE`; they are added to
 the pairs from the file, and a pair given again replaces the file's value.
 

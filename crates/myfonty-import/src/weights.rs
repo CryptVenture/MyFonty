@@ -468,6 +468,9 @@ pub(crate) fn attach(cfg: &Config, base: &mut StageOut, progress: &dyn ProgressS
         stat_ital: false,
         tuning,
     });
+    // Weights between the masters stay clear too (docs/SPACING.md 3b).
+    let sctx = base.sctx;
+    crate::kerning::interpolation_pass(&mut base.font, &sctx, &mut diags);
     base.diags.extend(diags);
     Ok(())
 }

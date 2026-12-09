@@ -510,6 +510,95 @@ pub fn master_kerning(
     pairs_of(table)
 }
 
+/// Keep the weights *between* the masters clear too.
+///
+/// Static instances and the variable font interpolate outlines and kerning between two masters, and the
+/// nearest approach of a pair is not linear in the interpolation (a hook moves past a diagonal on the way):
+/// a pair that is clear in both masters can touch in between. For every instance weight that is not a
+/// master the interpolated font ([`crate::instance_font`], the very font the static output and the preview
+/// use) is run through the safety net; a pair that needs a raise gets the raise (plus one unit) on both
+/// neighbouring masters, so the interpolation of the kerning is raised by at least that much anywhere
+/// between them. Only loosens; one summary (`MF153`).
+pub(crate) fn interpolation_pass(font: &mut Font, ctx: &Ctx, diags: &mut Vec<Diagnostic>) {
+    let Some(var) = font.variation.as_ref() else { return };
+    let locs: Vec<f32> = {
+        let mut v: Vec<f32> = var.masters.iter().map(|m| m.location).collect();
+        v.push(var.axes.first().map_or(f32::from(font.style.weight), |a| a.default));
+        v.sort_by(f32::total_cmp);
+        v.dedup();
+        v
+    };
+    let default = var.axes.first().map_or(f32::from(font.style.weight), |a| a.default);
+    let mut weights: Vec<f32> = var.instances.iter().map(|i| i.weight).filter(|w| !locs.contains(w)).collect();
+    weights.sort_by(f32::total_cmp);
+    weights.dedup();
+    // raise[(left, right)][source index] where source index = position in `locs`
+    let mut raise: BTreeMap<(String, String), Vec<i32>> = BTreeMap::new();
+    let mut touched: Vec<f32> = Vec::new();
+    for &w in &weights {
+        let Ok(inst) = crate::instance_font(font, "", w) else { continue };
+        let mut table: BTreeMap<(String, String), i16> =
+            inst.kerning.iter().map(|k| ((k.left.clone(), k.right.clone()), k.value)).collect();
+        let before = table.clone();
+        let stem = net_stem(&inst);
+        // (no base-rhythm demand here: that is a property of the masters, only contact is repaired)
+        let rep = net::run(&inst, ctx, &mut table, Some(font), &HashSet::new(), stem, 0.0);
+        if rep.loosened == 0 {
+            continue;
+        }
+        let Some(hi) = locs.iter().position(|l| *l > w) else { continue };
+        if hi == 0 {
+            continue;
+        }
+        for (k, v) in &table {
+            let was = before.get(k).copied().unwrap_or(0);
+            if *v > was {
+                let d = i32::from(*v) - i32::from(was) + 1;
+                let e = raise.entry(k.clone()).or_insert_with(|| vec![0; locs.len()]);
+                e[hi - 1] = e[hi - 1].max(d);
+                e[hi] = e[hi].max(d);
+            }
+        }
+        touched.push(w);
+    }
+    if raise.is_empty() {
+        return;
+    }
+    let mut changed = 0usize;
+    let mut apply = |pairs: &mut Vec<KernPair>, idx: usize| {
+        for ((l, r), d) in &raise {
+            let d = d[idx];
+            if d == 0 {
+                continue;
+            }
+            match pairs.iter_mut().find(|k| k.left == *l && k.right == *r) {
+                Some(k) => k.value = (i32::from(k.value) + d).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+                None => {
+                    pairs.push(KernPair { left: l.clone(), right: r.clone(), value: d.min(i32::from(i16::MAX)) as i16 })
+                }
+            }
+            changed += 1;
+        }
+        pairs.retain(|k| k.value != 0);
+        pairs.sort_by(|a, b| (&a.left, &a.right).cmp(&(&b.left, &b.right)));
+    };
+    for (idx, &loc) in locs.iter().enumerate() {
+        if loc == default {
+            apply(&mut font.kerning, idx);
+        } else if let Some(m) = font.variation.as_mut().and_then(|v| v.masters.iter_mut().find(|m| m.location == loc)) {
+            apply(&mut m.kerning, idx);
+        }
+    }
+    diags.push(Diagnostic::info(
+        "MF153",
+        format!(
+            "kerning safety net, weights between masters: interpolating the masters would bring {} pair(s) too close at weight(s) {}; those pairs were loosened by the missing amount in the neighbouring masters ({changed} value(s) changed)",
+            raise.len(),
+            touched.iter().map(|w| format!("{w:.0}")).collect::<Vec<_>>().join(", ")
+        ),
+    ));
+}
+
 /// The summary lines of one net run (nothing when nothing had to be done).
 fn net_diagnostics(label: &str, rep: &net::NetReport) -> Vec<Diagnostic> {
     let mut out = Vec::new();
@@ -561,4 +650,103 @@ fn net_diagnostics(label: &str, rep: &net::NetReport) -> Vec<Diagnostic> {
 
 fn is_combining(c: char) -> bool {
     ('\u{300}'..='\u{36f}').contains(&c)
+}
+
+#[cfg(test)]
+mod tests {
+    use kurbo::BezPath;
+    use myfonty_model::{
+        Axis, FontMetrics, FontNames, Instance, Master, MasterGlyph, SpacingConfig, StyleConfig, Variation,
+    };
+
+    use super::*;
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> BezPath {
+        let mut p = BezPath::new();
+        p.move_to((x0, y0));
+        p.line_to((x1, y0));
+        p.line_to((x1, y1));
+        p.line_to((x0, y1));
+        p.close_path();
+        p
+    }
+
+    fn glyph(c: char, outline: BezPath, advance: u16) -> Glyph {
+        Glyph {
+            name: c.to_string(),
+            codepoints: vec![c],
+            ligature: None,
+            feature: None,
+            alternate_of: None,
+            outline,
+            advance,
+            kind: GlyphKind::Imported,
+            source: None,
+        }
+    }
+
+    /// `a` is a box; `b` is a bar that sits above `a` in the light master and beside it in the bold one,
+    /// so halfway it is beside `a` with the interpolated (negative) kerning: contact between the masters.
+    fn font() -> Font {
+        let a = rect(0.0, 0.0, 300.0, 500.0);
+        let b_light = rect(0.0, 600.0, 200.0, 700.0);
+        let b_bold = rect(0.0, 0.0, 200.0, 100.0);
+        let kern = |v| vec![KernPair { left: "a".into(), right: "b".into(), value: v }];
+        let master = |w: f32, b: &BezPath, k: i16| Master {
+            name: format!("M{w}"),
+            location: w,
+            glyphs: vec![
+                MasterGlyph { outline: a.clone(), advance: 310 },
+                MasterGlyph { outline: b.clone(), advance: 300 },
+            ],
+            kerning: kern(k),
+            synthetic: false,
+        };
+        Font {
+            names: FontNames::default(),
+            style: StyleConfig::default(),
+            metrics: FontMetrics {
+                units_per_em: 1000,
+                ascent: 800,
+                descent: 200,
+                line_gap: 0,
+                cap_height: 700,
+                x_height: 500,
+                underline_position: -100,
+                underline_thickness: 50,
+            },
+            glyphs: vec![glyph('a', a.clone(), 310), glyph('b', b_light, 300)],
+            timestamp: 0,
+            kerning: kern(-100),
+            variation: Some(Variation {
+                axes: vec![Axis { tag: "wght".into(), name: "Weight".into(), min: 400.0, default: 400.0, max: 800.0 }],
+                masters: vec![master(800.0, &b_bold, 0)],
+                instances: vec![Instance { name: "Mid".into(), weight: 600.0 }],
+                stat_ital: false,
+                tuning: Default::default(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_pair_that_touches_only_between_two_masters_is_loosened_in_both() {
+        let mut f = font();
+        let ctx = Ctx::new(&SpacingConfig::default(), 1000.0, 500.0, 700.0);
+        let mut diags = Vec::new();
+        interpolation_pass(&mut f, &ctx, &mut diags);
+        assert!(diags.iter().any(|d| d.code == "MF153"), "{diags:?}");
+        let mid = crate::instance_font(&f, "Mid", 600.0).unwrap();
+        let (inks, _) = (net::inks(&mid, &ctx, &HashSet::new()), ());
+        let (a, b) = (&inks[0], &inks[1]);
+        let k = f64::from(mid.kerning.iter().find(|k| k.left == "a").map_or(0, |k| k.value));
+        let gap = a.gap(b).unwrap() + k;
+        assert!(gap >= net::min_gap(0.09 * 1000.0, 1000.0) - 1.5, "gap {gap}");
+        // both masters were raised, only upwards
+        assert!(f.kerning[0].value > -100);
+        assert!(f.variation.as_ref().unwrap().masters[0].kerning[0].value > 0);
+        // the masters themselves are unchanged otherwise: running again finds nothing
+        let mut again = Vec::new();
+        interpolation_pass(&mut f, &ctx, &mut again);
+        assert!(again.is_empty(), "{again:?}");
+    }
 }

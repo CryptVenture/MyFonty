@@ -300,7 +300,7 @@ under non-zero fill); they are not counted as damage by the test suite for the s
 | `MF078` | info / warning | the measured base: stem, percentage of cap height, typical weight, how it was measured (letters / strokes), disagreement with `style.weight`, or "no stroke could be measured: automatic weights are not made" |
 | `MF079` | info | the plan: weights dropped (with the reason and the glyphs), extra masters added, glyphs held at their base outline, "no other weight can be made faithfully" |
 
-| `MF150`-`MF152` | info / warning | kerning safety net per weight: pairs loosened, skipped for connected designs, or still too close (docs/SPACING.md 3b) |
+| `MF150`-`MF153` | info / warning | kerning safety net per weight: pairs loosened, skipped for connected designs, still too close, or loosened in the masters so the weights between them stay clear (docs/SPACING.md 3b) |
 
 `ignore = ["MF074"]` silences codes as usual. Drawn-master diagnostics from the normal import stages (`MF024`,
 `MF063`, ...) are repeated with the prefix `master `Name`:`; their info lines are dropped.

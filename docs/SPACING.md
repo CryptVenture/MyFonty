@@ -144,6 +144,15 @@ for synthesized weights (it only ever loosens, and only to prevent contact); it 
 `kerning = "auto"`. Synthesized italic weights go through the same net with the italic default as the pair list;
 their summary is not reported.
 
+**Weights between the masters.** Static instances and the variable font interpolate outlines and kerning between two
+masters, and the nearest approach of a pair is not linear in that interpolation (a hook moves past a diagonal on the
+way): a pair that is clear in both masters can touch in between (measured: `fY` of the WebVentures sans touched at
+wght 400 and 500 although both neighbouring masters were clean). After all masters exist, every instance weight that
+is not a master is interpolated (`instance_font`, the very font the static output uses), run through the net
+(contact only), and the missing amount is added to the kerning of *both neighbouring masters* so that the
+interpolated kerning is raised by at least that much anywhere between them (`MF153`). The variable font therefore
+reproduces the static instance at every weight, and only a few exotic pairs (hooks, diagonals) are affected.
+
 `crates/myfonty-e2e/scripts/kerning_check.py` (run by `tests/kerning_sanity.rs`) measures the same things
 independently from the built fonts with fontTools: no kerned pair overlaps, no new overlap versus the default
 weight, values within 30% em, `A V` / `V A` kerned closer, and the variable font instanced at every weight and at the
@@ -187,8 +196,9 @@ measure, apply, check_sizes}`, `kerning::build`.
 | `MF150` | info | kerning safety net, one per weight: pairs that came closer than allowed were loosened (counts, minimum gap, largest change) |
 | `MF151` | info | kerning safety net skipped: the design is connected (script-like), its contact is intentional |
 | `MF152` | warning | pairs still closer than allowed after the largest permitted correction (bearings of that weight too tight) |
+| `MF153` | info | kerning safety net for the weights *between* masters: pairs that would touch when interpolated were loosened in the neighbouring masters |
 
-`MF153`-`MF159` are reserved for further kerning diagnostics.
+`MF154`-`MF159` are reserved for further kerning diagnostics.
 
 ## 7b. Italics
 
