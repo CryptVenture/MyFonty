@@ -44,7 +44,7 @@ clap          = { version = "4", features = ["derive", "env", "wrap_help", "stri
 clap_complete = "4"
 clap_mangen   = "0.2"
 indicatif     = "0.17"
-anstream      = "0.6"
+anstream      = "1.0"
 anstyle       = "1"
 assert_cmd    = "2"
 predicates    = "3"
