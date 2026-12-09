@@ -22,6 +22,20 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
   The variable font is named after its default instance (a SemiBold default said `Bold`, with the bold bits), and
   `usWinAscent/Descent` are one value for the whole family, variable font included. New validator codes
   `MF160` to `MF163`; checks in `crates/myfonty-e2e/scripts/vf_check.py` (fontTools instancer, HarfBuzz, OTS).
+- **Synthesized weights keep their heights, bars and structure.** Every flat and round extreme that sits on a height
+  line of the font (baseline, x-height, cap height, ascender, descender and their overshoots, measured per font as
+  dense clusters of glyph tops and bottoms, plus pointed tips such as `<` `>` `A` apexes) has the same height in every
+  weight (within 2 units on 100+ glyph fonts; before: up to +50 on the heaviest weight, `x` `L` `n` `1`), bar centres
+  (`H` `e` `A` `=` `-`) stay on their centre line, and a vertical warp that is rigid at horizontal strokes and flexible
+  along steep edges takes up the rest (`synth/heights.rs`, docs/WEIGHTS.md 4.2). A glyph whose heights cannot be held at
+  the full growth is retried at 75, 50 and 30% of it before it is held at its base outline, instead of getting a
+  flattened wavy foot. Corner notches (the inside of `V` `w` `N` `M`) no longer block growth, overlapping same-winding
+  contours (letters drawn as overlapping strokes) grow as one shape, runaway handles of tiny rounded corners fall back to
+  scaling, pixel / tile glyphs (equal abutting cells) are held, and every glyph keeps the same contours and segments in
+  every master by construction (a closing line that misses its start by rounding noise used to make a rounded sans `oe`
+  fail the build: "master `Black` does not have the same contours and segments as the default master"). The planner
+  judges text glyphs strictly and marks / symbols leniently and no longer drops a weight for symbol hairlines alone.
+  `geometry_check.py` measures heights, bars, counters, widths and crossings on built fonts (upright and italic).
 - **Automatic and synthesized weights are far more faithful.** The weight calibration was refitted to measured
   families (Light 0.72, SemiBold 1.44, Bold 1.65, ExtraBold 1.88, Black 2.12, 1000 at 2.38 times the Regular stem)
   and the stem-to-weight reference is now 13.0% of the cap height. Growth numbers of earlier versions are not

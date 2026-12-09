@@ -202,9 +202,40 @@ A synthesized master is the base outline moved point by point, so it always inte
 * **Per-glyph safe fallback.** After growing, a glyph is checked for plausibility (finite coordinates, same winding
   for every contour, area ratio 0.02 to 16, bounding box within `(miter_limit + 1) * |g| + 2`). A glyph that fails is
   **held at its base outline** (the `MF072`-style hold-flat, reported in `MF079`) instead of shipping garbage.
-* **`keep_heights`**, **`corners`**, composites, accents and marks: as before (baseline, x-height, cap height,
-  ascender, descender and overshoot bands are restored by a piecewise-linear vertical map; `round` / `bevel` insert
-  zero-length segments at sharp convex corners of the base and every drawn master).
+* **`keep_heights`** (module `synth/heights.rs`). What is held, in order of how the font tells us:
+  1. *Height lines (zones).* Per font, the highest top and lowest bottom of every contour that is at least 2.5
+     stems tall (counters, dots and small marks excluded; pointed tips count through the glyph's bounding box) are
+     collected, and a window of 0.026 em that holds at least 3 distinct glyphs (4% of the glyphs, and 2.5 times
+     what a uniform scatter would put there) becomes a zone, padded by 0.004 em; at most 16 per side. Baseline,
+     x-height, cap height, ascender, descender and their overshoots come out of any design, serif, script, digits
+     only, Cyrillic or Greek, without being assumed. The band around the font's own measured metrics is added.
+  2. *Extremes.* Every flat node extreme and every extreme inside a curve (round `o`, `s`, `3`) whose height is in a
+     zone, plus the ends of long strokes (a contour 2.5 stems tall keeps its own highest and lowest points), is a
+     held extreme. Rounded or bevelled corners drawn as zero-length pairs hold on the node of the horizontal edge.
+  3. *Warp.* A monotone vertical map built from knots (grown height -> base height) moves every held extreme back.
+     Its slope is 1 at horizontal strokes (rigid, so a bar keeps its thickness) and `0.2` to `1` along steep edges
+     (they absorb the compression), so bars are not squashed and curves do not kink. Bar centres of `H e E A = - +`
+     (two parallel edges between the pinned lines) are two rigid knots that put the bar back on its old centre line.
+     A second round removes what curve extremes left. `fine_tune` moves the nodes of a segment up or down by what a smooth warp
+     could not do (two near-equal extremes a few units apart, `K`, serif feet; at most 0.07 em), `remove_bumps` pulls back the handle
+     of a curve that rises steadily in the base and overshot its end in the grown outline (the shoulder of an `n`).
+  4. *Guard.* Nothing may stand beyond the base's top or bottom line on a zone; pointed tips are clamped and curves that
+     bulge past it have their handles pulled in. If the corrections needed here or by the warp exceed 2.5 units,
+     the glyph is regrown at 75%, 50% and 30% of the growth, and held at its base outline only if all fail; its
+     `coverage` carries the reduction to the planner.
+
+  Result on `WebVentures` (100 glyphs, Light to Black): the largest height drift went from +50 (`x L n 1` at Black) to
+  below 1 unit, bar centres from 20+ to 0.8 at most. `corners` is as before: `round` / `bevel` insert zero-length
+  segments at sharp convex corners of the base and every drawn master.
+* **Structure by construction.** Offsetting never changes the number of segments. The one thing the stored path
+  loses is a closing line that already ends on the start, so a drawing whose last line misses the start by 1e-14 and a
+  grown copy snapped to the 0.01 grid disagree: the grown contour is made to agree with the base and the round trip
+  through the path is checked for every glyph; a glyph that still differs is held at its base outline, never a build
+  error. Equal-sized abutting rectangles (pixel fonts) are held as a whole: the cell size is the weight of such a design.
+* **Overlap and wedges.** Same-winding contours that overlap in the base (letters drawn as overlapping strokes) are one
+  shape: their rays ignore each other and their new crossings are no damage. A narrow gap between a segment and its own
+  neighbours within three segments (the inside of `V` `w` `N`, under 0.045 em) is a corner notch and does not limit
+  thickening. A handle longer than 1.5 times its new chord (a tiny rounded corner) falls back to scaling.
 * Overlapping non-zero-winding contours are grown contour by contour; crossings that exist in the base are not
   counted as damage. Round-capped monoline scripts (stroked paths) and stencils (separate pieces) are handled
   the same way.
@@ -334,15 +365,39 @@ of the glyph height; crossings and inverted contours against the base with fontT
   geometry checks pass except for sub-unit integer-rounding crossings at degenerate corners in a handful of glyphs
   (section 6).
 
+* Heights, bars and widths (`geometry_check.py`, built statics Light to Black): WebVentures (100 glyphs) tops and
+  bottoms on a height line within 0.8 units, bar centres within 0.6, no glyph narrower when heavier, no new
+  crossing; a rounded sans (223 glyphs, upright and italic, 7 weights) within 2.7 / 1.7 / 0.9 (the largest of
+  it a descender with a drawn flat foot); Helvetica Neue, Avenir, Futura, Gill Sans, Verdana, Times, Georgia,
+  Baskerville, Courier, Rockwell, Cyrillic and Greek families within 2 units everywhere. The corpus
+  (`make_corpus.py`, 57 fonts through `weight_quality.py --ideal`): no height, spread or overshoot warning or
+  failure, no failing bar centre, self-intersection warnings 8 -> 5, `vf_static` failures 60 -> 5 (the
+  remaining ones compare differently converted quadratic outlines, not the masters).
+* Known limits: calligraphic scripts (Chancery, Snell, Marker Felt) keep their heights to 17 to 40 units at tips and
+  slanted bars; a few single glyphs gain one sub-unit crossing at a sharp inner corner (`a` of Didot Bold,
+  `dollar` of Verdana Black); the grown outline of a design with hairline-thin serifs refuses the heaviest weights.
+
 ### 4.5 Achievable range
 
 A weight is only offered if the design can take it. For each candidate the planner runs the real growth on every
-glyph and measures the share of the requested growth that each glyph had to give up (`coverage`). A weight is
-accepted while the mean loss is at most 6% and at most 12% of the glyphs lose more than 30% of it. The weights are
-tried outwards from the base on each side; once one fails, everything beyond it is dropped too ("beyond 600
-(SemiBold), which cannot be made"). Thin targets are also refused when the stem would fall below 1.8% of the em.
-`MF079` says which weight, what it needs per side, and which glyphs would lose counters or strokes. Turn this off
-with `synthesis.limit_range = false` (CLI `--no-limit-range`) to force every standard weight.
+glyph and measures the share of the requested growth that each glyph had to give up (`coverage`). Glyphs are judged in
+two classes, because a design is read through its letters:
+
+| Class | Who | Accepted while |
+|---|---|---|
+| Text | glyphs with an alphanumeric codepoint (or all, when fewer than 6 of them) | mean loss <= 6% (`MAX_LOSS_MEAN`) and <= 12% of the glyphs lose more than 30% (`MAX_LOSS_GLYPHS`) |
+| Marks | punctuation, symbols, dingbats | mean loss <= 30% (`MARK_LOSS_MEAN`) and <= 25% of them lose more than 60% (`MARK_LOSS_GLYPHS` / `MARK_LOSS_GLYPH`) |
+
+The weights are tried outwards from the base on each side; once one fails, everything beyond it is dropped too
+("beyond 600 (SemiBold), which cannot be made"). Thin targets are also refused when the stem would fall below 1.8% of
+the em (`STEM_FLOOR_EM`). `MF079` says which weight, what it needs per side, and which glyphs would lose counters or
+strokes. Turn this off with `synthesis.limit_range = false` (CLI `--no-limit-range`) to force every standard weight.
+
+Per-glyph fallback comes before dropping a weight: a glyph that cannot take the full growth is grown by what it can
+take (limits, 75 / 50 / 30% retries when its heights cannot be held) or held at its base outline, so a few hard glyphs
+(`K`, `&`, a hairline `5`) lower the mean instead of removing the weight. The thresholds were set against 57 system
+and procedural families; they leave out weights only where that many text glyphs really cannot take them (Didone
+hairlines and thin weights, tight serifs, stencil bridges, tile / pixel fonts).
 
 ### 4.6 Intermediate weights
 
@@ -361,13 +416,14 @@ Regular and Black).
 | Sans, geometric, rounded | The reference case: measured, detected, all reachable weights made. |
 | Serif, slab | Measured from `H I l ...` (serifs excluded by scanning at stem height); stems grow, serifs grow with them; range limited by tight serif gaps. |
 | High-contrast (Didone) | Contrast measured (~0.8); hairlines grow little, stems grow; thin weights are usually refused (hairline cannot get thinner), heavy ones are limited by the hairline gaps. |
-| Monoline script, strokes with overlaps | Overlapping contours are grown individually; round caps stay round; range limited by tight loops. |
+| Monoline script, letters drawn as overlapping strokes | Overlapping same-winding contours grow as one shape (rays and crossings ignore the partner strokes); round caps stay round; range limited by tight loops. |
 | Stencil, inline / outline | Separate pieces grow; bridges (gaps) limit thickening, so heavier weights are usually dropped with the glyphs named. |
 | Symbols, icons, dingbats, no letters | Stroke-thickness fallback (or `unknown`): weights scale from the declared one when strokes are measurable; solid shapes are not adjusted (info). |
 | Greek, Cyrillic, digits only | Probe capitals / digits used; height reference is the letter height when no Latin cap exists. |
 | Overlapping non-zero contours, compound holes | Contour-wise growth, holes shrink as stems grow (limited by the counter rule). |
-| Pixel, blackletter, emoji-like | Not exercised by the test suite or the system-font checks. By construction: no Latin stems means the stroke fallback or `unknown`, and any glyph the growth would distort is held at its base outline. |
-| CJK, Arabic, Hebrew, Indic | **Not tested on real fonts** (no such fixture or system font was run). By construction: per-glyph growth works on any outline; the weight is measured from strokes (no Latin probes), so declared weight is trusted; large sets are slow (every glyph is grown per master); the Arabic joining / mark positioning of the base is kept, but bearings are not re-tuned per weight for connected scripts. |
+| Pixel (equal abutting cells) | Held glyph by glyph (the cell size is the weight), so only the base is built. |
+| Blackletter, emoji-like | Corpus-tested (`make_corpus.py`): no Latin stems means the stroke fallback or `unknown`, and any glyph the growth would distort is held at its base outline. |
+| CJK, Arabic, Hebrew, Indic | Run on system fonts through the corpus (Hiragino kana and kanji, Apple SD Gothic Neo, Geeza, Al Bayan, Arial Hebrew, Kohinoor Devanagari, Thonburi): they build, validate and keep heights; stroke contrast of CJK is not modelled. By construction: per-glyph growth works on any outline; the weight is measured from strokes (no Latin probes), so declared weight is trusted; large sets are slow (every glyph is grown per master); the Arabic joining / mark positioning of the base is kept, but bearings are not re-tuned per weight for connected scripts. |
 | Extremely thin / heavy designs | Detected as Thin / Black; the range planner leaves only the directions that remain clean. |
 
 Honest limits: this is an offset, not a redesign. It cannot invent a lighter weight than the hairlines allow, it
