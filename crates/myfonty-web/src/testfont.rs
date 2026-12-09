@@ -149,6 +149,7 @@ pub fn weighted_font() -> Font {
             Instance { name: "Medium".into(), weight: 500.0 },
         ],
         stat_ital: false,
+        tuning: Default::default(),
     });
     f
 }

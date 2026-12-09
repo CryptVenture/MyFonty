@@ -284,6 +284,7 @@ fn var_font(default: f64, others: &[f64], kind: Kern, instances: &[(&str, f32)])
         masters,
         instances: instances.iter().map(|(n, w)| Instance { name: n.to_string(), weight: *w }).collect(),
         stat_ital: false,
+        tuning: Default::default(),
     });
     font
 }
@@ -909,6 +910,7 @@ fn big_pair_set_uses_extension_and_stays_exact() {
             .collect(),
         instances: vec![Instance { name: "Regular".into(), weight: 400.0 }],
         stat_ital: false,
+        tuning: Default::default(),
     });
     font.variation.as_mut().unwrap().masters.sort_by(|a, b| a.location.total_cmp(&b.location));
     let data = build_variable_ttf(&font, 0.5).unwrap();

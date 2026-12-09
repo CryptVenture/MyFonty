@@ -21,6 +21,7 @@ use read_fonts::tables::glyf::CurvePoint;
 use write_fonts::{
     dump_table,
     tables::{
+        avar::{Avar, AxisValueMap, SegmentMaps},
         fvar::{AxisInstanceArrays, Fvar, InstanceRecord, VariationAxisRecord},
         gasp::{Gasp, GaspRange, GaspRangeBehavior},
         gdef::Gdef,
@@ -29,14 +30,15 @@ use write_fonts::{
         hvar::Hvar,
         loca::{Loca, LocaFormat},
         maxp::Maxp,
+        mvar::{Mvar, ValueRecord},
         stat::{AxisRecord, AxisValue, AxisValueTableFlags, Stat},
         variations::{RegionAxisCoordinates, VariationRegion, ivs_builder::VariationStoreBuilder},
     },
-    types::{Fixed, GlyphId, NameId, Tag},
+    types::{F2Dot14, Fixed, GlyphId, MajorMinor, NameId, Tag},
 };
 
 use crate::common::{
-    Extras, Flavor, GlyphBounds, Table, assemble, common_tables_extra, resolve_names, sanitize_ps_name, set_loca_format,
+    Extras, Flavor, GlyphBounds, Table, assemble, common_tables_extra, resolve_names_as, sanitize_ps_name, set_loca_format,
 };
 use crate::gpos::{VarVal, build_var_gpos, normalize_var};
 use crate::truetype::{PREP, Pt, clamp_u16, has_overlap, round_pt};
@@ -465,6 +467,81 @@ fn variation_region(setup: &Setup, m: usize) -> VariationRegion {
     VariationRegion::new(vec![RegionAxisCoordinates::new(f2dot14(r.start), f2dot14(r.peak), f2dot14(r.end))])
 }
 
+/// `avar`: the segment map that puts a user weight at its calibrated design weight
+/// (`WeightTuning::weight_map`). `None` when the map is the identity.
+fn avar_table(var: &Variation, setup: &Setup) -> Result<Option<Vec<u8>>> {
+    let map = &var.tuning.weight_map;
+    if map.len() < 2 {
+        return Ok(None);
+    }
+    let mut pairs: Vec<(i16, i16)> = vec![(-16384, -16384), (0, 0), (16384, 16384)];
+    for &(u, d) in map {
+        let from = f2dot14(setup.range.normalize(f64::from(u))).to_bits();
+        let to = f2dot14(setup.range.normalize(f64::from(d))).to_bits();
+        if !(-16384..=16384).contains(&from) || !(-16384..=16384).contains(&to) {
+            continue;
+        }
+        if !pairs.iter().any(|p| p.0 == from) {
+            pairs.push((from, to));
+        }
+    }
+    pairs.sort_unstable();
+    // The map must not run backwards; a point that would is dropped.
+    let mut kept: Vec<(i16, i16)> = Vec::with_capacity(pairs.len());
+    for p in pairs {
+        match kept.last() {
+            Some(last) if p.1 < last.1 => {}
+            _ => kept.push(p),
+        }
+    }
+    if kept.iter().all(|(f, t)| f == t) {
+        return Ok(None);
+    }
+    let maps = kept
+        .into_iter()
+        .map(|(f, t)| AxisValueMap::new(F2Dot14::from_bits(f), F2Dot14::from_bits(t)))
+        .collect();
+    let avar = Avar::new(vec![SegmentMaps::new(maps)]);
+    dump_table(&avar).map(Some).map_err(|e| build_err(format!("avar: {e}")))
+}
+
+/// `MVAR`: underline position / thickness and strikeout size follow the weight
+/// (`WeightTuning::line_scale`); heights, ascent, descent and line gap are constant by design.
+fn mvar_table(font: &Font, var: &Variation, setup: &Setup) -> Result<Option<Vec<u8>>> {
+    let m = &font.metrics;
+    if m.underline_thickness <= 0 || var.tuning.line_scale.is_empty() {
+        return Ok(None);
+    }
+    let default_loc = var.axes[0].default;
+    let (mut dpos, mut dthick) = (Vec::new(), Vec::new());
+    for master in &var.masters {
+        let (p, t) = var.tuning.underline_at(master.location, default_loc, m.underline_position, m.underline_thickness);
+        dpos.push(vec![i32::from(p) - i32::from(m.underline_position)]);
+        dthick.push(vec![i32::from(t) - i32::from(m.underline_thickness)]);
+    }
+    let (dpos, dthick) = (setup.model.deltas(&dpos), setup.model.deltas(&dthick));
+    let mut b = VariationStoreBuilder::new(1);
+    let mut ids: Vec<([u8; 4], Option<u32>)> = Vec::new();
+    for (tag, deltas) in [(*b"strs", &dthick), (*b"undo", &dpos), (*b"unds", &dthick)] {
+        let row: Vec<_> =
+            deltas.iter().enumerate().filter(|(_, d)| d[0] != 0).map(|(i, d)| (variation_region(setup, i), d[0])).collect();
+        ids.push((tag, if row.is_empty() { None } else { Some(b.add_deltas(row)) }));
+    }
+    if b.is_empty() {
+        return Ok(None);
+    }
+    let (store, remap) = b.build();
+    let records: Vec<ValueRecord> = ids
+        .into_iter()
+        .filter_map(|(tag, id)| {
+            let vi = remap.get(id?)?;
+            Some(ValueRecord::new(Tag::new(&tag), vi.delta_set_outer_index, vi.delta_set_inner_index))
+        })
+        .collect();
+    let mvar = Mvar::new(MajorMinor::new(1, 0), Some(store), records);
+    dump_table(&mvar).map(Some).map_err(|e| build_err(format!("MVAR: {e}")))
+}
+
 /// One glyph's points `(x, y, on_curve)` in `glyf` order.
 pub type GlyphPoints = Vec<(i32, i32, bool)>;
 
@@ -627,7 +704,8 @@ pub fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
     };
 
     // ---- names, fvar, STAT ------------------------------------------------------------------
-    let rn = resolve_names(font);
+    let default_style = var.instances.iter().find(|i| f64::from(i.weight) == setup.range.default).map(|i| i.name.trim().to_string()).filter(|n| !n.is_empty());
+    let rn = resolve_names_as(font, default_style.as_deref());
     let axis = &var.axes[0];
     let mut names = Names { entries: Vec::new() };
     let axis_label = if axis.name.trim().is_empty() { "Weight" } else { axis.name.trim() };
@@ -731,10 +809,11 @@ pub fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
     // The family extent (control boxes of every master) is the floor, so the variable font and each
     // static instance share one line box.
     if let Some((a, d)) = crate::common::family_win_extent(font) {
-        win_asc = win_asc.max(a);
-        win_desc = win_desc.max(d);
+        // Exactly what the static instances carry (see `family_win_extent`).
+        win_asc = a;
+        win_desc = d;
     }
-    let extras = Extras { gpos: gpos_bytes, names: names.entries, win_extent: Some((win_asc, win_desc)) };
+    let extras = Extras { gpos: gpos_bytes, names: names.entries, win_extent: Some((win_asc, win_desc)), style: default_style };
     let mut tables = common_tables_extra(font, Flavor::TrueType, &bounds, &extras)?;
     for (tag, data) in &mut tables {
         if tag == b"head" {
@@ -776,6 +855,12 @@ pub fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
     tables.push((*b"fvar", fvar_bytes));
     tables.push((*b"gvar", gvar_bytes));
     tables.push((*b"STAT", stat_bytes));
+    if let Some(a) = avar_table(var, &setup)? {
+        tables.push((*b"avar", a));
+    }
+    if let Some(mv) = mvar_table(font, var, &setup)? {
+        tables.push((*b"MVAR", mv));
+    }
     if let Some(h) = hvar_bytes {
         tables.push((*b"HVAR", h));
     }

@@ -294,6 +294,13 @@ pub(crate) fn plan_from_font(cfg: &Config, font: &Font, cap_reliable: bool) -> R
     masters.dedup();
     let m_at = |w: u16| stem_ratio(base_weight, w);
     loop {
+        let tuning = crate::instance::weight_tuning(
+            f32::from(base_weight),
+            &masters.iter().map(|m| f32::from(*m)).collect::<Vec<_>>(),
+            0.0,
+            upem,
+            0,
+        );
         let mut worst: Option<(f64, u16)> = None;
         for &w in &all {
             if masters.contains(&w) {
@@ -301,7 +308,10 @@ pub(crate) fn plan_from_font(cfg: &Config, font: &Font, cap_reliable: bool) -> R
             }
             let a = masters.iter().rev().find(|m| **m < w).copied().unwrap_or(lo);
             let b = masters.iter().find(|m| **m > w).copied().unwrap_or(hi);
-            let t = f64::from(w - a) / f64::from((b - a).max(1));
+            // The variable font and the static instances interpolate at the calibrated position
+            // (`avar`, `instance::weight_tuning`), not linearly in the weight.
+            let design = f64::from(tuning.design_weight(f32::from(w)));
+            let t = (design - f64::from(a)) / f64::from((b - a).max(1));
             let interp = m_at(a) + (m_at(b) - m_at(a)) * t;
             let err = (interp - m_at(w)).abs() / m_at(w).max(1e-6);
             if err > STEM_TOLERANCE && worst.is_none_or(|x| err > x.0) {

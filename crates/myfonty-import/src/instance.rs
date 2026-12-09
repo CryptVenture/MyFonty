@@ -8,7 +8,9 @@
 use std::collections::BTreeMap;
 
 use kurbo::{BezPath, PathEl, Point};
-use myfonty_model::{Error, Font, KernPair, Result};
+use myfonty_model::{Error, Font, KernPair, Result, WeightTuning};
+
+use crate::weightcal::stem_multiplier;
 
 /// Interpolate two compatible paths: `a * (1 - t) + b * t` (exact at `t = 0` and `t = 1`).
 /// Paths of different structure cannot be interpolated; the nearer one is returned unchanged.
@@ -54,7 +56,9 @@ pub fn instance_font(font: &Font, name: &str, weight: f32) -> Result<Font> {
     sources.extend(var.masters.iter().map(|m| Source { weight: m.location, master: Some(m) }));
     sources.sort_by(|a, b| a.weight.total_cmp(&b.weight));
     let (lo, hi) = (sources[0].weight, sources[sources.len() - 1].weight);
-    let w = weight.clamp(lo, hi);
+    // The user's weight is interpolated at its design weight (`avar`): the same position the
+    // variable font reaches at that weight.
+    let w = var.tuning.design_weight(weight.clamp(lo, hi)).clamp(lo, hi);
 
     // Bracketing pair.
     let mut k = 0;
@@ -91,9 +95,81 @@ pub fn instance_font(font: &Font, name: &str, weight: f32) -> Result<Font> {
     let ka = kerning_of(font, a);
     let kb = kerning_of(font, b);
     out.kerning = lerp_kerning(ka, kb, t);
+    // Underline / strikeout thickness follow the weight like `MVAR` does: the masters' values
+    // (integers) interpolated linearly at the design weight.
+    let m = &font.metrics;
+    let at = |s: &Source<'_>| var.tuning.underline_at(s.weight, default, m.underline_position, m.underline_thickness);
+    let ((pa, ta), (pb, tb)) = (at(a), at(b));
+    let mix = |x: i16, y: i16| (f64::from(x) * (1.0 - t) + f64::from(y) * t).round() as i16;
+    out.metrics.underline_position = mix(pa, pb);
+    out.metrics.underline_thickness = mix(ta, tb);
     out.names.subfamily = name.to_string();
     out.style.weight = weight.round().clamp(1.0, 1000.0) as u16;
     Ok(out)
+}
+
+/// Calibrated stem-to-weight shape between the masters (`avar`) and the thickness of the underline
+/// and strikeout per master.
+///
+/// * **Weight map.** The calibration curve ([`stem_multiplier`]) is not linear in the weight, while
+///   the masters interpolate linearly. Between two masters `a < b` the weight `u` is therefore
+///   interpolated at `a + (b - a) * (m(u) - m(a)) / (m(b) - m(a))`, which puts the stem of `u` on
+///   the calibrated curve whatever the masters' own stems are. Masters map to themselves. The curve is
+///   piecewise linear with knots at the hundreds, so sampling the masters and the hundreds is exact.
+/// * **Line thickness.** Measured on system families, `post.underlineThickness` grows about 0.45
+///   units per unit of stem growth (Verdana, Tahoma, Times New Roman, Arial, Futura Condensed:
+///   0.4 to 0.7; Georgia 0.16; Apple's families keep it constant), so a master's thickness is the
+///   default's plus 0.45 times its stem change, within 0.55x and 2.5x of the default's and never
+///   below 1.2% of the em. `stem` is the default master's measured stem.
+pub fn weight_tuning(default_weight: f32, master_weights: &[f32], stem: f64, upem: f64, thickness: i16) -> WeightTuning {
+    let mut locs: Vec<f32> = master_weights.iter().copied().filter(|w| w.is_finite()).collect();
+    locs.push(default_weight);
+    locs.sort_by(f32::total_cmp);
+    locs.dedup();
+    let mut tuning = WeightTuning::default();
+    if locs.len() < 2 {
+        return tuning;
+    }
+    let (lo, hi) = (locs[0], locs[locs.len() - 1]);
+    let m = |w: f32| stem_multiplier(f64::from(w));
+    let mut knots: Vec<f32> = locs.clone();
+    let mut h = (f64::from(lo) / 100.0).floor() * 100.0 + 100.0;
+    while h < f64::from(hi) {
+        knots.push(h as f32);
+        h += 100.0;
+    }
+    knots.sort_by(f32::total_cmp);
+    knots.dedup();
+    let mut map: Vec<(f32, f32)> = Vec::new();
+    for u in knots {
+        let d = match locs.iter().position(|l| *l == u) {
+            Some(_) => u,
+            None => {
+                let k = locs.iter().rposition(|l| *l < u).unwrap_or(0);
+                let (a, b) = (locs[k], locs[(k + 1).min(locs.len() - 1)]);
+                let span = m(b) - m(a);
+                if span > 1e-9 { (f64::from(a) + (m(u) - m(a)) / span * f64::from(b - a)) as f32 } else { u }
+            }
+        };
+        map.push((u, d));
+    }
+    if map.iter().any(|(u, d)| (u - d).abs() > 0.05) {
+        tuning.weight_map = map;
+    }
+    if thickness > 0 && stem > 0.0 && upem > 0.0 {
+        let t0 = f64::from(thickness);
+        let base = m(default_weight);
+        let floor = (0.55 * t0).max(0.012 * upem).min(t0);
+        for &w in &locs {
+            if w == default_weight {
+                continue;
+            }
+            let dstem = stem * (m(w) / base - 1.0);
+            let t = (t0 + 0.45 * dstem).clamp(floor, 2.5 * t0.max(floor));
+            tuning.line_scale.push((w, (t / t0) as f32));
+        }
+    }
+    tuning
 }
 
 fn kerning_of<'a>(font: &'a Font, s: &Source<'a>) -> &'a [KernPair] {
@@ -174,6 +250,7 @@ mod tests {
                 masters: vec![master("Light", 300.0, 80.0, 180, -10), master("Bold", 700.0, 160.0, 280, -60)],
                 instances: vec![],
                 stat_ital: false,
+                tuning: Default::default(),
             }),
         }
     }

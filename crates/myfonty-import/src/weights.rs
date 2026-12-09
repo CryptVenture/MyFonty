@@ -439,6 +439,17 @@ pub(crate) fn attach(cfg: &Config, base: &mut StageOut, progress: &dyn ProgressS
             ),
         ),
     );
+    let tuning = {
+        let stem = crate::weightcal::measure_weight(&base.font, !base.plan.defaulted.contains(&"cap")).stem;
+        let locs: Vec<f32> = masters.iter().map(|m| m.location).collect();
+        crate::instance::weight_tuning(
+            f32::from(base_weight),
+            &locs,
+            stem,
+            upem,
+            base.font.metrics.underline_thickness,
+        )
+    };
     base.font.variation = Some(myfonty_model::Variation {
         axes: vec![Axis {
             tag: "wght".into(),
@@ -450,6 +461,7 @@ pub(crate) fn attach(cfg: &Config, base: &mut StageOut, progress: &dyn ProgressS
         masters,
         instances,
         stat_ital: false,
+        tuning,
     });
     base.diags.extend(diags);
     Ok(())

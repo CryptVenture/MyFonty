@@ -237,12 +237,18 @@ fn parse_revision(version: &str) -> f64 {
 
 /// Derive every name-table string. Pure; used by `common_tables` and by the CFF writer.
 pub fn resolve_names(font: &Font) -> ResolvedNames {
+    resolve_names_as(font, None)
+}
+
+/// [`resolve_names`] with the style name given (the variable font names its default instance, not
+/// the style derived from `style.weight`, which only knows Regular and Bold).
+pub(crate) fn resolve_names_as(font: &Font, style: Option<&str>) -> ResolvedNames {
     let family = {
         let f = font.names.family.trim();
         if f.is_empty() { "MyFont".to_string() } else { f.to_string() }
     };
     let style_raw = {
-        let s = font.subfamily();
+        let s = style.map_or_else(|| font.subfamily(), str::to_string);
         let s = s.trim();
         if s.is_empty() { "Regular".to_string() } else { s.to_string() }
     };
@@ -729,6 +735,9 @@ pub(crate) struct Extras {
     /// `(ascent, descent)` extents over every master, widening `OS/2.usWinAscent/Descent` so heavier
     /// weights do not clip on Windows.
     pub win_extent: Option<(i32, i32)>,
+    /// The style name of the font (the variable font's default instance), instead of the one
+    /// derived from `names.subfamily` / `style.weight`.
+    pub style: Option<String>,
 }
 
 pub(crate) fn common_tables_extra(
@@ -751,7 +760,7 @@ pub(crate) fn common_tables_extra(
         return Err(build_err(format!("unitsPerEm {} is outside 16..=16384", m.units_per_em)));
     }
     let upem = m.units_per_em as i32;
-    let rn = resolve_names(font);
+    let rn = resolve_names_as(font, extras.style.as_deref());
 
     // --- aggregate statistics -------------------------------------------------------------
     let advances: Vec<u16> = font.glyphs.iter().map(|g| g.advance).collect();
@@ -863,8 +872,10 @@ pub(crate) fn common_tables_extra(
         None => (ascent, descent),
     };
     if let Some((a, d)) = extras.win_extent {
-        win_ascent = win_ascent.max(a);
-        win_descent = win_descent.max(d);
+        // The family extent is exact, not a floor: every weight and the variable font must carry the
+        // same usWin values, so the line box never depends on one instance's own quadratic points.
+        win_ascent = a.max(ascent);
+        win_descent = d.max(descent);
     }
     let mut sel = SelectionFlags::USE_TYPO_METRICS;
     if rn.italic {

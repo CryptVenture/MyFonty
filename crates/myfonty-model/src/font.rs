@@ -85,6 +85,74 @@ pub struct Variation {
     /// The font is one half of an upright / italic pair: the STAT table gets an `ital` axis (value 0
     /// "Roman" linked to 1 in the upright font, value 1 "Italic" in the italic one).
     pub stat_ital: bool,
+    /// How the axis position maps to the master positions and which font-level metrics vary with
+    /// the weight (`avar`, `MVAR`). Empty = linear interpolation, constant metrics.
+    pub tuning: WeightTuning,
+}
+
+/// Weight-dependent behaviour of a multi-master font beyond the masters themselves. The importer
+/// fills it once; the variable-font writer (`avar`, `MVAR`) and the static instances
+/// (`instance_font`) both read it, so a variable font at weight `w` and the static instance at `w`
+/// agree.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WeightTuning {
+    /// `(user weight, design weight)` pairs, both ascending: the user weight `u` is interpolated
+    /// as if it were the weight `d` between the masters (a piecewise-linear `avar` segment map).
+    /// Every master location maps to itself. Empty = identity (linear in the user weight).
+    pub weight_map: Vec<(f32, f32)>,
+    /// `(master location, factor)`: the thickness of the underline and strikeout relative to the
+    /// default master's (1.0 = the same). The default master's entry is implicit (1.0). Empty = the
+    /// same thickness in every weight.
+    pub line_scale: Vec<(f32, f32)>,
+}
+
+impl WeightTuning {
+    /// The design weight a user weight is interpolated at (identity beyond the mapped range).
+    pub fn design_weight(&self, user: f32) -> f32 {
+        let m = &self.weight_map;
+        if m.len() < 2 || !user.is_finite() {
+            return user;
+        }
+        if user <= m[0].0 {
+            return m[0].1 + (user - m[0].0);
+        }
+        for w in m.windows(2) {
+            let ((u0, d0), (u1, d1)) = (w[0], w[1]);
+            if user <= u1 {
+                return if u1 > u0 { d0 + (d1 - d0) * (user - u0) / (u1 - u0) } else { d1 };
+            }
+        }
+        let (u, d) = m[m.len() - 1];
+        d + (user - u)
+    }
+
+    /// Underline `(position, thickness)` of the master at `location`, given the default master's
+    /// values: the thickness scales by the master's factor, the position moves by half the change so
+    /// the top edge stays. Unset values (zero, the writer substitutes its own) stay as they are;
+    /// the thickness is never below 1 unit.
+    pub fn underline_at(
+        &self,
+        location: f32,
+        default_loc: f32,
+        default_position: i16,
+        default_thickness: i16,
+    ) -> (i16, i16) {
+        if default_thickness <= 0 {
+            return (default_position, default_thickness);
+        }
+        let f = if location == default_loc {
+            1.0
+        } else {
+            self.line_scale.iter().find(|(l, _)| *l == location).map_or(1.0, |(_, f)| *f)
+        };
+        let t0 = f32::from(default_thickness);
+        let t = (t0 * f).round().clamp(1.0, f32::from(i16::MAX));
+        if default_position == 0 {
+            return (0, t as i16);
+        }
+        let pos = f32::from(default_position) - ((t - t0) / 2.0).round();
+        (pos.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16, t as i16)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

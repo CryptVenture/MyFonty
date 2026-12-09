@@ -384,6 +384,7 @@ pub(crate) fn build(cfg: &Config, base: &StageOut, progress: &dyn ProgressSink) 
             .collect(),
         instances: v.instances.clone(),
         stat_ital: true,
+        tuning: v.tuning.clone(),
     });
 
     // ---- diagnostics ------------------------------------------------------------------------------------------------

@@ -298,10 +298,13 @@ fn instance_at_a_master_weight_reproduces_the_master() {
     assert_eq!(below.glyphs[3].outline, v.masters[0].glyphs[3].outline);
     let above = instance_font(&r.font, "X", 1000.0).unwrap();
     assert_eq!(above.glyphs[3].advance, v.masters[1].glyphs[3].advance);
-    // midpoints interpolate advances too
+    // midpoints interpolate advances too, at the calibrated position (`avar`), not the arithmetic middle
     let (hi, _) = glyph(&r.font, 'H');
     let mid = instance_font(&r.font, "m", 550.0).unwrap();
-    let expect = (f64::from(r.font.glyphs[hi].advance) + f64::from(v.masters[1].glyphs[hi].advance)) / 2.0;
+    let (a, b) = (v.axes[0].default, v.masters[1].location);
+    let t = f64::from((v.tuning.design_weight(550.0) - a) / (b - a));
+    assert!((0.45..0.56).contains(&t) && t != 0.5, "{t}");
+    let expect = f64::from(r.font.glyphs[hi].advance) * (1.0 - t) + f64::from(v.masters[1].glyphs[hi].advance) * t;
     assert!((f64::from(mid.glyphs[hi].advance) - expect).abs() <= 0.5);
 }
 
