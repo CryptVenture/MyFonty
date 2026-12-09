@@ -106,7 +106,8 @@ fn ignored_codes_vanish_and_never_fail_strict_but_errors_stay() {
 fn ignore_entries_must_be_diagnostic_codes() {
     let t = tempfile::tempdir().unwrap();
     glyphs(t.path());
-    for bad in ["", "MF05", "X051", "MF05a", "MF0510", "all"] {
+    // "Mé00" and "ÀMF1" are 5 bytes with a multi-byte character across index 2: must be an error, not a panic
+    for bad in ["", "MF05", "X051", "MF05a", "MF0510", "all", "Mé00", "ÀMF1", "MF0é"] {
         let mut c = cfg(t.path(), &t.path().join("out"));
         c.ignore = vec![bad.into()];
         assert!(matches!(build(&c, &NullSink), Err(Error::Config(_))), "{bad:?} must be rejected");

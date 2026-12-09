@@ -50,7 +50,9 @@ pub fn suppress(cfg: &Config, diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
 /// `ignore` entries must look like diagnostic codes (`MF051`), so a typo is an error, not a no-op.
 pub fn validate_ignore(cfg: &Config) -> Result<()> {
     for c in &cfg.ignore {
-        let ok = c.len() == 5 && c[..2].eq_ignore_ascii_case("MF") && c[2..].bytes().all(|b| b.is_ascii_digit());
+        // Bytes, not string slices: a multi-byte character at index 2 must not panic on untrusted input.
+        let b = c.as_bytes();
+        let ok = b.len() == 5 && b[..2].eq_ignore_ascii_case(b"MF") && b[2..].iter().all(u8::is_ascii_digit);
         if !ok {
             return Err(Error::Config(format!("ignore: `{c}` is not a diagnostic code (expected e.g. MF051)")));
         }

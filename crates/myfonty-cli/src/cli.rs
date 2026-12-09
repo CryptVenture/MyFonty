@@ -520,7 +520,8 @@ fn parse_depth(s: &str) -> Result<f32, String> {
 /// A diagnostic code such as `MF051` (any case); stored upper-case.
 fn parse_code(s: &str) -> Result<String, String> {
     let c = s.trim().to_ascii_uppercase();
-    let ok = c.len() == 5 && c.starts_with("MF") && c[2..].bytes().all(|b| b.is_ascii_digit());
+    let b = c.as_bytes();
+    let ok = b.len() == 5 && b.starts_with(b"MF") && b[2..].iter().all(u8::is_ascii_digit);
     if ok { Ok(c) } else { Err(format!("`{s}` is not a diagnostic code (for example `MF051`)")) }
 }
 
