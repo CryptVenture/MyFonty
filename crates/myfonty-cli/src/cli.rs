@@ -1,5 +1,8 @@
 //! Command line definition (clap). Contains no behaviour: flags are mapped onto
 //! `myfonty_model::Config` by [`crate::overrides`].
+//!
+//! Doc comments on args are the `--help` text, so placeholders like `<family>-<style>` stay literal.
+#![allow(rustdoc::invalid_html_tags)]
 
 use std::path::PathBuf;
 

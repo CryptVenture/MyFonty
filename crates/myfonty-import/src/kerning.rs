@@ -6,7 +6,7 @@
 //! closing the nearest approach below a clearance. Glyphs whose facing profiles look alike share a
 //! class, so the pair table is regular (and compresses to GPOS PairPos format 2).
 //!
-//! After the table of a master is final, a safety net ([`net`]) checks every letter pair of the font
+//! After the table of a master is final, a safety net (`net`) checks every letter pair of the font
 //! at its real distance and loosens pairs whose ink would touch ([`master_kerning`] for synthesized
 //! weights, [`build`] for the base).
 //!

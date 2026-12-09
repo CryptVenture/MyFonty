@@ -14,7 +14,7 @@ pub fn build_otf(font: &Font) -> Result<Vec<u8>> {
     build_otf_with_win_extent(font, None)
 }
 
-/// Like [`build_otf`] with the family-wide `usWinAscent` / `usWinDescent` extent (see
+/// Like `build_otf` with the family-wide `usWinAscent` / `usWinDescent` extent (see
 /// [`crate::family_win_extent`]).
 pub fn build_otf_with_win_extent(font: &Font, win_extent: Option<(i32, i32)>) -> Result<Vec<u8>> {
     let num_glyphs = u16::try_from(font.glyphs.len())

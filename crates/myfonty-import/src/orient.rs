@@ -49,7 +49,7 @@ pub struct Normalized {
     pub removed_degenerate: usize,
     /// Contours of this path cross each other in a way the nesting-based re-orientation cannot
     /// reproduce exactly: any crossing under even-odd, or crossing contours of opposite winding
-    /// under non-zero. The output keeps the best-effort result (see [`has_crossing`]).
+    /// under non-zero. The output keeps the best-effort result (see `has_crossing`).
     pub crossing: bool,
 }
 
