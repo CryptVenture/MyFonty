@@ -7,6 +7,7 @@ mod project;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use dto::{ScanView, UiError, UiResult};
 use myfonty_core::{BuildReport, Config, Diagnostic, Preview, ProgressEvent};
@@ -21,6 +22,14 @@ use tauri_plugin_opener::OpenerExt;
 struct AppState {
     dirty: AtomicBool,
     building: AtomicBool,
+    /// Which paths the webview may make the Rust side read, write or reveal.
+    trust: Mutex<project::Trust>,
+}
+
+impl AppState {
+    fn trust(&self) -> MutexGuard<'_, project::Trust> {
+        self.trust.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Clears the `building` flag even if the build panics or returns early.
@@ -56,33 +65,31 @@ fn get_default_config() -> Config {
 }
 
 #[tauri::command]
-fn open_folder(dir: String) -> UiResult<ProjectInfo> {
-    Ok(project::open_folder(&PathBuf::from(dir))?)
+fn open_folder(state: State<'_, AppState>, dir: String) -> UiResult<ProjectInfo> {
+    let info = project::open_folder(&PathBuf::from(dir))?;
+    state.trust().trust_project(&info);
+    Ok(info)
 }
 
 #[tauri::command]
-fn load_config_file(path: String) -> UiResult<ProjectInfo> {
-    Ok(project::open_project(&PathBuf::from(path))?)
+fn load_config_file(state: State<'_, AppState>, path: String) -> UiResult<ProjectInfo> {
+    let info = project::open_project(&PathBuf::from(path))?;
+    state.trust().trust_project(&info);
+    Ok(info)
 }
 
+/// Writes only to a project file that was opened, or chosen in the native save dialog.
 #[tauri::command]
-fn save_config_file(path: String, config: Config) -> UiResult<String> {
-    let path = PathBuf::from(path);
-    project::save_project(&config, &path)?;
-    Ok(path.to_string_lossy().into_owned())
+fn save_config_file(state: State<'_, AppState>, path: String, config: Config) -> UiResult<String> {
+    let target = state.trust().authorize_save(&PathBuf::from(&path))?;
+    project::save_project(&config, &target)?;
+    Ok(path)
 }
 
 /// `dir` | `file` | `missing` (used to route drag-and-dropped paths).
 #[tauri::command]
 fn path_kind(path: String) -> &'static str {
-    let p = PathBuf::from(path);
-    if p.is_dir() {
-        "dir"
-    } else if p.is_file() {
-        "file"
-    } else {
-        "missing"
-    }
+    project::path_kind(&PathBuf::from(path))
 }
 
 // ---- core calls ----------------------------------------------------------------------------
@@ -101,36 +108,62 @@ async fn preview_folder(config: Config) -> UiResult<Preview> {
 async fn build_font(window: WebviewWindow, state: State<'_, AppState>, config: Config) -> UiResult<BuildReport> {
     let _guard =
         BuildGuard::acquire(&state.building).ok_or_else(|| UiError::new("busy", "A build is already running."))?;
-    blocking(move || {
+    let report = blocking(move || {
         let sink = move |e: ProgressEvent| {
             let _ = window.emit("progress", e);
         };
-        myfonty_core::build(&config, &sink)
+        let mut report = myfonty_core::build(&config, &sink)?;
+        // Only a successful build gets here. The UI applies `new_version` to its project.
+        report.new_version = myfonty_core::apply_version_bump(&mut config.clone(), &report);
+        Ok(report)
     })
-    .await
+    .await?;
+    // The fonts this build wrote may be read back for validation and the live tester.
+    state.trust().trust_output_dir(&report.output_dir);
+    Ok(report)
 }
 
+/// Review of the name-table metadata, for the live chips in the Build view.
 #[tauri::command]
-async fn validate_font(path: String) -> UiResult<Vec<Diagnostic>> {
-    blocking(move || myfonty_core::validate_file(&PathBuf::from(path))).await
+fn metadata_advice(config: Config) -> Vec<Diagnostic> {
+    myfonty_core::metadata_advice(&config)
 }
 
-/// Raw bytes (an `ArrayBuffer` in JS) for the live tester's `FontFace`.
+/// Writes a new `names.version` into the open project file (in place for TOML, so comments
+/// survive). Only for a project file that was opened or chosen in the save dialog.
 #[tauri::command]
-fn read_font_bytes(path: String) -> UiResult<Response> {
-    let path = PathBuf::from(path);
-    project::check_font_path(&path)?;
-    let bytes = std::fs::read(&path).map_err(|e| myfonty_core::Error::io(&path, e))?;
-    Ok(Response::new(bytes))
+fn update_project_version(state: State<'_, AppState>, path: String, version: String) -> UiResult<()> {
+    let target = state.trust().authorize_save(&PathBuf::from(path))?;
+    myfonty_core::update_project_version(&target, &version)?;
+    Ok(())
+}
+
+/// Validates a font inside a known build output folder (see `project::Trust`).
+#[tauri::command]
+async fn validate_font(state: State<'_, AppState>, path: String) -> UiResult<Vec<Diagnostic>> {
+    let canon = state.trust().authorize_font(&PathBuf::from(path))?;
+    blocking(move || myfonty_core::validate_file(&canon)).await
+}
+
+/// Raw bytes (an `ArrayBuffer` in JS) for the live tester's `FontFace`. Only fonts that live,
+/// after symlink and `..` resolution, inside a folder a build wrote to or an opened project uses.
+#[tauri::command]
+fn read_font_bytes(state: State<'_, AppState>, path: String) -> UiResult<Response> {
+    let canon = state.trust().authorize_font(&PathBuf::from(path))?;
+    Ok(Response::new(project::read_font(&canon)?))
 }
 
 // ---- OS integration -------------------------------------------------------------------------
 
+/// Shows a file or folder of the open project in the OS file manager. Package folders (`.app`)
+/// are revealed, never opened, so this cannot launch anything.
 #[tauri::command]
-fn reveal_in_file_manager(app: AppHandle, path: String) -> UiResult<()> {
+fn reveal_in_file_manager(app: AppHandle, state: State<'_, AppState>, path: String) -> UiResult<()> {
     let p = PathBuf::from(&path);
+    state.trust().authorize_reveal(&p)?;
     let opener = app.opener();
-    let res = if p.is_dir() { opener.open_path(path, None::<&str>) } else { opener.reveal_item_in_dir(&p) };
+    let res =
+        if project::open_as_folder(&p) { opener.open_path(path, None::<&str>) } else { opener.reveal_item_in_dir(&p) };
     res.map_err(|e| UiError::new("io", e.to_string()))
 }
 
@@ -141,7 +174,10 @@ async fn pick_folder(app: AppHandle, title: Option<String>) -> Option<String> {
         if let Some(t) = title {
             d = d.set_title(t);
         }
-        d.blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
+        let dir = d.blocking_pick_folder().and_then(|p| p.into_path().ok())?;
+        // A folder the user picked in the native dialog may be shown in the file manager.
+        app.state::<AppState>().trust().trust_reveal_dir(&dir);
+        Some(dir.to_string_lossy().into_owned())
     })
     .await
     .ok()
@@ -154,7 +190,7 @@ async fn pick_project_file(app: AppHandle) -> Option<String> {
         app.dialog()
             .file()
             .set_title("Open MyFonty project")
-            .add_filter("MyFonty project", &["toml", "json"])
+            .add_filter("MyFonty project", &project::PICKER_EXTENSIONS)
             .blocking_pick_file()
             .and_then(|p| p.into_path().ok())
             .map(|p| p.to_string_lossy().into_owned())
@@ -165,18 +201,22 @@ async fn pick_project_file(app: AppHandle) -> Option<String> {
 }
 
 #[tauri::command]
-async fn pick_save_project(app: AppHandle, directory: Option<String>) -> Option<String> {
+async fn pick_save_project(app: AppHandle, directory: Option<String>, file_name: Option<String>) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut d = app
             .dialog()
             .file()
             .set_title("Save MyFonty project")
-            .set_file_name(project::PROJECT_FILE)
-            .add_filter("MyFonty project", &["toml"]);
+            .set_file_name(file_name.filter(|n| !n.is_empty()).unwrap_or_else(|| project::PROJECT_FILE.to_string()))
+            .add_filter("TOML project (readable, commentable)", &["toml"])
+            .add_filter("JSON project", &["json", "myfonty"]);
         if let Some(dir) = directory.filter(|d| !d.is_empty()) {
             d = d.set_directory(dir);
         }
-        d.blocking_save_file().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
+        let file = project::with_project_extension(d.blocking_save_file().and_then(|p| p.into_path().ok())?);
+        // The native save dialog is what authorises writing a (new) project file.
+        app.state::<AppState>().trust().trust_save_target(&file);
+        Some(file.to_string_lossy().into_owned())
     })
     .await
     .ok()
@@ -228,6 +268,8 @@ pub fn run() {
             scan_folder,
             preview_folder,
             build_font,
+            metadata_advice,
+            update_project_version,
             validate_font,
             read_font_bytes,
             reveal_in_file_manager,

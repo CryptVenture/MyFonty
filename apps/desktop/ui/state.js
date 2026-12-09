@@ -3,7 +3,7 @@ export const state = {
   defaults: null,        // Config from the backend (used only for "reset to default")
   cfg: null,             // Config exactly as the model defines it (sent back verbatim)
   name: '',
-  projectPath: null,     // myfonty.toml path or null for an unsaved folder project
+  projectPath: null,     // project file (.toml / .json / .myfonty) or null for an unsaved folder project
   dirty: false,
   view: 'welcome',       // welcome | glyphs | settings | build | test
   settingsSection: 'names',
@@ -18,7 +18,8 @@ export const state = {
   filter: { query: '', kind: 'all' },
   diagOpen: true,
 
-  build: { running: false, stage: null, fraction: 0, message: '', report: null, error: null, validation: [] },
+  advice: [],            // metadata review (Diagnostic[]) from core::metadata_advice
+  build: { running: false, stage: null, fraction: 0, message: '', report: null, error: null, validation: [], bump: null },
   tester: { text: null, size: 72 },
 };
 

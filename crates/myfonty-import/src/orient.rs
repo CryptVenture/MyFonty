@@ -47,6 +47,10 @@ pub struct Normalized {
     pub path: BezPath,
     /// Contours dropped because they were empty or had no area.
     pub removed_degenerate: usize,
+    /// Contours of this path cross each other in a way the nesting-based re-orientation cannot
+    /// reproduce exactly: any crossing under even-odd, or crossing contours of opposite winding
+    /// under non-zero. The output keeps the best-effort result (see [`has_crossing`]).
+    pub crossing: bool,
 }
 
 /// Shoelace area of a polygon (positive = counter-clockwise in y-up space).
@@ -91,6 +95,7 @@ pub fn normalize(path: &BezPath, rule: FillRule, outer: OuterSign) -> Normalized
         }
     }
 
+    let crossing = has_crossing(&contours, rule);
     let kinds: Vec<bool> = (0..contours.len()).map(|i| is_hole(i, &contours, rule)).collect();
     let mut out = BezPath::new();
     for (c, hole) in contours.iter().zip(kinds) {
@@ -98,7 +103,48 @@ pub fn normalize(path: &BezPath, rule: FillRule, outer: OuterSign) -> Normalized
         let contour = if (c.area > 0.0) == want_positive { c.path() } else { c.path().reverse_subpaths() };
         out.extend(contour.elements().iter().copied());
     }
-    Normalized { path: out, removed_degenerate: removed }
+    Normalized { path: out, removed_degenerate: removed, crossing }
+}
+
+/// Upper bound on segment-pair tests per path, so hostile input cannot make the check slow.
+const CROSSING_BUDGET: u64 = 4_000_000;
+
+/// Do two contours of one path properly cross (segments intersect at interior points, touching
+/// and shared edges do not count)? Only pairs that could change the result are tested: every
+/// pair under even-odd, pairs of opposite winding under non-zero (same-winding overlaps are a
+/// plain union, which `normalize` reproduces exactly). When the work budget is exhausted the
+/// answer is `false` ("not known to cross").
+fn has_crossing(all: &[Contour], rule: FillRule) -> bool {
+    let mut budget = CROSSING_BUDGET;
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            if rule == FillRule::NonZero && (a.area > 0.0) == (b.area > 0.0) {
+                continue;
+            }
+            let shared = a.bbox.intersect(b.bbox);
+            if shared.width() < 0.0 || shared.height() < 0.0 {
+                continue;
+            }
+            let sa = a.segments_in(shared);
+            let sb = b.segments_in(shared);
+            budget = budget.saturating_sub(sa.len() as u64 * sb.len() as u64);
+            if sa.iter().any(|(p, q)| sb.iter().any(|(r, t)| segments_cross(*p, *q, *r, *t))) {
+                return true;
+            }
+            if budget == 0 {
+                return false;
+            }
+        }
+    }
+    false
+}
+
+/// Proper intersection of segments `p-q` and `r-t` (strictly interior crossing).
+fn segments_cross(p: Point, q: Point, r: Point, t: Point) -> bool {
+    let side = |a: Point, b: Point, c: Point| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    let (d1, d2) = (side(p, q, r), side(p, q, t));
+    let (d3, d4) = (side(r, t, p), side(r, t, q));
+    d1 * d2 < 0.0 && d3 * d4 < 0.0
 }
 
 /// One closed contour with its flattened polygon.
@@ -140,6 +186,17 @@ impl Contour {
 
     fn path(&self) -> BezPath {
         BezPath::from_vec(self.els.clone())
+    }
+
+    /// Polygon edges whose bounding box touches `area`.
+    fn segments_in(&self, area: Rect) -> Vec<(Point, Point)> {
+        let n = self.poly.len();
+        (0..n)
+            .map(|i| (self.poly[i], self.poly[(i + 1) % n]))
+            .filter(|(a, b)| {
+                a.x.max(b.x) >= area.x0 && a.x.min(b.x) <= area.x1 && a.y.max(b.y) >= area.y0 && a.y.min(b.y) <= area.y1
+            })
+            .collect()
     }
 
     /// Winding number of this contour around `p` (counter-clockwise polygons count +1).
@@ -300,6 +357,24 @@ mod tests {
         }
         p.close_path();
         p
+    }
+
+    #[test]
+    fn crossing_contours_are_detected() {
+        let cross = concat(&[rect(0.0, 0.0, 10.0, 10.0, true), rect(5.0, 5.0, 15.0, 15.0, true)]);
+        assert!(normalize(&cross, FillRule::EvenOdd, OuterSign::Positive).crossing);
+        // same winding under non-zero is a plain union
+        assert!(!normalize(&cross, FillRule::NonZero, OuterSign::Positive).crossing);
+        let opposite = concat(&[rect(0.0, 0.0, 10.0, 10.0, true), rect(5.0, 5.0, 15.0, 15.0, false)]);
+        assert!(normalize(&opposite, FillRule::NonZero, OuterSign::Positive).crossing);
+        // nested, disjoint and edge-sharing contours do not cross
+        let fine = concat(&[
+            rect(0.0, 0.0, 20.0, 20.0, true),
+            rect(5.0, 5.0, 15.0, 15.0, true),
+            rect(30.0, 0.0, 40.0, 10.0, true),
+            rect(20.0, 0.0, 25.0, 5.0, true),
+        ]);
+        assert!(!normalize(&fine, FillRule::EvenOdd, OuterSign::Positive).crossing);
     }
 
     fn areas(path: &BezPath) -> Vec<f64> {

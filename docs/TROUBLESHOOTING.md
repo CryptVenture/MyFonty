@@ -28,20 +28,27 @@ view. Both print diagnostics with a stable code; this page is organised around t
 | `MF012` | warning | File names differ only in letter case | [Use `U+XXXX` names](#case-insensitive-file-systems) |
 | `MF013` | warning | The name cannot be mapped to a character; glyph kept unencoded | [Rename or map it](#missing-glyphs) |
 | `MF014` | warning | A folder or entry could not be read | Check permissions |
-| `MF020` | error | SVG could not be parsed; that file is skipped | Open it in a browser or editor and re-export |
+| `MF020` | warning | SVG could not be parsed; that file is skipped | Open it in a browser or editor and re-export |
 | `MF021` | warning | Gradient or pattern replaced by a flat fill | Expected: fonts are single-colour |
 | `MF022` | warning | Unsupported content ignored (text, images, filters, clip paths, masks) | Convert text to outlines, drop effects |
 | `MF023` | info | Invisible content skipped (`display:none`, transparent, no fill/stroke) | Usually harmless |
 | `MF024` | warning | SVG has no drawable outline | Empty artboard, or everything was invisible |
+| `MF025` | warning | SVG file is larger than `input.limits.max_file_bytes` (10 MiB) | Simplify or re-export the file; raise the limit only for input you trust |
+| `MF026` | error | More than `input.limits.max_files` (20000) SVG files | Split the project, or raise the limit |
+| `MF027` | warning | SVG too complex: too many segments / contours / elements, nested too deeply, or a dash pattern that would create millions of segments | Simplify the drawing; expand or remove tiny dashes; see [CONFIG.md](CONFIG.md#inputlimits) |
+| `MF028` | warning | Non-finite or huge coordinate or `viewBox` (above `input.limits.max_coordinate`) | Fix the artboard size; check for `NaN` / `1e30` values |
+| `MF029` | warning | Contours of one path cross each other (even-odd overlap); the font fills the overlap | Merge the shapes (path union) in your editor |
 | `MF030` | info | The detected vertical/horizontal mode, scale and reference heights | Read it when placement looks wrong |
 | `MF031` | info | Reference letters missing; defaults used | Add `E H x p ...` or use overrides |
 | `MF032` | warning | Unknown `align` name in an override | See [PLACEMENT.md](PLACEMENT.md) |
 | `MF033`, `MF034` | warning | Advance clamped / invalid fixed scale | Check `advance` and `scale` |
+| `MF035` | info | Default metrics scaled to your `units_per_em` | Informational; set the metric explicitly to override |
 | `MF040` | info | Generated glyphs (`.notdef`, `space`, ...) | Informational |
 | `MF041`, `MF042` | info / warning | Private Use assignment / range exhausted | Informational |
 | `MF043` | info | Alternate tag without an OpenType feature | Use `ssNN`, `salt`, `smcp` |
 | `MF044` | warning | Alternate whose base glyph is missing | Add the base letter |
 | `MF045` | error | Nothing importable | Wrong folder, or every file failed |
+| `MF050`-`MF059` | warning / info | Metadata review: default family, empty copyright / license, placeholder vendor ID, bad version, ... | Fill in the field; only `--strict` turns the warnings into failures. See [PROJECT-FILE.md](PROJECT-FILE.md#metadata-review-mf050-mf059) |
 | `MF09x` | error / warning | Structural font validation (`myfonty validate`) | Please [report](#reporting-a-bug) a bug if it was a fresh MyFonty build |
 
 ## Case-insensitive file systems

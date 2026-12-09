@@ -6,6 +6,18 @@
 
 const I16 = 32767;
 
+/** Shared by Settings and the Build view: the version is raised only after a successful build. */
+const BUMP_FIELD = {
+  path: 'output.bump_version', label: 'After a successful build, increase the version', type: 'select',
+  help: 'Patch adds 0.001 (1.000 to 1.001), minor adds 0.010 and clears the patch digit (1.234 to 1.240), major adds 1.000 (1.234 to 2.000). Saved in the project.',
+  options: [
+    { value: 'none', label: 'Leave it as it is' },
+    { value: 'patch', label: 'Patch (+0.001)' },
+    { value: 'minor', label: 'Minor (+0.010)' },
+    { value: 'major', label: 'Major (+1.000)' },
+  ],
+};
+
 export const SECTIONS = [
   {
     id: 'names', title: 'Names & license',
@@ -16,7 +28,7 @@ export const SECTIONS = [
         { path: 'names.subfamily', label: 'Style name', type: 'text', placeholder: 'Derived from weight and italic', help: 'Regular, Bold, Italic… Leave empty to derive it from the Style panel.' },
         { path: 'names.full_name', label: 'Full name', type: 'opt-text', placeholder: 'Family + style' },
         { path: 'names.postscript_name', label: 'PostScript name', type: 'opt-text', placeholder: 'Derived', help: 'No spaces; used by some apps and by CFF.' },
-        { path: 'names.version', label: 'Version', type: 'text', help: 'Written as “Version 1.000”.' },
+        { path: 'names.version', label: 'Version', type: 'text', placeholder: '1.000', help: 'Major.Minor, for example 1.000. Written as “Version 1.000”.' },
         { path: 'names.description', label: 'Description', type: 'textarea', wide: true },
       ] },
       { title: 'Credits', fields: [
@@ -112,8 +124,9 @@ export const SECTIONS = [
       { title: 'Files', fields: [
         { path: 'output.dir', label: 'Output folder', type: 'dir', wide: true },
         { path: 'output.basename', label: 'File name', type: 'opt-text', placeholder: 'Family-Style', help: 'Without extension.' },
-        { path: 'strict', label: 'Treat warnings as errors', type: 'bool', help: 'Stops the build on any warning.' },
+        { path: 'strict', label: 'Treat warnings as errors', type: 'bool', help: 'Stops the build on any warning, including the metadata review.' },
       ] },
+      { title: 'Version', fields: [BUMP_FIELD] },
     ],
   },
   {
@@ -172,3 +185,16 @@ export const SAMPLES = [
   { id: 'lower', label: 'Lowercase', text: 'abcdefghijklm\nnopqrstuvwxyz' },
   { id: 'digits', label: 'Digits', text: '0123456789\n! ? . , : ; @ # $ % & * + = ( ) [ ] { }' },
 ];
+
+/** The key name-table fields reviewed at build time, shown at the top of the Build view. The
+ *  field definitions (labels, help, types) are the Settings ones; only the selection lives here. */
+export const METADATA_PATHS = [
+  'names.family', 'names.subfamily', 'names.version', 'names.designer', 'names.vendor_id',
+  'names.copyright', 'names.license', 'names.license_url',
+];
+
+/** The Settings field definition for a Config path (`names.family`, `output.bump_version`, ...). */
+export function findField(path) {
+  for (const s of SECTIONS) for (const g of s.groups) for (const f of g.fields) if (f.path === path) return f;
+  throw new Error(`schema.js: no field for ${path}`);
+}

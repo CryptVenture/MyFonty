@@ -1,7 +1,7 @@
 // Settings: forms generated from schema.js. Values bind straight to the Config JSON.
 import { state, on, getPath, setPath } from './state.js';
 import { h, clear, svgEl, esc } from './ui.js';
-import { SECTIONS, FORMATS } from './schema.js';
+import { SECTIONS, FORMATS, findField } from './schema.js';
 import { pickFolder } from './api.js';
 import { GUIDES, metricsOf } from './glyphart.js';
 import { safePath } from './ui.js';
@@ -55,14 +55,20 @@ function write(path, value) {
 }
 function syncResets() { for (const r of resetters) r(); }
 
-function field(spec) {
-  const id = `f-${spec.path.replace(/\./g, '-')}`;
+/** The same field controls as the Settings forms, for other views (the Build view's metadata card).
+ *  Edits go through the same `write()`, so they mark the project edited exactly like Settings does. */
+export function fieldsFor(paths) {
+  return paths.map((p) => field(findField(p), { reset: false, idPrefix: 'b-' }));
+}
+
+function field(spec, { reset: withReset = true, idPrefix = '' } = {}) {
+  const id = `${idPrefix}f-${spec.path.replace(/\./g, '-')}`;
   const control = makeControl(spec, id);
   const helpId = `${id}-h`;
   const help = spec.help ? h('p', { class: 'help', id: helpId, text: spec.help }) : null;
   if (help && control.input) control.input.setAttribute('aria-describedby', `${helpId} ${id}-e`);
   const def = state.defaults ? getPath(state.defaults, spec.path) : undefined;
-  const canReset = def !== undefined && spec.type !== 'dir' && spec.path !== 'names.family';
+  const canReset = withReset && def !== undefined && spec.type !== 'dir' && spec.path !== 'names.family';
   const reset = canReset ? h('button', { type: 'button', class: 'btn btn-quiet btn-sm reset', hidden: true, 'aria-label': `Reset ${spec.label} to default`, text: 'Reset',
     onclick: () => { write(spec.path, structuredClone(def)); render(); } }) : null;
   if (reset) resetters.push(() => { reset.hidden = same(read(spec.path), def); });

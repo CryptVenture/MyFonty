@@ -18,13 +18,13 @@ Rules that apply to the whole file:
   `myfonty.toml`, not against the working directory. Paths given on the command line are relative to
   the working directory.
 * **Precedence:** built-in default, then `myfonty.toml`, then command-line flags.
-* The file can also be JSON (`myfonty build -c project.json`): same keys, same names.
+* The file can also be JSON (`.json` or `.myfonty`; `myfonty build -c project.json`): same keys, same names. See [PROJECT-FILE.md](PROJECT-FILE.md) for the formats, `format_version`, migration and relative-path rules.
 * `myfonty init` writes a template with every key and its documentation comment; it is generated
   from the code, so it can never drift from the defaults listed here.
 * **Units.** "Font units" are integers on the em square (default `units_per_em = 1000`, y-up,
   baseline at 0). "SVG units" are the user units of each file's `viewBox`.
 
-Contents: [top level](#top-level) · [`[input]`](#input) · [`[names]`](#names) · [`[style]`](#style) ·
+Contents: [top level](#top-level) · [`[input]`](#input) · [`[input.limits]`](#inputlimits) · [`[names]`](#names) · [`[style]`](#style) ·
 [`[metrics]`](#metrics) · [`[features]`](#features) · [`[output]`](#output) · [`[web]`](#web) ·
 [`[glyphs]`](#glyphs-per-glyph-overrides) · [full example](#full-annotated-example)
 
@@ -32,6 +32,8 @@ Contents: [top level](#top-level) · [`[input]`](#input) · [`[names]`](#names) 
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
+| `format_version` | integer | `1` | Version of the project-file format. Written on save; a file without it is version 1; a larger number is refused (upgrade MyFonty), a smaller one is migrated on load. See [PROJECT-FILE.md](PROJECT-FILE.md#versioning-and-migration). |
+| `generator` | string, optional | *(none)* | `"myfonty <version>"`, written on save for information; ignored on load. |
 | `strict` | bool | `false` | Promote every warning to an error. The build then stops with exit code 1 if any warning was produced (for example an unmappable file name, `MF013`). Recommended for CI. CLI: `--strict` / `--no-strict`. |
 
 ```toml
@@ -57,6 +59,36 @@ prefer = "largest"
 pua = false
 ```
 
+### `[input.limits]`
+
+SVG files can come from anyone, so reading them is bounded. A file that goes over a limit is rejected
+with a **warning** diagnostic naming that file; the file is skipped and the build continues with the
+others (like an unparsable file), and `--strict` turns it into a failure. Fix the file, or raise the limit
+knowingly. All limits must be greater than 0. Only raise them for input you trust: a project file can
+raise its own limits, so do not build a project from an untrusted source with relaxed limits. See
+[SECURITY.md](SECURITY.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `max_file_bytes` | integer | `10485760` (10 MiB) | Largest accepted `.svg` file. Checked before the file is parsed, and while reading. Over it: `MF025`. |
+| `max_files` | integer | `20000` | Most `.svg` files in the input folder (with `recursive`, in the whole tree). Over it nothing is imported: `MF026`. |
+| `max_points` | integer | `500000` | Most path segments per glyph, counted on the input path and again after stroking / dashing. A dash pattern that would create more segments than this is refused before it is expanded. Over it: `MF027`. |
+| `max_contours` | integer | `5000` | Most separate contours per glyph (`MF027`). |
+| `max_coordinate` | number | `1e7` | Largest absolute value accepted for the `viewBox`, the image size and any coordinate after transforms, in SVG units. `NaN` / infinity are always refused. Over it: `MF028`. |
+| `max_depth` | integer | `128` | Deepest element nesting, counting `<use>` expansion as nesting (`MF027`). |
+| `max_elements` | integer | `200000` | Most elements once `<use>` and other `#id` references are expanded. Stops "billion laughs" style files that fan out exponentially from a few KiB (`MF027`). |
+
+```toml
+[input.limits]
+max_file_bytes = 10485760
+max_files = 20000
+max_points = 500000
+max_contours = 5000
+max_coordinate = 10000000.0
+max_depth = 128
+max_elements = 200000
+```
+
 ## `[names]`
 
 Strings written into the OpenType `name` table (and the CSS / specimen). All are plain text.
@@ -78,6 +110,8 @@ Strings written into the OpenType `name` table (and the CSS / specimen). All are
 | `manufacturer` | string | `""` | Manufacturer / foundry (ID 8). |
 | `vendor_url` | string | `""` | Vendor URL (ID 11). |
 | `vendor_id` | string | `"NONE"` | Four-character OS/2 vendor tag (`achVendID`). Shorter values are space padded. Use your own registered tag if you have one. |
+
+A build reviews these fields and reports `MF050`-`MF059` (default family, empty copyright or license, placeholder vendor ID, malformed version, ...). They are warnings or infos: they only fail a build under `strict`. See [PROJECT-FILE.md](PROJECT-FILE.md#metadata-review-mf050-mf059).
 
 ```toml
 [names]
@@ -118,17 +152,22 @@ Scale, vertical metrics and placement. The algorithms are described in [PLACEMEN
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `units_per_em` | integer 16-16384 | `1000` | The em square. 1000 is the PostScript convention, 2048 the TrueType one. Everything else in this table is in these units. CLI: `--upem`. |
-| `ascent` | integer | `800` | Distance from the baseline up to the top of the line box (hhea / typo ascender). Tall glyphs are never clipped: the Windows ascent is raised to the real glyph bounds automatically. |
-| `descent` | integer | `200` | Distance **below** the baseline, given as a positive number. `ascent + descent` is normally `units_per_em`. |
+| `ascent` | integer | `800` (scaled) | Distance from the baseline up to the top of the line box (hhea / typo ascender). Tall glyphs are never clipped: the Windows ascent is raised to the real glyph bounds automatically. |
+| `descent` | integer | `200` (scaled) | Distance **below** the baseline, given as a positive number. `ascent + descent` is normally `units_per_em`. |
 | `line_gap` | integer | `0` | Extra space between lines (hhea / typo line gap). |
-| `cap_height` | integer | `700` | Target cap height. With `scale = "auto"` the capital letters in your set are scaled so that their median height equals this value. |
+| `cap_height` | integer | `700` (scaled) | Target cap height. With `scale = "auto"` the capital letters in your set are scaled so that their median height equals this value. |
 | `scale` | `"auto"` \| `{ fixed = N }` | `"auto"` | `"auto"`: fit capitals to `cap_height` (tight mode) or the viewBox height to `ascent + descent` (frame mode). `{ fixed = 1.5 }`: use exactly 1.5 font units per SVG unit for every glyph. CLI: `--scale auto` / `--scale 1.5`. |
-| `vertical` | `"auto"` \| `"frame"` \| `"tight"` | `"auto"` | How the baseline is found. `frame`: all files share one artboard and the baseline sits at `frame_baseline`. `tight`: each viewBox is cropped to its ink; the baseline is inferred per glyph from letter shapes. `auto`: `frame` when at least 80 % of files have the same viewBox height, else `tight`. |
+| `vertical` | `"auto"` \| `"frame"` \| `"tight"` | `"auto"` | How the baseline is found. `frame`: all files share one artboard and the baseline sits at `frame_baseline`. `tight`: each viewBox is cropped to its ink; the baseline is inferred per glyph from letter shapes. `auto`: `frame` when at least 80 % of files have the same viewBox height *and* most of the ink leaves room inside it (padding), else `tight` (equal-height tight crops stay `tight`). |
 | `horizontal` | `"auto"` \| `"ink"` \| `"frame"` | `"auto"` | How advance widths are made. `ink`: advance = ink width + 2 x `side_bearing`. `frame`: advance = viewBox width (your own side bearings are kept). `auto`: `ink` when the viewBox hugs the ink for more than half of the files. |
 | `frame_baseline` | float 0-1 | `0.8` | Frame mode only: baseline position as a fraction of the viewBox height, measured from the **top** (0.8 = four fifths of the way down). |
-| `side_bearing` | integer | `50` | Ink mode only: font units of space added on each side of every glyph (5 % of the default em). Negative values tighten. |
+| `side_bearing` | integer | `50` (scaled) | Ink mode only: font units of space added on each side of every glyph (5 % of the default em). Negative values tighten. |
 | `space_width` | integer, optional | 25 % of the em | Advance of the generated `space` (and `nbspace`) glyph. Omit for 250 at 1000 upem. |
-| `tolerance` | float | `0.5` | Maximum error, in font units, when converting cubic curves to the quadratic curves TrueType needs. Smaller is more precise and heavier. OTF keeps the cubics and ignores it. |
+| `tolerance` | float | `0.5` | Maximum error, in font units, when converting cubic curves to the quadratic curves TrueType needs. Smaller is more precise and heavier. Must be greater than 0 and at most 10, otherwise the build fails with a config error. OTF keeps the cubics and ignores it. |
+
+"(scaled)": these four defaults are for a 1000-unit em. With another `units_per_em` (say 2048), a value
+still equal to its default is multiplied by `units_per_em / 1000` at import time and an `MF035` info
+diagnostic says so; a value you set to anything else is used exactly. See
+[PLACEMENT.md](PLACEMENT.md#defaults-and-units_per_em).
 
 ```toml
 [metrics]
@@ -162,9 +201,10 @@ alternates = true
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `dir` | path | `"dist"` | Where the files are written (created if missing, files overwritten). Relative to the config file. CLI: `-o`, `--out`. |
-| `basename` | string, optional | `<family>-<style>` | File name without extension, e.g. `"hand-drawn"` gives `hand-drawn.ttf`. Spaces and unsafe characters are replaced. CLI: `--basename`. |
+| `basename` | string, optional | `<family>-<style>` | File name without extension, e.g. `"hand-drawn"` gives `hand-drawn.ttf`. Spaces and unsafe characters are replaced. It must be a plain name: a value containing `/`, `\`, `..` or control characters is a configuration error (exit 2), so it can never name a file outside `output.dir`. A build never overwrites an `.svg` file of the input folder, and writes every file atomically (temp file + rename). CLI: `--basename`. |
 | `formats` | list of strings | `["ttf", "otf", "woff", "woff2"]` | Any of `"ttf"`, `"otf"`, `"woff"`, `"woff2"`, `"eot"`, `"svg"`. WOFF, WOFF2 and EOT are wrapped TrueType fonts, so they are built from the same data; asking for only `woff2` still writes only the `.woff2`. CLI: `-f ttf,woff2` or `-f all`. |
 | `timestamp` | integer, optional | `SOURCE_DATE_EPOCH`, else now | Unix seconds written into `head.created` / `head.modified`. With a fixed value (or the `SOURCE_DATE_EPOCH` environment variable) the same input always produces byte-identical files. CLI: `--timestamp`. |
+| `bump_version` | `"none"` \| `"patch"` \| `"minor"` \| `"major"` | `"none"` | After a **successful** build the front end raises `names.version` (`1.234`: patch `1.235`, minor `1.240`, major `2.000`) and saves it to the project file. `build()` itself never writes files. CLI: `--bump-version`; desktop: *After a successful build, increase the version*. See [PROJECT-FILE.md](PROJECT-FILE.md#version-bump). |
 
 Besides the fonts, a build writes `<basename>.css` and `<basename>-specimen.html` (see `[web]`) and
 `myfonty.json`, a manifest with the file list, sizes, hashes and the glyph map.
@@ -230,6 +270,10 @@ When both `bottom` and `align` are set, `bottom` wins.
 ```toml
 # myfonty.toml - a complete project file. Delete everything you do not need.
 
+# Format of this file (written by MyFonty; 1 if missing) and who wrote it (ignored on load).
+format_version = 1
+# generator = "myfonty 0.1.0"
+
 # Turn warnings into errors (good for CI).
 strict = false
 
@@ -238,6 +282,10 @@ dir = "glyphs"            # relative to this file
 recursive = false
 prefer = "error"          # error | first | last | largest
 pua = false               # true: unmapped files get U+E000, U+E001, ...
+
+[input.limits]            # resource limits for untrusted SVGs (all optional)
+max_file_bytes = 10485760 # 10 MiB per file
+max_files = 20000
 
 [names]
 family = "Hand Drawn"
@@ -285,6 +333,7 @@ dir = "dist"
 # basename = "hand-drawn"
 formats = ["ttf", "otf", "woff", "woff2"]   # also: "eot", "svg"
 # timestamp = 1767225600
+bump_version = "none"      # none | patch | minor | major, applied after a successful build
 
 [web]
 css = true
@@ -312,6 +361,7 @@ advance = 320
 
 ## See also
 
+* [PROJECT-FILE.md](PROJECT-FILE.md) - file formats, versioning, relative paths, metadata review, version bump
 * [USAGE.md](USAGE.md) - quick start and CI examples
 * [CLI.md](CLI.md) - every command-line flag
 * [GLYPH-NAMING.md](GLYPH-NAMING.md), [PLACEMENT.md](PLACEMENT.md) - what the settings act on

@@ -121,6 +121,7 @@ fn formats(s: &str) -> Result<std::collections::BTreeSet<Format>, String> {
                 set.insert(f);
             }
             FormatArg::All => set.extend(Format::ALL),
+            FormatArg::Project(_) => return Err(format!("`{part}` is a project file format, not a font format")),
         }
     }
     if set.is_empty() { Err("choose at least one format".into()) } else { Ok(set) }

@@ -1,8 +1,9 @@
 // Build view: summary, big Build button, progress by stage, results and validation.
 import { state, on, emit } from './state.js';
-import { h, clear, fmtBytes, joinPath, platformFileManager, chip, toast } from './ui.js';
-import { STAGES } from './schema.js';
-import { buildFont, validateFont, reveal, onProgress, pickFolder, asError } from './api.js';
+import { h, clear, fmtBytes, joinPath, platformFileManager, chip, toast, debounce, basename } from './ui.js';
+import { STAGES, METADATA_PATHS } from './schema.js';
+import { fieldsFor } from './settings.js';
+import { buildFont, validateFont, reveal, onProgress, pickFolder, asError, metadataAdvice, updateProjectVersion } from './api.js';
 import { diagList, countBySeverity } from './diagnostics.js';
 import { selectGlyph, glyphItems } from './glyphs.js';
 
@@ -11,12 +12,16 @@ let root;
 const el = {};
 let maxStage = -1;
 
+const EMPTY_BUILD = () => ({ running: false, stage: null, fraction: 0, message: '', report: null, error: null, validation: [], bump: null });
+
 export function mountBuild(container, context) {
   ctx = context;
   root = container;
-  on('project', () => { state.build = { running: false, stage: null, fraction: 0, message: '', report: null, error: null, validation: [] }; maxStage = -1; render(); });
+  on('project', () => { state.build = EMPTY_BUILD(); maxStage = -1; state.advice = []; render(); refreshAdvice(); });
+  on('view', () => { if (state.view === 'build') renderMeta(); });
   on('build', renderDynamic);
-  on('cfg-changed', renderSummary);
+  on('cfg-changed', () => { renderSummary(); scheduleAdvice(); });
+  on('advice', () => { renderAdvice(); renderAction(); });
   onProgress((e) => {
     const i = STAGES.findIndex((s) => s.id === e.stage);
     if (i < 0) return;
@@ -31,18 +36,36 @@ export function mountBuild(container, context) {
   render();
 }
 
+// ---- metadata review (core::metadata_advice) -------------------------------------------------------
+
+let adviceSeq = 0;
+async function refreshAdvice() {
+  const my = ++adviceSeq;
+  let advice = [];
+  if (state.cfg) advice = await metadataAdvice(state.cfg).catch(() => []);
+  if (my !== adviceSeq) return;
+  state.advice = advice;
+  emit('advice');
+}
+const scheduleAdvice = debounce(refreshAdvice, 200);
+const warningCount = () => state.advice.filter((d) => d.severity === 'warning').length;
+
 export async function runBuild() {
   const b = state.build;
   if (b.running || !state.cfg) return;
   if (!state.cfg.output.formats.length) { toast('Choose at least one output format first.', 'error'); ctx.openSettings('output'); return; }
+  const warnings = warningCount();
+  if (warnings) toast(`Building with ${warnings} metadata warning${warnings === 1 ? '' : 's'}. See the Metadata review.`, 'warning', 5000);
   ctx.goto('build');
   maxStage = -1;
-  Object.assign(b, { running: true, stage: 'scan', fraction: 0.02, message: 'Starting…', report: null, error: null, validation: [] });
+  const wasDirty = state.dirty;
+  Object.assign(b, { running: true, stage: 'scan', fraction: 0.02, message: 'Starting…', report: null, error: null, validation: [], bump: null });
   emit('build');
   try {
     const report = await buildFont(state.cfg);
     b.report = report;
     b.fraction = 1; b.stage = 'done'; b.message = 'Done';
+    await applyBump(report, wasDirty);
     // Validate the fonts we just wrote (cheap; shows problems right next to the files).
     const fonts = report.artifacts.filter((a) => a.format === 'ttf' || a.format === 'otf');
     const found = await Promise.all(fonts.map((a) => validateFont(joinPath(report.output_dir, a.file_name)).then((d) => d.map((x) => ({ ...x, file: x.file ?? a.file_name }))).catch((e) => [{ severity: 'warning', code: 'UI', message: `Could not validate ${a.file_name}: ${asError(e).message}` }])));
@@ -58,16 +81,75 @@ export async function runBuild() {
   }
 }
 
+/** Only called after a successful build. Core decided `report.new_version`; this puts it in the
+ *  open project: saved straight into the project file when nothing else is unsaved, otherwise
+ *  kept in the project and left for the user to save. */
+async function applyBump(report, wasDirty) {
+  const b = state.build;
+  const kind = state.cfg.output.bump_version;
+  if (!report.new_version) {
+    b.bump = kind === 'none' ? { state: 'off' } : { state: 'skipped', version: report.version };
+    return;
+  }
+  const from = report.version, to = report.new_version;
+  state.cfg.names.version = to;
+  if (state.projectPath && !wasDirty) {
+    try {
+      await updateProjectVersion(state.projectPath, to);
+      b.bump = { state: 'saved', from, to, file: basename(state.projectPath) };
+    } catch (e) {
+      ctx.edited('config', 'names.version');
+      b.bump = { state: 'unsaved', from, to, why: `could not write ${basename(state.projectPath)}: ${asError(e).message}` };
+    }
+    emit('cfg-changed');
+  } else {
+    ctx.edited('config', 'names.version');
+    b.bump = { state: 'unsaved', from, to, why: state.projectPath ? 'the project has other unsaved changes' : 'this project has no file yet' };
+  }
+  renderMeta();
+}
+
 function render() {
+  el.meta = h('section', { class: 'card-section meta-card', 'aria-labelledby': 'meta-h' });
   el.summary = h('section', { class: 'card-section summary', 'aria-labelledby': 'sum-h' });
   el.action = h('div', { class: 'build-action' });
   el.progress = h('section', { class: 'card-section', 'aria-label': 'Progress' });
   el.results = h('section', { class: 'results', 'aria-live': 'polite' });
   root.replaceChildren(h('div', { class: 'build-layout' },
-    h('header', { class: 'panel-head' }, h('h2', { text: 'Build' }), h('p', { class: 'blurb', text: 'Write every selected format to the output folder.' })),
-    el.summary, el.action, el.progress, el.results));
+    h('header', { class: 'panel-head' }, h('h2', { text: 'Build' }), h('p', { class: 'blurb', text: 'Check the font’s details, then write every selected format to the output folder.' })),
+    el.meta, el.summary, el.action, el.progress, el.results));
+  renderMeta();
   renderSummary();
   renderDynamic();
+}
+
+/** The Metadata card: the key Settings fields (same definitions), the version bump, and the live review. */
+function renderMeta() {
+  if (!el.meta || !state.cfg) return;
+  el.advice = h('div', { class: 'advice-box' });
+  el.meta.replaceChildren(
+    h('div', { class: 'meta-head' },
+      h('h3', { id: 'meta-h', text: 'Metadata' }),
+      h('button', { type: 'button', class: 'btn btn-quiet btn-sm', onclick: () => ctx.openSettings('names'), text: 'Edit all in Settings' })),
+    h('p', { class: 'hint', text: 'Stored in the font’s name table. Changes here are the same settings as in Settings.' }),
+    h('div', { class: 'meta-fields' }, fieldsFor(METADATA_PATHS)),
+    h('div', { class: 'meta-fields meta-bump' }, fieldsFor(['output.bump_version'])),
+    el.advice);
+  renderAdvice();
+}
+
+function renderAdvice() {
+  if (!el.advice) return;
+  const items = state.advice;
+  const c = countBySeverity(items);
+  el.advice.replaceChildren(
+    h('div', { class: 'advice-head', role: 'status' },
+      h('strong', { text: 'Review' }),
+      chip(`${c.warning} warning${c.warning === 1 ? '' : 's'}`, c.warning ? 'warning' : 'ok'),
+      chip(`${c.info} note${c.info === 1 ? '' : 's'}`, c.info ? 'info' : 'ok')),
+    items.length
+      ? h('ul', { class: 'advice', 'aria-label': 'Metadata review' }, items.map((d) => h('li', { class: `advice-item advice-${d.severity}` }, chip(d.code, d.severity), h('span', { text: d.message }))))
+      : h('p', { class: 'empty-note', text: 'Nothing to improve: the metadata looks complete.' }));
 }
 
 function renderSummary() {
@@ -88,12 +170,34 @@ const row = (k, v, change) => h('div', { class: 'fact' }, h('dt', { text: k }), 
 
 const jumpOpts = () => ({ items: glyphItems(), onJump: (k) => { ctx.goto('glyphs'); selectGlyph(k); } });
 
+function renderAction() {
+  if (!el.action) return;
+  const b = state.build;
+  const warnings = warningCount();
+  el.action.replaceChildren(
+    h('button', { type: 'button', class: 'btn btn-primary btn-xl', id: 'build-btn', disabled: b.running, onclick: runBuild }, b.running ? 'Building…' : (b.report ? 'Build again' : 'Build font')),
+    ...(b.report ? [h('button', { type: 'button', class: 'btn btn-xl', onclick: () => ctx.goto('test'), text: 'Try it in the tester' })] : []),
+    warnings ? h('p', { class: 'hint hint-warn', role: 'status', text: `${warnings} metadata warning${warnings === 1 ? '' : 's'} above. You can still build.` }) : null);
+}
+
+/** Version used by this build and what the bump option did, in plain words. */
+function bumpNote(r, bump) {
+  const used = h('span', {}, 'Built with version ', h('strong', { text: r.version }), '. ');
+  const next = (() => {
+    switch (bump?.state) {
+      case 'saved': return `The next build will use ${bump.to} (saved to ${bump.file}).`;
+      case 'unsaved': return `The project now has version ${bump.to}, but it is not saved: ${bump.why}. Save the project to keep it.`;
+      case 'skipped': return `The version "${bump.version}" is not of the form Major.Minor, so it was not increased.`;
+      default: return 'The version is not increased automatically. Choose an option under Metadata to raise it after each successful build.';
+    }
+  })();
+  return h('p', { class: `bump-note${bump?.state === 'unsaved' || bump?.state === 'skipped' ? ' hint-warn' : ''}`, role: 'status' }, used, next);
+}
+
 function renderDynamic() {
   if (!el.action) return;
   const b = state.build;
-  el.action.replaceChildren(
-    h('button', { type: 'button', class: 'btn btn-primary btn-xl', id: 'build-btn', disabled: b.running, onclick: runBuild }, b.running ? 'Building…' : (b.report ? 'Build again' : 'Build font')),
-    ...(b.report ? [h('button', { type: 'button', class: 'btn btn-xl', onclick: () => ctx.goto('test'), text: 'Try it in the tester' })] : []));
+  renderAction();
 
   const pct = Math.round(b.fraction * 100);
   el.progress.hidden = !(b.running || b.report || b.error);
@@ -113,6 +217,8 @@ function renderDynamic() {
   const r = b.report;
   if (r) {
     el.results.append(
+      h('h3', { text: 'Version' }),
+      bumpNote(r, b.bump),
       h('h3', { text: 'Files' }),
       h('p', { class: 'hint', text: `${r.glyph_count} glyphs written to ${r.output_dir}` }),
       h('ul', { class: 'artifacts' }, r.artifacts.map((a) => h('li', { class: 'artifact' },

@@ -1,11 +1,12 @@
 //! Maps CLI flags onto `Config` and resolves which project file to load.
 //! Pure functions only (no printing) so the logic is unit-testable.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use myfonty_core::{Config, Format};
+use myfonty_core::{Config, Format, ProjectFormat};
 
-use crate::cli::{CONFIG_FILE, ConfigArgs, FormatArg};
+use crate::cli::{CONFIG_FILE, ConfigArgs, FormatArg, PROJECT_FILE_NAMES};
 use crate::error::CliError;
 
 /// `Some(true)` for `--x`, `Some(false)` for `--no-x`, `None` when neither was given.
@@ -93,15 +94,17 @@ pub fn apply_overrides(cfg: &mut Config, a: &ConfigArgs) {
     if let Some(v) = &a.basename {
         cfg.output.basename = Some(v.clone());
     }
-    if !a.formats.is_empty() {
-        cfg.output.formats = a
-            .formats
-            .iter()
-            .flat_map(|f| match f {
-                FormatArg::One(f) => vec![*f],
-                FormatArg::All => Format::ALL.to_vec(),
-            })
-            .collect();
+    let fonts: BTreeSet<Format> = a
+        .formats
+        .iter()
+        .flat_map(|f| match f {
+            FormatArg::One(f) => vec![*f],
+            FormatArg::All => Format::ALL.to_vec(),
+            FormatArg::Project(_) => vec![],
+        })
+        .collect();
+    if !fonts.is_empty() {
+        cfg.output.formats = fonts;
     }
     if let Some(t) = a.timestamp {
         cfg.output.timestamp = Some(t);
@@ -120,17 +123,32 @@ pub fn apply_overrides(cfg: &mut Config, a: &ConfigArgs) {
     }
 }
 
-/// Which project file to use: explicit `-c`, else `DIR/myfonty.toml`, else `./myfonty.toml`
-/// (only when `DIR` was not given).
+impl ConfigArgs {
+    /// The project file format asked for with `--format toml|json` (only `init` accepts it).
+    pub fn project_format(&self) -> Option<ProjectFormat> {
+        self.formats.iter().rev().find_map(|f| if let FormatArg::Project(p) = f { Some(*p) } else { None })
+    }
+
+    /// Commands other than `init` have no use for `--format toml|json`: say so instead of ignoring it.
+    pub fn reject_project_format(&self) -> Result<(), CliError> {
+        match self.project_format() {
+            None => Ok(()),
+            Some(_) => Err(CliError::Usage(
+                "`--format toml|json` only applies to `myfonty init`; use ttf, otf, woff, woff2, eot, svg or all here"
+                    .into(),
+            )),
+        }
+    }
+}
+
+/// Which project file to use: explicit `-c`, else `DIR/myfonty.toml` (or `myfonty.json`), else the
+/// same in the working directory (only when `DIR` was not given).
 pub fn discover_config(dir: Option<&Path>, explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return Some(p.to_path_buf());
     }
-    let candidate = match dir {
-        Some(d) => d.join(CONFIG_FILE),
-        None => PathBuf::from(CONFIG_FILE),
-    };
-    candidate.is_file().then_some(candidate)
+    let folder = dir.unwrap_or_else(|| Path::new(""));
+    PROJECT_FILE_NAMES.iter().map(|n| folder.join(n)).find(|p| p.is_file())
 }
 
 /// A fully resolved configuration plus where it came from.
@@ -142,6 +160,7 @@ pub struct Resolved {
 
 /// Load (or default) the config, then apply `DIR` and the flag overrides, then sanity-check.
 pub fn resolve(dir: Option<&Path>, explicit: Option<&Path>, args: &ConfigArgs) -> Result<Resolved, CliError> {
+    args.reject_project_format()?;
     let config_path = discover_config(dir, explicit);
     let mut config = match &config_path {
         Some(p) => myfonty_core::load_config(p)?,
@@ -165,17 +184,23 @@ pub fn check(cfg: &Config) -> Result<(), CliError> {
             "no output formats selected (use --format ttf,woff2,... or `output.formats` in myfonty.toml)".into(),
         ));
     }
-    if !cfg.input.dir.is_dir() {
-        return if cfg.input.dir.exists() {
-            Err(CliError::Usage(format!("input path {} is not a folder", cfg.input.dir.display())))
-        } else {
-            Err(CliError::Usage(format!(
-                "input folder {} does not exist (pass the SVG folder as DIR or set `input.dir` in {CONFIG_FILE})",
-                cfg.input.dir.display()
-            )))
-        };
+    check_input_dir(&cfg.input.dir)
+}
+
+/// Exit-code contract for the input folder: a path that is not there (or not a folder) is a
+/// usage error (2); a folder that exists but cannot be read is an I/O failure (3).
+fn check_input_dir(dir: &std::path::Path) -> Result<(), CliError> {
+    match std::fs::metadata(dir) {
+        Ok(m) if m.is_dir() => std::fs::read_dir(dir)
+            .map(|_| ())
+            .map_err(|e| CliError::Io(format!("cannot read input folder {}: {e}", dir.display()))),
+        Ok(_) => Err(CliError::Usage(format!("input path {} is not a folder", dir.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(CliError::Usage(format!(
+            "input folder {} does not exist (pass the SVG folder as DIR or set `input.dir` in {CONFIG_FILE})",
+            dir.display()
+        ))),
+        Err(e) => Err(CliError::Io(format!("cannot read input folder {}: {e}", dir.display()))),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -371,11 +396,71 @@ mod tests {
     }
 
     #[test]
+    fn input_folder_exit_codes_are_exact() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(check_input_dir(t.path()).is_ok());
+        // missing path: usage (2)
+        let e = check_input_dir(&t.path().join("nope")).unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        assert!(e.message().contains("does not exist"));
+        // a file instead of a folder: usage (2)
+        let f = t.path().join("file.svg");
+        std::fs::write(&f, "x").unwrap();
+        let e = check_input_dir(&f).unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        assert!(e.message().contains("not a folder"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_input_folder_is_an_io_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("locked");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = check_input_dir(&d);
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // root can read anything; only assert when the OS really denied access
+        if let Err(e) = result {
+            assert_eq!(e.exit_code(), 3, "{}", e.message());
+            assert!(e.message().contains("cannot read input folder"));
+        }
+    }
+
+    #[test]
     fn empty_formats_in_config_is_usage_error() {
         let t = tempfile::tempdir().unwrap();
         let mut cfg = Config::default();
         cfg.input.dir = t.path().to_path_buf();
         cfg.output.formats.clear();
         assert_eq!(check(&cfg).unwrap_err().exit_code(), 2);
+    }
+
+    #[test]
+    fn project_format_values_do_not_touch_font_formats() {
+        let mut cfg = Config::default();
+        let before = cfg.output.formats.clone();
+        let args = parse(&["--format", "json"]);
+        apply_overrides(&mut cfg, &args);
+        assert_eq!(cfg.output.formats, before);
+        assert_eq!(args.project_format(), Some(ProjectFormat::Json));
+        assert!(args.reject_project_format().is_err());
+        let mixed = parse(&["--format", "toml,woff2"]);
+        apply_overrides(&mut cfg, &mixed);
+        assert_eq!(cfg.output.formats.iter().copied().collect::<Vec<_>>(), vec![Format::Woff2]);
+        assert!(parse(&[]).reject_project_format().is_ok());
+    }
+
+    #[test]
+    fn discovery_prefers_toml_then_json() {
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(discover_config(Some(t.path()), None), None);
+        std::fs::write(t.path().join("myfonty.json"), "{}").unwrap();
+        assert_eq!(discover_config(Some(t.path()), None), Some(t.path().join("myfonty.json")));
+        std::fs::write(t.path().join("myfonty.toml"), "").unwrap();
+        assert_eq!(discover_config(Some(t.path()), None), Some(t.path().join("myfonty.toml")));
+        let explicit = t.path().join("x.json");
+        assert_eq!(discover_config(Some(t.path()), Some(&explicit)), Some(explicit));
     }
 }

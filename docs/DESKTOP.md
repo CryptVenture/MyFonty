@@ -9,7 +9,7 @@ apps/desktop/
   src-tauri/                own Cargo workspace + target dir (excluded from the root workspace)
     src/lib.rs              commands (delegate to myfonty-core), window/close guard
     src/dto.rs              wire types only where core types are not Serialize (scan result, errors)
-    src/project.rs          pure helpers: open folder/project, save TOML, font path check (tested)
+    src/project.rs          pure helpers: open folder/project, trust rules, font path check (tested); project I/O is core's
     src/menu.rs             native menu; custom items just emit a `menu` event with their id
     capabilities/default.json   only `core:event:allow-listen` / `allow-unlisten`
     tauri.conf.json         productName MyFonty, id dev.myfonty.app, frontendDist ../ui, CSP
@@ -35,22 +35,25 @@ apps/desktop/
 * `build_font` emits `progress` events (`ProgressEvent`) to the window; the UI maps `Stage` to the
   step list. Only one build runs at a time (`busy` error otherwise).
 * After a build the TTF/OTF/WOFF2/WOFF bytes are read with `read_font_bytes` (extension allow-list,
-  64 MiB cap) into `new FontFace(...)` for the live tester.
+  64 MiB cap, canonicalised path that must be inside a build output folder) into `new FontFace(...)`
+  for the live tester.
 
 ## Commands
 
 | Command | Delegates to |
 |---|---|
 | `get_default_config` | `Config::default()` |
-| `open_folder(dir)` | `myfonty.toml` in the folder if present (`core::load_config`), else fresh config (family = folder name, output `<dir>/dist`) |
-| `load_config_file(path)` / `save_config_file(path, config)` | `core::load_config` / TOML via `toml` (in-folder paths saved relative) |
+| `open_folder(dir)` | `myfonty.toml` (else `myfonty.json`) in the folder if present (`core::load_config`), else fresh config (family = folder name, output `<dir>/dist`) |
+| `load_config_file(path)` / `save_config_file(path, config)` | `core::load_config` (`.toml`, `.json`, `.myfonty` only) / `core::save_config` (format by extension, in-folder paths relative, atomic); saving is limited to a project file that was opened or chosen in the save dialog |
+| `metadata_advice(config)` | `core::metadata_advice` (`MF050`-`MF059`), called on every edit for the Build view's live chips |
+| `update_project_version(path, version)` | `core::update_project_version`: writes only `names.version` (TOML edited in place); same save restriction |
 | `scan_folder(config)` | `core::scan` (as `ScanView`) |
 | `preview_folder(config)` | `core::preview`, on a blocking thread |
-| `build_font(config)` | `core::build` with a `ProgressSink` that emits `progress` |
-| `validate_font(path)` | `core::validate_file` |
-| `read_font_bytes(path)` | raw bytes (`ArrayBuffer`) |
-| `reveal_in_file_manager(path)` | `tauri-plugin-opener` (folder: open, file: reveal) |
-| `pick_folder`, `pick_project_file`, `pick_save_project` | `tauri-plugin-dialog` (called from Rust, so the webview needs no dialog permission) |
+| `build_font(config)` | `core::build` with a `ProgressSink` that emits `progress`; after success also `core::apply_version_bump`, returned as `report.new_version` (the UI applies it) |
+| `validate_font(path)` | `core::validate_file`, only for fonts inside a known build output folder |
+| `read_font_bytes(path)` | raw bytes (`ArrayBuffer`), same restriction |
+| `reveal_in_file_manager(path)` | `tauri-plugin-opener` (folder: open, file or `.app`-style folder: reveal); only inside the open project's folders |
+| `pick_folder`, `pick_project_file`, `pick_save_project(directory, fileName)` | `tauri-plugin-dialog` (called from Rust, so the webview needs no dialog permission). Open accepts `.toml`, `.json`, `.myfonty`; Save has a TOML and a JSON filter and appends `.toml` to a name without a project extension |
 | `path_kind(path)` | routes dropped paths (`dir` / `file` / `missing`) |
 | `set_document_state(title, dirty)` | window title + close-guard flag |
 | `quit_app()` | exit without the guard (after the UI asked) |
@@ -63,8 +66,10 @@ Events to the UI: `progress`, `menu` (payload = menu item id), `close-requested`
 
 ## Using the app
 
-* **Open**: choose or drop a folder of SVGs (a `myfonty.toml` inside is picked up), or open a
-  project file. Recent folders are remembered in `localStorage`.
+* **Open**: choose or drop a folder of SVGs (a `myfonty.toml` or `myfonty.json` inside is picked up), or
+  open or drop a project file (`.toml`, `.json`, `.myfonty`). Recent folders **and** project files are
+  remembered in `localStorage` (folder or file icon, TOML / JSON badge); entries that no longer exist are
+  removed when the welcome screen is shown.
 * **Glyphs**: search (press `/`), filter by Issues / Imported / Generated / Unencoded / Left out,
   arrow keys move between tiles, Enter jumps to the adjustments. The detail pane shows ascent,
   cap height, x-height, baseline and descent, and writes `bottom`, `align`, `advance`, `scale`,
@@ -72,9 +77,14 @@ Events to the UI: `progress`, `menu` (payload = menu item id), `close-requested`
   (severity chips, "Go to glyph") and a Files tab with the filename-to-Unicode mapping.
 * **Settings**: Names and license, Style, Metrics (auto / frame / tight / ink explained inline plus a
   live metrics diagram), Features, Source files, Output formats, Web.
-* **Build**: Build button, progress by stage, file sizes, "Show in Finder / File Explorer",
-  validation summary. **Test**: edit sample text with the built font and a size slider.
-* **Save** writes `myfonty.toml` (Cmd/Ctrl+S). The window title shows the project and "Edited";
+* **Build**: a **Metadata** card (family, style, version, designer, vendor ID, copyright, license, license
+  URL; the same controls and labels as Settings, built from `schema.js`, so editing marks the project edited)
+  with live review chips from core (`MF050`-`MF059`) and an *Edit all in Settings* link; *After a successful
+  build, increase the version*; the Build button (warnings never block it, they only show a notice); progress
+  by stage; the version used and what the bump did; file sizes, "Show in Finder / File Explorer", validation
+  summary. When a bump applies and a project file is open with no other unsaved changes, the file is updated
+  at once; otherwise the project is marked edited and the result says to save. **Test**: edit sample text with the built font and a size slider.
+* **Save** writes the open project file (Cmd/Ctrl+S); *Save As* chooses TOML or JSON by extension. The window title shows the project and "Edited";
   closing or switching with unsaved changes asks first.
 
 Shortcuts: Open folder Cmd/Ctrl+Shift+O, Open project Cmd/Ctrl+O, Save Cmd/Ctrl+S, Build
@@ -83,7 +93,8 @@ Cmd/Ctrl+B, views Cmd/Ctrl+1 to 4, shortcut list Cmd/Ctrl+/.
 ## Adding a setting
 
 Add the field to `myfonty-model` first. Then add one entry to `ui/schema.js` (path, label, type,
-range, help). Nothing else changes: the form, validation, reset button and project file all follow.
+range, help). Nothing else changes: the form, validation, reset button and project file all follow. To show a
+field in the Build view's Metadata card, add its path to `METADATA_PATHS` in `schema.js` (labels are never repeated).
 
 ## Develop, build, package
 
@@ -112,4 +123,5 @@ ignored e2e test with `MYFONTY_DUMP_DIR=<dir>`, link `<dir>` as `ui/dev/real` an
 
 CSP: `default-src 'self'; script-src 'self'; style-src 'self'`, images/fonts only `self`, `data:`,
 `blob:`; no inline script or style anywhere. The webview has no filesystem, dialog or shell
-permissions; all file access goes through the commands above.
+permissions; all file access goes through the commands above, which canonicalise paths and only touch
+folders of the open project or of a build (see [SECURITY.md](SECURITY.md)).

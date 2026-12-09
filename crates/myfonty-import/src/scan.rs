@@ -9,6 +9,7 @@
 //! | MF012 | Warning  | file names that differ only in letter case |
 //! | MF013 | Warning  | stem could not be mapped to Unicode (glyph kept unencoded) |
 //! | MF014 | Warning  | file or sub-directory could not be read (skipped) |
+//! | MF026 | Error    | more `.svg` files than `input.limits.max_files` |
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -32,6 +33,7 @@ struct Found {
 
 /// See module docs. Never fails for user-data problems: they become diagnostics.
 pub(crate) fn scan(cfg: &Config) -> Result<ScanResult> {
+    cfg.input.limits.check()?;
     let mut diags = Vec::new();
     let dir = &cfg.input.dir;
 
@@ -66,7 +68,21 @@ pub(crate) fn scan(cfg: &Config) -> Result<ScanResult> {
         return Ok(ScanResult { entries: Vec::new(), diagnostics: diags });
     }
 
-    let mut found = collect_svgs(dir, cfg.input.recursive, &mut diags);
+    let mut found = collect_svgs(dir, cfg.input.recursive, cfg.input.limits.max_files, &mut diags);
+    if found.len() > cfg.input.limits.max_files {
+        diags.push(
+            Diagnostic::error(
+                "MF026",
+                format!(
+                    "`{}` contains more than {} .svg files (`input.limits.max_files`); nothing was imported. Split the project or raise the limit",
+                    dir.display(),
+                    cfg.input.limits.max_files
+                ),
+            )
+            .with_file(dir),
+        );
+        return Ok(ScanResult { entries: Vec::new(), diagnostics: diags });
+    }
     found.sort_by(|a, b| a.rel.cmp(&b.rel));
 
     if found.is_empty() {
@@ -167,8 +183,9 @@ fn is_skipped_name(name: &str) -> bool {
     name.starts_with('.') && !name.eq_ignore_ascii_case(".notdef.svg")
 }
 
-/// Walk `root` (recursively when asked) and return every readable `.svg` file.
-fn collect_svgs(root: &Path, recursive: bool, diags: &mut Vec<Diagnostic>) -> Vec<Found> {
+/// Walk `root` (recursively when asked) and return every readable `.svg` file. Stops as soon as
+/// more than `max_files` were found (the caller reports `MF026`).
+fn collect_svgs(root: &Path, recursive: bool, max_files: usize, diags: &mut Vec<Diagnostic>) -> Vec<Found> {
     let mut out = Vec::new();
     let mut visited: HashSet<PathBuf> = HashSet::new();
     if let Ok(c) = fs::canonicalize(root) {
@@ -239,6 +256,9 @@ fn collect_svgs(root: &Path, recursive: bool, diags: &mut Vec<Diagnostic>) -> Ve
             }
             let rel = path.strip_prefix(root).map(Path::to_path_buf).unwrap_or_else(|_| PathBuf::from(&name));
             out.push(Found { path, rel, size: meta.len() });
+            if out.len() > max_files {
+                return out;
+            }
         }
         // Reverse so the stack pops them in sorted order.
         for d in subdirs.into_iter().rev() {
@@ -402,6 +422,27 @@ mod tests {
 
     fn stems(r: &ScanResult) -> Vec<&str> {
         r.entries.iter().map(|e| e.stem.as_str()).collect()
+    }
+
+    #[test]
+    fn too_many_files_is_mf026() {
+        let t = TempDir::new().unwrap();
+        for c in 'a'..='f' {
+            write(t.path(), &format!("{c}.svg"), SVG);
+        }
+        let mut cfg = cfg_for(t.path());
+        cfg.input.limits.max_files = 5;
+        let r = scan(&cfg).unwrap();
+        assert_eq!(codes(&r), [("MF026", Severity::Error)]);
+        assert!(r.entries.is_empty());
+        // exactly at the limit is fine
+        cfg.input.limits.max_files = 6;
+        let r = scan(&cfg).unwrap();
+        assert_eq!(r.entries.len(), 6);
+        assert!(r.diagnostics.iter().all(|d| d.code != "MF026"));
+        // a zero limit is a configuration error, not a silent "nothing imported"
+        cfg.input.limits.max_files = 0;
+        assert!(matches!(scan(&cfg), Err(myfonty_model::Error::Config(_))));
     }
 
     #[test]

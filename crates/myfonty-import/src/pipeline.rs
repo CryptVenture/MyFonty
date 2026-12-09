@@ -19,6 +19,7 @@ use crate::{ImportResult, Mapping, ScanEntry};
 const UPEM_RANGE: std::ops::RangeInclusive<u16> = 16..=16384;
 
 fn validate(cfg: &Config) -> Result<()> {
+    cfg.input.limits.check()?;
     if !UPEM_RANGE.contains(&cfg.metrics.units_per_em) {
         return Err(Error::Config(format!(
             "metrics.units_per_em must be between {} and {} (got {})",
@@ -80,7 +81,7 @@ pub(crate) fn run(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportRes
     let parsed: Vec<ParseOutput> = entries
         .par_iter()
         .map(|e| {
-            let out = svg::parse_file(&e.file);
+            let out = svg::parse_file_with(&e.file, &cfg.input.limits);
             let n = done.fetch_add(1, Ordering::Relaxed) + 1;
             progress.emit(ProgressEvent {
                 stage: Stage::Import,
@@ -111,6 +112,12 @@ pub(crate) fn run(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportRes
         diags.push(Diagnostic::error("MF045", "none of the SVG files could be imported"));
         return Err(Error::Diagnostics(diags));
     }
+
+    // Defaults are 1000-unit values: scale them to the configured em (explicit values are kept).
+    let (effective_metrics, scaled_note) = placement::scale_default_metrics(&cfg.metrics);
+    diags.extend(scaled_note);
+    let effective_cfg = Config { metrics: effective_metrics, ..cfg.clone() };
+    let cfg = &effective_cfg;
 
     // Place.
     let inputs: Vec<GlyphInput<'_>> = ok

@@ -557,23 +557,27 @@ fn broken_svg_is_reported_not_panicked() {
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"></svg>",
     )
     .unwrap();
-    let result = myfonty_core::build(&project.config("dist"), &myfonty_core::NullSink);
-    match result {
-        Ok(report) => {
-            assert!(
-                report
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.file.as_ref().is_some_and(|f| f.ends_with("x.svg")) || d.glyph.as_deref() == Some("x")),
-                "broken x.svg must be mentioned: {:?}",
-                report.diagnostics
-            );
-        }
-        Err(Error::Diagnostics(d)) => {
-            assert!(d.iter().any(|d| d.message.contains("x.svg") || d.file.is_some()), "{d:?}")
-        }
-        Err(Error::Svg { path, .. }) => assert!(path.ends_with("x.svg")),
-        Err(e) => panic!("unexpected error kind: {e}"),
+    // A broken file is skipped with a warning; the build still succeeds with the good glyphs.
+    let report = myfonty_core::build(&project.config("dist"), &myfonty_core::NullSink)
+        .unwrap_or_else(|e| panic!("a single unparsable SVG must not abort the build: {}", describe_error(&e)));
+    let mf020: Vec<_> = report.diagnostics.iter().filter(|d| d.code == "MF020").collect();
+    assert_eq!(mf020.len(), 1, "{:?}", report.diagnostics);
+    assert_eq!(mf020[0].severity, Severity::Warning);
+    assert!(mf020[0].file.as_ref().is_some_and(|f| f.ends_with("x.svg")), "{:?}", mf020[0]);
+    assert!(errors(&report.diagnostics).is_empty(), "{:?}", report.diagnostics);
+    let ttf = read_artifact(&report, Format::Ttf);
+    let t = Sfnt::parse(&ttf);
+    for c in ['H', 'E', 'L'] {
+        assert!(t.gid(c).is_some_and(|g| t.bounds(g).is_some()), "{c} must be in the font");
+    }
+    assert!(t.gid_by_name("x").is_none(), "the broken file must not become a glyph");
+
+    // --strict promotes the warning to a failure.
+    let mut strict = project.config("dist-strict");
+    strict.strict = true;
+    match myfonty_core::build(&strict, &myfonty_core::NullSink) {
+        Err(Error::Diagnostics(d)) => assert!(d.iter().any(|d| d.code == "MF020"), "{d:?}"),
+        other => panic!("--strict must fail on the MF020 warning: {other:?}"),
     }
 }
 

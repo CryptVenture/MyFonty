@@ -53,7 +53,11 @@ fn help_lists_every_subcommand_and_exit_codes() {
         assert!(s.contains(sub), "help is missing `{sub}`:\n{s}");
     }
     let long = myfonty().arg("--help").output().unwrap();
-    assert!(String::from_utf8_lossy(&long.stdout).contains("Exit codes"));
+    let long = String::from_utf8_lossy(&long.stdout);
+    assert!(long.contains("Exit codes"));
+    // the help text and the behaviour agree on the input-folder codes
+    assert!(long.contains("missing DIR"), "{long}");
+    assert!(long.contains("unreadable input folder"), "{long}");
 }
 
 #[test]
@@ -124,6 +128,83 @@ fn build_missing_input_folder_is_usage_error() {
         .assert()
         .code(2)
         .stderr(predicate::str::contains("does not exist"));
+}
+
+#[test]
+fn build_input_path_that_is_a_file_is_usage_error() {
+    let t = glyph_folder(&["A.svg"]);
+    myfonty()
+        .args(["build"])
+        .arg(t.path().join("A.svg"))
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("not a folder"));
+}
+
+#[test]
+fn quiet_still_prints_what_made_the_command_fail() {
+    // `logo.svg` is only a warning (MF013); --strict makes it fatal, and -q must not hide why.
+    let t = glyph_folder(&["A.svg", "logo.svg"]);
+    let out = tempfile::tempdir().unwrap();
+    for args in [vec!["-q", "build", "--strict"], vec!["build", "-q", "--strict"]] {
+        myfonty()
+            .args(&args)
+            .arg(t.path())
+            .arg("-o")
+            .arg(out.path())
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("MF013").and(predicate::str::contains("logo.svg")))
+            .stderr(predicate::str::contains("error(s) found"));
+    }
+    myfonty().args(["-q", "scan", "--strict"]).arg(t.path()).assert().code(1).stderr(predicate::str::contains("MF013"));
+    // without --strict, -q keeps hiding the warning and the build succeeds silently
+    myfonty()
+        .args(["-q", "build"])
+        .arg(t.path())
+        .arg("-o")
+        .arg(out.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("MF013").not());
+}
+
+#[test]
+fn oversized_file_is_skipped_with_a_warning_and_the_build_continues() {
+    let t = glyph_folder(&["A.svg"]);
+    std::fs::write(t.path().join("B.svg"), vec![b' '; 3000]).unwrap();
+    let cfg = t.path().join("p.toml");
+    std::fs::write(&cfg, "[input]\ndir = \".\"\n[input.limits]\nmax_file_bytes = 2000\n").unwrap();
+    let out = tempfile::tempdir().unwrap();
+    // the font is built from the good file; the skipped one is reported with its name
+    myfonty()
+        .args(["build", "-c"])
+        .arg(&cfg)
+        .arg("-o")
+        .arg(out.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("MF025").and(predicate::str::contains("B.svg")));
+    // --strict makes the skipped file fatal, and -q still shows why
+    myfonty()
+        .args(["-q", "build", "--strict", "-c"])
+        .arg(&cfg)
+        .arg("-o")
+        .arg(out.path())
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("MF025").and(predicate::str::contains("B.svg")));
+}
+
+#[test]
+fn unsafe_basename_is_a_config_error() {
+    let t = glyph_folder(&["A.svg"]);
+    myfonty()
+        .args(["build", "--basename", "../evil"])
+        .arg(t.path())
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("output.basename"));
 }
 
 #[test]

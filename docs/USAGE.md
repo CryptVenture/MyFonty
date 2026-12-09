@@ -43,17 +43,20 @@ Tips:
 ### Desktop app
 
 1. Start MyFonty and choose **File > Open Folder...** (`Ctrl/Cmd+Shift+O`), or drop the folder on
-   the window. An existing `myfonty.toml` is loaded automatically.
+   the window. An existing project file (`myfonty.toml` or `myfonty.json`) is loaded automatically.
 2. **Glyphs** (`Ctrl/Cmd+1`): every file with its resolved character and a live preview drawn with
    the real placement. Problems (unmappable names, conflicts, unsupported SVG features) are listed
    with their `MFxxx` code; fix names or add per-glyph overrides.
 3. **Settings** (`Ctrl/Cmd+2`): names, style, metrics, features, output formats, web options.
    Hover a field for its meaning; the keys match [CONFIG.md](CONFIG.md) one to one.
-4. **Build** (`Ctrl/Cmd+B`, or the Build button): writes the files into the output folder and
-   shows the report. *Show Output Folder* opens it.
+4. **Build** (`Ctrl/Cmd+B`, or the Build button): first check the **Metadata** card at the top (family,
+   style, version, designer, copyright, license, vendor ID; chips list what is missing). Then build: the files
+   go to the output folder and the report shows the version used. Optionally choose *After a successful build,
+   increase the version*. *Show Output Folder* opens the folder.
 5. **Test** (`Ctrl/Cmd+4`): type with the freshly built font before installing it.
-6. **File > Save Project** (`Ctrl/Cmd+S`) writes `myfonty.toml` next to your SVGs, so the same
-   project can later be built from the command line or CI.
+6. **File > Save Project** (`Ctrl/Cmd+S`) writes `myfonty.toml` next to your SVGs (*Save As* can also
+   write `.json`), so the same project can later be reopened in the app, fixed and rebuilt, or built from the
+   command line or CI. See [PROJECT-FILE.md](PROJECT-FILE.md).
 
 ### Command line
 
@@ -72,6 +75,10 @@ myfonty scan my-font
 myfonty init my-font --family "Hand Drawn"
 cd my-font && myfonty                       # no subcommand + myfonty.toml present = build
 
+# review the metadata, convert, raise the version after a good build
+myfonty project show my-font/myfonty.toml
+myfonty build my-font --bump-version patch
+
 # check results
 myfonty validate dist/*.ttf dist/*.otf
 myfonty info dist/HandDrawn-Regular.ttf
@@ -86,8 +93,8 @@ The full flag list is in [CLI.md](CLI.md). Exit codes: `0` success, `1` build/va
 
 ### Library
 
-Rust programs can call the same pipeline: `myfonty_core::load_config`, `scan`, `preview`, `build`,
-`validate_file`. See [ARCHITECTURE.md](ARCHITECTURE.md).
+Rust programs can call the same pipeline: `myfonty_core::load_config`, `save_config`, `scan`, `preview`, `build`,
+`validate_file`, `metadata_advice`, `bump_version`. See [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## 3. What you get
 

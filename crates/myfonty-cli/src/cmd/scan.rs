@@ -125,7 +125,7 @@ pub fn run(args: ScanArgs, ui: &Ui) -> Result<(), CliError> {
     } else {
         print_out(&table(&result, &config.input.dir))?;
     }
-    ui.diagnostics(&result.diagnostics);
+    ui.diagnostics_strict(&result.diagnostics, config.strict);
     let unmapped = result.entries.iter().filter(|e| is_unmapped(&e.mapping)).count();
     let ligatures = result.entries.iter().filter(|e| matches!(e.mapping, Mapping::Ligature(_))).count();
     ui.log(format!(

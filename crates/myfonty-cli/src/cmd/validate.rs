@@ -45,7 +45,7 @@ pub fn run(args: ValidateArgs, ui: &Ui) -> Result<(), CliError> {
         if let Some(e) = &r.error {
             ui.error(e);
         } else {
-            ui.diagnostics(&r.diagnostics);
+            ui.diagnostics_strict(&r.diagnostics, args.strict);
         }
         if !args.json && !ui.quiet {
             let (e, w, _) = ui::counts(&r.diagnostics);

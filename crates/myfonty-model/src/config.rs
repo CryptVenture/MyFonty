@@ -8,9 +8,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::Format;
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+/// The project-file format this build of MyFonty reads and writes (see docs/PROJECT-FILE.md).
+/// Files declaring a larger `format_version` are refused; older ones are migrated on load.
+pub const CURRENT_FORMAT_VERSION: u32 = 1;
+
+fn default_format_version() -> u32 {
+    CURRENT_FORMAT_VERSION
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Version of the project-file format (`1`). Written on save; a file without it is version 1.
+    #[serde(default = "default_format_version")]
+    pub format_version: u32,
+    /// Which MyFonty wrote the file (`"myfonty 0.1.0"`). Written on save, ignored on load.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generator: Option<String>,
     pub input: InputConfig,
     pub names: FontNames,
     pub style: StyleConfig,
@@ -24,6 +38,24 @@ pub struct Config {
     pub strict: bool,
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            format_version: CURRENT_FORMAT_VERSION,
+            generator: None,
+            input: InputConfig::default(),
+            names: FontNames::default(),
+            style: StyleConfig::default(),
+            metrics: MetricsConfig::default(),
+            features: FeatureConfig::default(),
+            output: OutputConfig::default(),
+            web: WebConfig::default(),
+            glyphs: BTreeMap::new(),
+            strict: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputConfig {
@@ -34,11 +66,84 @@ pub struct InputConfig {
     pub prefer: ConflictPolicy,
     /// Assign Private Use Area codepoints to glyphs that have no Unicode mapping.
     pub pua: bool,
+    /// Resource limits applied to the (untrusted) SVG files.
+    pub limits: Limits,
 }
 
 impl Default for InputConfig {
     fn default() -> Self {
-        Self { dir: PathBuf::new(), recursive: false, prefer: ConflictPolicy::Error, pua: false }
+        Self {
+            dir: PathBuf::new(),
+            recursive: false,
+            prefer: ConflictPolicy::Error,
+            pua: false,
+            limits: Limits::default(),
+        }
+    }
+}
+
+/// Resource limits for reading untrusted SVG files. A file that exceeds one is skipped with a
+/// warning diagnostic (`MF025`, `MF027`, `MF028`) and the build continues; too many files give the
+/// error `MF026`. See docs/SECURITY.md.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    /// Largest accepted SVG file, in bytes (`MF025`).
+    pub max_file_bytes: u64,
+    /// Largest number of SVG files in one project (`MF026`).
+    pub max_files: usize,
+    /// Most path segments per glyph, counting strokes and dashes (`MF027`).
+    pub max_points: usize,
+    /// Most separate contours per glyph (`MF027`).
+    pub max_contours: usize,
+    /// Largest accepted absolute coordinate / viewBox value, in SVG user units (`MF028`).
+    pub max_coordinate: f64,
+    /// Deepest element nesting, including `<use>` expansion (`MF027`).
+    pub max_depth: u32,
+    /// Most elements after `<use>` / reference expansion (`MF027`).
+    pub max_elements: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_file_bytes: 10 * 1024 * 1024,
+            max_files: 20_000,
+            max_points: 500_000,
+            max_contours: 5_000,
+            max_coordinate: 1e7,
+            max_depth: 128,
+            max_elements: 200_000,
+        }
+    }
+}
+
+impl Limits {
+    /// Every limit must be positive (and the coordinate limit finite).
+    pub fn check(&self) -> crate::Result<()> {
+        let zero = |name: &str| Err(crate::Error::Config(format!("input.limits.{name} must be greater than 0")));
+        if self.max_file_bytes == 0 {
+            return zero("max_file_bytes");
+        }
+        if self.max_files == 0 {
+            return zero("max_files");
+        }
+        if self.max_points == 0 {
+            return zero("max_points");
+        }
+        if self.max_contours == 0 {
+            return zero("max_contours");
+        }
+        if !(self.max_coordinate.is_finite() && self.max_coordinate > 0.0) {
+            return Err(crate::Error::Config("input.limits.max_coordinate must be a positive, finite number".into()));
+        }
+        if self.max_depth == 0 {
+            return zero("max_depth");
+        }
+        if self.max_elements == 0 {
+            return zero("max_elements");
+        }
+        Ok(())
     }
 }
 
@@ -208,6 +313,9 @@ pub struct OutputConfig {
     pub formats: BTreeSet<Format>,
     /// Unix seconds for head.created/modified. `None` = `SOURCE_DATE_EPOCH` or now.
     pub timestamp: Option<i64>,
+    /// After a successful build, increase `names.version` in the project (front ends apply it;
+    /// `build()` itself never writes project files). See `myfonty_core::bump_version`.
+    pub bump_version: BumpKind,
 }
 
 impl Default for OutputConfig {
@@ -217,8 +325,21 @@ impl Default for OutputConfig {
             basename: None,
             formats: [Format::Ttf, Format::Otf, Format::Woff, Format::Woff2].into(),
             timestamp: None,
+            bump_version: BumpKind::None,
         }
     }
+}
+
+/// Which part of the font version to increase after a successful build.
+/// `"1.234"` is major 1, minor 23, patch 4: `patch` -> `1.235`, `minor` -> `1.240`, `major` -> `2.000`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BumpKind {
+    #[default]
+    None,
+    Patch,
+    Minor,
+    Major,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -273,4 +394,38 @@ pub struct GlyphOverride {
     pub align: Option<String>,
     /// Extra multiplier applied to the global scale.
     pub scale: Option<f32>,
+}
+
+#[cfg(test)]
+mod limits_tests {
+    use super::*;
+
+    #[test]
+    fn limits_default_when_omitted_and_are_additive() {
+        let cfg: Config = toml::from_str("[input]\ndir = \"x\"\n").unwrap();
+        assert_eq!(cfg.input.limits, Limits::default());
+        let cfg: Config = toml::from_str("[input.limits]\nmax_files = 7\n").unwrap();
+        assert_eq!(cfg.input.limits.max_files, 7);
+        assert_eq!(cfg.input.limits.max_file_bytes, 10 * 1024 * 1024);
+        assert!(toml::from_str::<Config>("[input.limits]\nmax_filez = 7\n").is_err(), "unknown keys are errors");
+    }
+
+    #[test]
+    fn limits_must_be_positive() {
+        assert!(Limits::default().check().is_ok());
+        for f in [
+            |l: &mut Limits| l.max_file_bytes = 0,
+            |l: &mut Limits| l.max_files = 0,
+            |l: &mut Limits| l.max_points = 0,
+            |l: &mut Limits| l.max_contours = 0,
+            |l: &mut Limits| l.max_coordinate = 0.0,
+            |l: &mut Limits| l.max_coordinate = f64::NAN,
+            |l: &mut Limits| l.max_depth = 0,
+            |l: &mut Limits| l.max_elements = 0,
+        ] {
+            let mut l = Limits::default();
+            f(&mut l);
+            assert!(matches!(l.check(), Err(crate::Error::Config(_))), "{l:?}");
+        }
+    }
 }

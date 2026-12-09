@@ -5,6 +5,7 @@ pub mod completions;
 pub mod info;
 pub mod init;
 pub mod man;
+pub mod project;
 pub mod scan;
 pub mod validate;
 pub mod wizard;

@@ -1,6 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use myfonty_core::Config;
+use myfonty_core::{Config, ProjectFormat, is_project_file};
 
 use super::print_out;
 use crate::cli::{CONFIG_FILE, InitArgs};
@@ -18,20 +18,55 @@ pub fn initial_config(args: &InitArgs) -> Config {
     cfg
 }
 
+/// Where `init` writes and in which format: `DIR` may itself be a project file name
+/// (`proj.json`); `--format toml|json` picks the format of `DIR/myfonty.<ext>` and must agree with
+/// an explicit file name.
+pub fn target(args: &InitArgs) -> Result<(PathBuf, ProjectFormat), CliError> {
+    let asked = args.cfg.project_format();
+    if is_project_file(&args.dir) {
+        let by_name = ProjectFormat::from_path(&args.dir);
+        if asked.is_some_and(|a| a != by_name) {
+            return Err(CliError::Usage(format!(
+                "--format {} contradicts the file name {}",
+                asked.map(ProjectFormat::name).unwrap_or_default().to_lowercase(),
+                args.dir.display()
+            )));
+        }
+        return Ok((args.dir.clone(), by_name));
+    }
+    let format = asked.unwrap_or(ProjectFormat::Toml);
+    let name = match format {
+        ProjectFormat::Toml => CONFIG_FILE,
+        ProjectFormat::Json => "myfonty.json",
+    };
+    Ok((args.dir.join(name), format))
+}
+
 pub fn run(args: InitArgs, ui: &Ui) -> Result<(), CliError> {
-    let text = template::render(&initial_config(&args))?;
+    let (path, format) = target(&args)?;
+    // Stamp format_version / generator and keep `input.dir = "."` relative to the new file.
+    let cfg = myfonty_core::config_for_project_file(&initial_config(&args), &path);
     if args.stdout {
-        return print_out(&text);
+        return match format {
+            ProjectFormat::Toml => print_out(&template::render(&cfg)?),
+            ProjectFormat::Json => print_out(&myfonty_core::serialize_config(&path, &cfg)?),
+        };
     }
-    if args.dir.exists() && !args.dir.is_dir() {
-        return Err(CliError::Usage(format!("{} is not a directory", args.dir.display())));
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    if folder.exists() && !folder.is_dir() {
+        return Err(CliError::Usage(format!("{} is not a directory", folder.display())));
     }
-    std::fs::create_dir_all(&args.dir).map_err(|e| CliError::io(&args.dir.display().to_string(), e))?;
-    let path = args.dir.join(CONFIG_FILE);
+    std::fs::create_dir_all(folder).map_err(|e| CliError::io(&folder.display().to_string(), e))?;
     if path.exists() && !args.force {
         return Err(CliError::Usage(format!("{} already exists (use --force to overwrite)", path.display())));
     }
-    std::fs::write(&path, text).map_err(|e| CliError::io(&path.display().to_string(), e))?;
+    match format {
+        ProjectFormat::Toml => {
+            let text = template::render(&cfg)?;
+            myfonty_core::write_atomic(&path, text.as_bytes())?;
+        }
+        ProjectFormat::Json => myfonty_core::save_config(&path, &cfg)?,
+    }
     ui.success(format!("wrote {}", path.display()));
     ui.log("next: put your SVG glyphs next to it, then run `myfonty build`");
     Ok(())
@@ -78,5 +113,18 @@ mod tests {
         run(forced, &ui).unwrap();
         let cfg = myfonty_core::load_config(&dir.join(CONFIG_FILE)).unwrap();
         assert_eq!(cfg.names.family, "Z");
+    }
+
+    #[test]
+    fn target_follows_file_name_and_format_flag() {
+        let t = |extra: &[&str]| target(&init_args(extra));
+        assert_eq!(t(&[]).unwrap(), (PathBuf::from("./myfonty.toml"), ProjectFormat::Toml));
+        assert_eq!(t(&["d", "--format", "json"]).unwrap(), (PathBuf::from("d/myfonty.json"), ProjectFormat::Json));
+        assert_eq!(t(&["p.json"]).unwrap(), (PathBuf::from("p.json"), ProjectFormat::Json));
+        assert_eq!(t(&["p.myfonty", "--format", "json"]).unwrap().1, ProjectFormat::Json);
+        assert_eq!(t(&["p.toml", "--format", "toml"]).unwrap().1, ProjectFormat::Toml);
+        assert!(t(&["p.toml", "--format", "json"]).is_err());
+        // font formats alone do not change the project format
+        assert_eq!(t(&["-f", "ttf"]).unwrap().1, ProjectFormat::Toml);
     }
 }

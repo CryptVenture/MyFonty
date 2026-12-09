@@ -62,11 +62,12 @@ fn run(cli: Cli, ui: &Ui) -> Result<(), CliError> {
         Some(Command::Init(a)) => cmd::init::run(a, ui),
         Some(Command::Wizard(a)) => cmd::wizard::run(a, ui),
         Some(Command::Info(a)) => cmd::info::run(a, ui),
+        Some(Command::Project(a)) => cmd::project::run(a, ui),
         Some(Command::Completions { shell }) => cmd::completions::run(shell),
         Some(Command::Man { out }) => cmd::man::run(out, ui),
         None => {
             // No subcommand: behave like `build` when a project file is present, else show help.
-            if std::path::Path::new(cli::CONFIG_FILE).is_file() {
+            if overrides::discover_config(None, None).is_some() {
                 let args = cmd::build::default_args();
                 cmd::build::run(args, ui)
             } else {

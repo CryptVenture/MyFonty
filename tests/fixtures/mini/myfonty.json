@@ -1,0 +1,14 @@
+{
+  "format_version": 1,
+  "input": { "dir": "." },
+  "names": {
+    "family": "Mini Fixture",
+    "version": "1.000",
+    "license": "CC0-1.0"
+  },
+  "output": {
+    "dir": "dist",
+    "formats": ["ttf", "otf", "woff", "woff2", "eot", "svg"],
+    "timestamp": 1700000000
+  }
+}

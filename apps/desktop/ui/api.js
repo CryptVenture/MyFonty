@@ -19,12 +19,14 @@ export const pathKind = (path) => call('path_kind', { path });
 export const scanFolder = (config) => call('scan_folder', { config });
 export const previewFolder = (config) => call('preview_folder', { config });
 export const buildFont = (config) => call('build_font', { config });
+export const metadataAdvice = (config) => call('metadata_advice', { config });
+export const updateProjectVersion = (path, version) => call('update_project_version', { path, version });
 export const validateFont = (path) => call('validate_font', { path });
 export const readFontBytes = (path) => call('read_font_bytes', { path });
 export const reveal = (path) => call('reveal_in_file_manager', { path });
 export const pickFolder = (title) => call('pick_folder', { title: title ?? null });
 export const pickProjectFile = () => call('pick_project_file');
-export const pickSaveProject = (directory) => call('pick_save_project', { directory: directory ?? null });
+export const pickSaveProject = (directory, fileName) => call('pick_save_project', { directory: directory ?? null, fileName: fileName ?? null });
 export const setDocumentState = (title, dirty) => call('set_document_state', { title, dirty });
 export const quitApp = () => call('quit_app');
 

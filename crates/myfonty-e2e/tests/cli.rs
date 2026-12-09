@@ -209,10 +209,14 @@ fn exit_codes_follow_the_contract() {
     let strict = run(work, &["build", input, "-o", "strict-out", "--strict"]);
     assert_eq!(strict.status.code(), Some(1), "{}", text(&strict.stderr));
     assert!(text(&strict.stderr).contains("MF013"), "{}", text(&strict.stderr));
-    // A missing input folder is reported as a configuration (2) or I/O (3) error, never as a crash.
+    // A missing input folder given on the command line is a usage error: exactly 2, no crash.
     let missing = run(work, &["build", work.join("nope").to_str().unwrap(), "-o", "x"]);
-    assert!(matches!(missing.status.code(), Some(2 | 3)), "{:?}: {}", missing.status.code(), text(&missing.stderr));
+    assert_eq!(missing.status.code(), Some(2), "{}", text(&missing.stderr));
     assert!(text(&missing.stderr).contains("nope"), "the message must name the folder: {}", text(&missing.stderr));
+    // -q never hides the cause of a failure.
+    let quiet = run(work, &["build", input, "-o", "strict-out", "--strict", "-q"]);
+    assert_eq!(quiet.status.code(), Some(1));
+    assert!(text(&quiet.stderr).contains("MF013"), "{}", text(&quiet.stderr));
     // 3: an unreadable font file.
     let no_font = run(work, &["validate", work.join("nope.ttf").to_str().unwrap()]);
     assert_eq!(no_font.status.code(), Some(3), "{}", text(&no_font.stderr));

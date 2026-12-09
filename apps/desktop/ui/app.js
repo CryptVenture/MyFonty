@@ -143,7 +143,7 @@ async function save() {
 }
 async function saveAs() {
   if (!state.cfg) return false;
-  const path = await api.pickSaveProject(state.cfg.input.dir).catch(() => null);
+  const path = await api.pickSaveProject(state.cfg.input.dir, state.projectPath ? basename(state.projectPath) : null).catch(() => null);
   if (!path) return false;
   try {
     await api.saveConfigFile(path, state.cfg);
@@ -177,6 +177,7 @@ function setView(id) {
   if (id === 'test') showTester();
   updateRail();
   renderTopbar();
+  emit('view');
 }
 
 function renderWelcomeView() {

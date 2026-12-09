@@ -6,12 +6,16 @@ use std::path::PathBuf;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand, ValueHint};
 use clap_complete::Shell;
-use myfonty_model::{ConflictPolicy, FontDisplay, Format, HorizontalMode, ScaleMode, VerticalMode};
+use myfonty_core::ProjectFormat;
+use myfonty_model::{BumpKind, ConflictPolicy, FontDisplay, Format, HorizontalMode, ScaleMode, VerticalMode};
 use serde::de::IntoDeserializer;
 use serde::de::value::{Error as DeError, StrDeserializer};
 
 /// Name of the project file looked up in the working directory.
 pub const CONFIG_FILE: &str = "myfonty.toml";
+
+/// Project file names looked up automatically, in order (see docs/PROJECT-FILE.md).
+pub const PROJECT_FILE_NAMES: [&str; 2] = ["myfonty.toml", "myfonty.json"];
 
 pub const LONG_VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
@@ -28,8 +32,11 @@ const ABOUT_EXIT_CODES: &str = "\
 Exit codes:
   0  success
   1  build or validation errors (diagnostics with severity `error`, or warnings with --strict)
-  2  usage or configuration error
-  3  I/O error (missing file, unreadable folder, unwritable output)
+  2  usage or configuration error (bad flag, bad project file, missing DIR)
+  3  I/O error (missing config or font file, unreadable input folder, unwritable output)
+
+`--quiet` hides progress and warnings only: errors, and the diagnostics that made a build fail
+(including warnings promoted by --strict), are always printed.
 
 Colour follows NO_COLOR / CLICOLOR and is disabled when output is not a terminal.
 Machine output: --json prints the result on stdout; human logs always go to stderr.";
@@ -75,6 +82,8 @@ pub enum Command {
     Wizard(WizardArgs),
     /// Print names, metrics, glyph count and tables of a font file.
     Info(InfoArgs),
+    /// Inspect, convert and migrate project files (myfonty.toml / .json / .myfonty).
+    Project(ProjectArgs),
     /// Generate shell completions on stdout.
     Completions {
         /// Target shell.
@@ -104,6 +113,11 @@ pub struct BuildArgs {
     /// Print the BuildReport as JSON on stdout.
     #[arg(long)]
     pub json: bool,
+
+    /// After a successful build, increase the font version (patch +0.001, minor +0.010, major
+    /// +1.000) and save it to the project file the configuration was loaded from.
+    #[arg(long, value_name = "KIND", conflicts_with = "watch", value_parser = enum_parser::<BumpKind>(&["none", "patch", "minor", "major"]))]
+    pub bump_version: Option<BumpKind>,
 
     /// Rebuild whenever an SVG or the config file changes (polls mtimes; Ctrl-C to stop).
     #[arg(long)]
@@ -160,11 +174,12 @@ pub struct InfoArgs {
 
 #[derive(Debug, Args)]
 pub struct InitArgs {
-    /// Directory to write myfonty.toml into (created if needed).
-    #[arg(value_name = "DIR", default_value = ".", value_hint = ValueHint::DirPath)]
+    /// Directory to write myfonty.toml (or myfonty.json) into, created if needed. A path ending
+    /// in .toml, .json or .myfonty is used as the project file itself.
+    #[arg(value_name = "DIR|FILE", default_value = ".", value_hint = ValueHint::AnyPath)]
     pub dir: PathBuf,
 
-    /// Overwrite an existing myfonty.toml.
+    /// Overwrite an existing project file.
     #[arg(long)]
     pub force: bool,
 
@@ -174,6 +189,59 @@ pub struct InitArgs {
 
     #[command(flatten)]
     pub cfg: ConfigArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct ProjectArgs {
+    #[command(subcommand)]
+    pub command: ProjectCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProjectCommand {
+    /// Print the resolved configuration of a project file and review its metadata.
+    Show(ProjectShowArgs),
+    /// Convert a project file between TOML and JSON (by file extension).
+    Convert(ProjectConvertArgs),
+    /// Rewrite a project file in the current format version, keeping a .bak copy.
+    Migrate(ProjectMigrateArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ProjectShowArgs {
+    /// Project file (.toml, .json or .myfonty).
+    #[arg(value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub file: PathBuf,
+
+    /// Print the resolved configuration and the metadata advice as JSON on stdout.
+    #[arg(long)]
+    pub json: bool,
+
+    /// Exit 1 when the metadata review has warnings.
+    #[arg(long)]
+    pub strict: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ProjectConvertArgs {
+    /// Existing project file.
+    #[arg(value_name = "FROM", value_hint = ValueHint::FilePath)]
+    pub from: PathBuf,
+
+    /// New project file; its extension (.toml, .json, .myfonty) picks the format.
+    #[arg(value_name = "TO", value_hint = ValueHint::FilePath)]
+    pub to: PathBuf,
+
+    /// Overwrite TO when it exists.
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ProjectMigrateArgs {
+    /// Project file to bring up to the current format version.
+    #[arg(value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub file: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -330,6 +398,7 @@ pub struct ConfigArgs {
     #[arg(long, help_heading = "Output")]
     pub basename: Option<String>,
     /// Formats to write, comma separated or repeated: ttf otf woff woff2 eot svg, or `all`.
+    /// (`myfonty init` also takes `toml` or `json` here to choose the project file format.)
     #[arg(short, long = "format", value_name = "FMT", help_heading = "Output", value_delimiter = ',', value_parser = parse_format_arg)]
     pub formats: Vec<FormatArg>,
     /// Unix timestamp for head.created/modified (default: SOURCE_DATE_EPOCH, else now).
@@ -365,16 +434,24 @@ pub struct ConfigArgs {
     pub specimen: bool,
 }
 
-/// `--format` value: one format or `all`.
+/// `--format` value: one font format, `all`, or (for `init` only) a project file format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatArg {
     One(Format),
     All,
+    /// `toml` / `json`: the format of the project file `init` writes. Rejected by other commands.
+    Project(ProjectFormat),
 }
 
 pub fn parse_format_arg(s: &str) -> Result<FormatArg, String> {
     if s.eq_ignore_ascii_case("all") {
         return Ok(FormatArg::All);
+    }
+    if s.eq_ignore_ascii_case("toml") {
+        return Ok(FormatArg::Project(ProjectFormat::Toml));
+    }
+    if s.eq_ignore_ascii_case("json") {
+        return Ok(FormatArg::Project(ProjectFormat::Json));
     }
     s.parse::<Format>()
         .map(FormatArg::One)
@@ -447,5 +524,29 @@ mod tests {
         assert_eq!(parse_format_arg("WOFF2").unwrap(), FormatArg::One(Format::Woff2));
         assert_eq!(parse_format_arg("all").unwrap(), FormatArg::All);
         assert!(parse_format_arg("exe").is_err());
+    }
+
+    #[test]
+    fn bump_and_project_format_flags_parse() {
+        let b = |extra: &[&str]| {
+            let mut argv = vec!["myfonty", "build"];
+            argv.extend_from_slice(extra);
+            Cli::try_parse_from(argv)
+        };
+        for (v, k) in [
+            ("none", BumpKind::None),
+            ("patch", BumpKind::Patch),
+            ("minor", BumpKind::Minor),
+            ("major", BumpKind::Major),
+        ] {
+            match b(&["--bump-version", v]).unwrap().command {
+                Some(Command::Build(a)) => assert_eq!(a.bump_version, Some(k)),
+                _ => unreachable!(),
+            }
+        }
+        assert!(b(&["--bump-version", "huge"]).is_err());
+        assert!(b(&["--watch", "--bump-version", "patch"]).is_err());
+        assert_eq!(parse_format_arg("JSON").unwrap(), FormatArg::Project(ProjectFormat::Json));
+        assert_eq!(parse_format_arg("toml").unwrap(), FormatArg::Project(ProjectFormat::Toml));
     }
 }

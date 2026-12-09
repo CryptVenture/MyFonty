@@ -146,13 +146,62 @@ fn shapes_strokes_donuts_and_use() {
 }
 
 #[test]
+fn default_metrics_scale_with_units_per_em() {
+    for (upem, ascent, descent, cap, sb) in [(2048u16, 1638, 410, 1434, 102), (1024, 819, 205, 717, 51)] {
+        let dir = tempfile::tempdir().unwrap();
+        mini_set(dir.path());
+        let mut c = cfg(dir.path());
+        c.metrics.units_per_em = upem;
+        let r = import(&c, &NullSink).unwrap();
+        let f = &r.font;
+        assert_eq!((f.metrics.ascent, f.metrics.descent), (ascent, descent), "upem {upem}");
+        assert_eq!(f.metrics.cap_height, cap, "upem {upem}");
+        let e = glyph(f, 'E').bounds().unwrap();
+        assert!(near(e.y0, 0.0) && (e.y1 - f64::from(cap)).abs() < 0.011, "{e:?}");
+        assert!((e.x0 - f64::from(sb)).abs() < 0.011, "side bearing {sb}: {e:?}");
+        // space defaults to a quarter em
+        assert_eq!(glyph(f, ' ').advance, upem / 4);
+        let note = r.diagnostics.iter().find(|d| d.code == "MF035").expect("MF035");
+        assert_eq!(note.severity, Severity::Info);
+        assert!(note.message.contains(&format!("ascent 800 -> {ascent}")), "{}", note.message);
+    }
+}
+
+#[test]
+fn explicit_metrics_are_not_scaled_and_1000_upem_is_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    mini_set(dir.path());
+    let mut c = cfg(dir.path());
+    c.metrics.units_per_em = 2048;
+    c.metrics.ascent = 1500; // explicit; descent / cap_height / side_bearing stay at their defaults
+    let r = import(&c, &NullSink).unwrap();
+    assert_eq!((r.font.metrics.ascent, r.font.metrics.descent, r.font.metrics.cap_height), (1500, 410, 1434));
+    let note = r.diagnostics.iter().find(|d| d.code == "MF035").unwrap();
+    assert!(!note.message.contains("ascent"), "{}", note.message);
+
+    // every metric explicit (and different from the defaults): nothing to report
+    c.metrics.descent = 500;
+    c.metrics.cap_height = 1400;
+    c.metrics.side_bearing = 80;
+    let r = import(&c, &NullSink).unwrap();
+    assert_eq!((r.font.metrics.ascent, r.font.metrics.descent, r.font.metrics.cap_height), (1500, 500, 1400));
+    assert!(r.diagnostics.iter().all(|d| d.code != "MF035"));
+
+    let r = import(&cfg(dir.path()), &NullSink).unwrap();
+    assert_eq!((r.font.metrics.ascent, r.font.metrics.descent, r.font.metrics.cap_height), (800, 200, 700));
+    assert!(r.diagnostics.iter().all(|d| d.code != "MF035"));
+}
+
+#[test]
 fn broken_file_only_loses_that_file() {
     let dir = tempfile::tempdir().unwrap();
     mini_set(dir.path());
     std::fs::write(dir.path().join("U+0041.svg"), "this is not svg").unwrap();
     let r = import(&cfg(dir.path()), &NullSink).unwrap();
-    let err: Vec<_> = r.diagnostics.iter().filter(|d| d.severity == Severity::Error).collect();
+    assert!(!r.diagnostics.iter().any(|d| d.severity == Severity::Error), "{:?}", r.diagnostics);
+    let err: Vec<_> = r.diagnostics.iter().filter(|d| d.code == "MF020").collect();
     assert_eq!(err.len(), 1, "{err:?}");
+    assert_eq!(err[0].severity, Severity::Warning);
     assert_eq!(err[0].code, "MF020");
     assert!(err[0].file.as_ref().unwrap().ends_with("U+0041.svg"));
     assert!(r.font.glyphs.iter().all(|g| !g.codepoints.contains(&'A')));
@@ -244,4 +293,42 @@ fn ignored_files_are_skipped() {
     c.glyphs.insert("U+0067".into(), GlyphOverride { ignore: true, ..Default::default() });
     let r = import(&c, &NullSink).unwrap();
     assert!(r.font.glyphs.iter().all(|g| !g.codepoints.contains(&'g')));
+}
+
+#[test]
+fn hostile_files_are_reported_per_file_and_never_become_glyphs() {
+    let d = tempfile::tempdir().unwrap();
+    mini_set(d.path());
+    // a reference bomb and an absurd viewBox next to the real glyphs
+    let mut defs = String::from(r#"<g id="l0"><rect width="1" height="1"/></g>"#);
+    for i in 1..=50 {
+        defs.push_str(&format!(r##"<g id="l{i}"><use href="#l{}"/><use href="#l{}"/></g>"##, i - 1, i - 1));
+    }
+    write(d.path(), "U+0041.svg", 10.0, 10.0, &format!(r##"<defs>{defs}</defs><use href="#l50"/>"##));
+    std::fs::write(
+        d.path().join("U+0042.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1e30 1e30"><rect width="1" height="1"/></svg>"#,
+    )
+    .unwrap();
+    std::fs::write(d.path().join("U+0043.svg"), vec![b' '; 5000]).unwrap();
+
+    let mut c = cfg(d.path());
+    c.input.limits.max_file_bytes = 4000;
+    let r = import(&c, &NullSink).expect("the real glyphs still import");
+    let count = |code: &str| r.diagnostics.iter().filter(|x| x.code == code).count();
+    assert_eq!(count("MF025"), 1, "{:?}", r.diagnostics);
+    assert_eq!(count("MF027"), 1, "{:?}", r.diagnostics);
+    assert_eq!(count("MF028"), 1, "{:?}", r.diagnostics);
+    for code in ["MF025", "MF027", "MF028"] {
+        let d = r.diagnostics.iter().find(|x| x.code == code).unwrap();
+        assert_eq!(d.severity, Severity::Warning);
+        assert!(d.file.is_some(), "every finding names its file: {d:?}");
+    }
+    // none of the hostile files became a glyph
+    for bad in ["A", "B", "C"] {
+        assert!(r.font.glyphs.iter().all(|g| g.name != bad), "{bad} must not be imported");
+    }
+    assert!(r.font.glyphs.iter().any(|g| g.name == "E"));
+    // skipped files are warnings: the font is still produced
+    assert!(r.diagnostics.iter().all(|d| d.severity != Severity::Error), "{:?}", r.diagnostics);
 }

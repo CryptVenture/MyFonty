@@ -1,0 +1,81 @@
+{
+  "format_version": 1,
+  "generator": "myfonty <VERSION>",
+  "input": {
+    "dir": "",
+    "recursive": false,
+    "prefer": "error",
+    "pua": false,
+    "limits": {
+      "max_file_bytes": 10485760,
+      "max_files": 20000,
+      "max_points": 500000,
+      "max_contours": 5000,
+      "max_coordinate": 10000000.0,
+      "max_depth": 128,
+      "max_elements": 200000
+    }
+  },
+  "names": {
+    "family": "MyFont",
+    "subfamily": "",
+    "full_name": null,
+    "postscript_name": null,
+    "version": "1.000",
+    "copyright": "",
+    "trademark": "",
+    "license": "",
+    "license_url": "",
+    "description": "",
+    "designer": "",
+    "designer_url": "",
+    "manufacturer": "",
+    "vendor_url": "",
+    "vendor_id": "NONE"
+  },
+  "style": {
+    "weight": 400,
+    "width": 5,
+    "italic": false,
+    "italic_angle": 0.0
+  },
+  "metrics": {
+    "units_per_em": 1000,
+    "ascent": 800,
+    "descent": 200,
+    "line_gap": 0,
+    "cap_height": 700,
+    "scale": "auto",
+    "vertical": "auto",
+    "horizontal": "auto",
+    "frame_baseline": 0.8,
+    "side_bearing": 50,
+    "space_width": null,
+    "tolerance": 0.5
+  },
+  "features": {
+    "ligatures": true,
+    "alternates": true
+  },
+  "output": {
+    "dir": "dist",
+    "basename": null,
+    "formats": [
+      "ttf",
+      "otf",
+      "woff",
+      "woff2"
+    ],
+    "timestamp": null,
+    "bump_version": "none"
+  },
+  "web": {
+    "css": true,
+    "specimen": true,
+    "font_display": "swap",
+    "url_prefix": "",
+    "unicode_range": false
+  },
+  "glyphs": {},
+  "strict": false
+}

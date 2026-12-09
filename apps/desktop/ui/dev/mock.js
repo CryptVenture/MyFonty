@@ -5,12 +5,13 @@ const emit = (event, payload) => (listeners.get(event) ?? []).forEach((cb) => cb
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const DEFAULTS = {
+  format_version: 1,
   input: { dir: '', recursive: false, prefer: 'error', pua: false },
   names: { family: 'MyFont', subfamily: '', full_name: null, postscript_name: null, version: '1.000', copyright: '', trademark: '', license: '', license_url: '', description: '', designer: '', designer_url: '', manufacturer: '', vendor_url: '', vendor_id: 'NONE' },
   style: { weight: 400, width: 5, italic: false, italic_angle: 0 },
   metrics: { units_per_em: 1000, ascent: 800, descent: 200, line_gap: 0, cap_height: 700, scale: 'auto', vertical: 'auto', horizontal: 'auto', frame_baseline: 0.8, side_bearing: 50, space_width: null, tolerance: 0.5 },
   features: { ligatures: true, alternates: true },
-  output: { dir: 'dist', basename: null, formats: ['ttf', 'otf', 'woff', 'woff2'], timestamp: null },
+  output: { dir: 'dist', basename: null, formats: ['ttf', 'otf', 'woff', 'woff2'], timestamp: null, bump_version: 'none' },
   web: { css: true, specimen: true, font_display: 'swap', url_prefix: '', unicode_range: false },
   glyphs: {},
   strict: false,
@@ -43,6 +44,31 @@ function shape(cp, bottomShift = 0) {
   else d = rect(x, y0, st, hh) + rect(x + w - st, y0, st, hh) + rect(x, y0 + hh / 2 - st / 2, w, st) + (desc ? oval(x + w / 2, y0 + hh * 0.3, w / 2, hh * 0.3) : '');
   return { d, advance: Math.round(w + 2 * x) };
 }
+
+// Browser-only approximation of myfonty-core's metadata_advice / bump_version (the real ones are Rust).
+const FONT_VERSION = /^(\d{1,5})\.(\d{1,3})$/;
+const d = (severity, code, message) => ({ severity, code, message, file: null, glyph: null });
+function mockAdvice(cfg) {
+  const n = cfg.names, out = [];
+  if (!n.family.trim() || n.family.trim() === 'MyFont') out.push(d('warning', 'MF050', n.family.trim() ? 'names.family is still the default "MyFont"; give the font its own name' : 'names.family is empty; give the font a name'));
+  if (!n.copyright.trim()) out.push(d('warning', 'MF051', 'names.copyright is empty; add a copyright notice such as "Copyright (c) 2026 Your Name"'));
+  if (!n.license.trim() && !n.license_url.trim()) out.push(d('warning', 'MF052', 'neither names.license nor names.license_url is set; say how the font may be used'));
+  if (n.vendor_id.trim().toUpperCase() === 'NONE' || !/^[\x20-\x7e]{4}$/.test(n.vendor_id)) out.push(d('warning', 'MF053', `names.vendor_id \`${n.vendor_id}\` is the placeholder or not four printable ASCII characters; use your own four-character code`));
+  if (!FONT_VERSION.test(n.version.trim())) out.push(d('warning', 'MF054', `names.version \`${n.version}\` is not of the form Major.Minor (for example 1.000, without a "Version" prefix)`));
+  if (!n.designer.trim()) out.push(d('info', 'MF055', 'names.designer is empty; credit the designer'));
+  for (const f of ['designer_url', 'vendor_url', 'license_url']) if (n[f].trim() && !/^https?:\/\/\S+$/i.test(n[f].trim())) out.push(d('info', 'MF056', `names.${f} \`${n[f].trim()}\` is not an http:// or https:// URL`));
+  if (n.family.trim().length > 31) out.push(d('info', 'MF058', `names.family is ${n.family.trim().length} characters; older Windows programs cut family and style names at 31`));
+  if (cfg.output.bump_version !== 'none' && !FONT_VERSION.test(n.version.trim())) out.push(d('warning', 'MF059', `output.bump_version is set but names.version \`${n.version}\` is not Major.Minor, so it will not be bumped`));
+  return out;
+}
+function mockBump(version, kind) {
+  const m = FONT_VERSION.exec(version.trim());
+  if (!m || kind === 'none') return null;
+  let t = Number(m[1]) * 1000 + Number(m[2].padEnd(3, '0'));
+  t = kind === 'patch' ? t + 1 : kind === 'minor' ? (Math.floor(t / 10) + 1) * 10 : (Math.floor(t / 1000) + 1) * 1000;
+  return `${Math.floor(t / 1000)}.${String(t % 1000).padStart(3, '0')}`;
+}
+const isProjectFile = (p) => /\.(toml|json|myfonty)$/i.test(p);
 
 const base = (p) => p.split('/').filter(Boolean).pop() || 'Folder';
 
@@ -79,9 +105,13 @@ function makeScan(cfg) {
 const handlers = {
   get_default_config: () => structuredClone(DEFAULTS),
   open_folder: ({ dir }) => { const c = structuredClone(DEFAULTS); c.input.dir = dir; c.output.dir = `${dir}/dist`; c.names.family = base(dir); return { config: c, project_path: null, name: base(dir) }; },
-  load_config_file: ({ path }) => { const c = structuredClone(DEFAULTS); c.input.dir = path.replace(/\/[^/]*$/, ''); c.names.family = 'Saved Project'; return { config: c, project_path: path, name: 'Saved Project' }; },
+  load_config_file: ({ path }) => {
+    if (!isProjectFile(path)) throw { kind: 'config', message: `${path} is not a .toml, .json or .myfonty project file`, diagnostics: [] };
+    const c = structuredClone(DEFAULTS); c.input.dir = path.replace(/\/[^/]*$/, ''); c.names.family = 'Saved Project'; c.names.copyright = 'Copyright (c) 2026 Saved'; c.names.license_url = 'https://example.org/license'; c.names.vendor_id = 'SAVD'; c.names.designer = 'Ada';
+    return { config: c, project_path: path, name: 'Saved Project' };
+  },
   save_config_file: ({ path }) => path,
-  path_kind: ({ path }) => (path.endsWith('.toml') ? 'file' : path.includes('missing') ? 'missing' : 'dir'),
+  path_kind: ({ path }) => (path.includes('missing') ? 'missing' : isProjectFile(path) ? 'file' : 'dir'),
   scan_folder: async ({ config }) => { await sleep(120); return makeScan(config); },
   preview_folder: async ({ config }) => { await sleep(250); return makePreview(config); },
   build_font: async ({ config }) => {
@@ -91,14 +121,17 @@ const handlers = {
     const sizes = { ttf: 18432, otf: 15200, woff: 8800, woff2: 6400, eot: 18700, svg: 52000 };
     const artifacts = config.output.formats.map((f) => ({ file_name: `${base_}.${f}`, format: f, size: sizes[f] }));
     artifacts.push({ file_name: `${base_}.css`, format: null, size: 512 }, { file_name: `${base_}-specimen.html`, format: null, size: 9420 }, { file_name: 'myfonty.json', format: null, size: 700 });
-    return { family: config.names.family, subfamily: 'Regular', glyph_count: 91, output_dir: config.output.dir, artifacts, diagnostics: [{ severity: 'info', code: 'MF100', message: 'OS/2 xAvgCharWidth computed from 90 glyphs', file: null, glyph: null }] };
+    const new_version = mockBump(config.names.version, config.output.bump_version);
+    return { family: config.names.family, subfamily: 'Regular', version: config.names.version, new_version, glyph_count: 91, output_dir: config.output.dir, artifacts, diagnostics: [...mockAdvice(config), { severity: 'info', code: 'MF100', message: 'OS/2 xAvgCharWidth computed from 90 glyphs', file: null, glyph: null }] };
   },
+  metadata_advice: ({ config }) => mockAdvice(config),
+  update_project_version: ({ path, version }) => { window.__mockSaved = { path, version }; return null; },
   validate_font: async () => { await sleep(100); return [{ severity: 'warning', code: 'MF210', message: 'name table: license text is empty', file: null, glyph: null }]; },
   read_font_bytes: () => { throw { kind: 'io', message: 'No font bytes in the browser mock.', diagnostics: [] }; },
   reveal_in_file_manager: () => null,
   pick_folder: () => '/Users/you/Design/WebVentures',
   pick_project_file: () => '/Users/you/Design/WebVentures/myfonty.toml',
-  pick_save_project: () => '/Users/you/Design/WebVentures/myfonty.toml',
+  pick_save_project: ({ fileName }) => `/Users/you/Design/WebVentures/${fileName || 'myfonty.toml'}`,
   set_document_state: ({ title }) => { document.title = title; },
   quit_app: () => null,
 };

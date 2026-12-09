@@ -6,7 +6,8 @@
 //!
 //! Diagnostics: `MF030` (info) modes/scale/reference metrics, `MF031` (info) reference
 //! metrics that had to be defaulted, `MF032` (warning) unknown `align` override, `MF033`
-//! (warning) advance clamped, `MF034` (warning) invalid scale configuration.
+//! (warning) advance clamped, `MF034` (warning) invalid scale configuration, `MF035` (info)
+//! default metrics scaled to a non-1000 `units_per_em`.
 
 use std::collections::HashMap;
 
@@ -23,6 +24,11 @@ const FRAME_SHARE: f64 = 0.8;
 const HEIGHT_TOLERANCE: f64 = 0.005;
 /// `viewBox width ~= ink width` tolerance for `ink` horizontal mode.
 const INK_WIDTH_TOLERANCE: f64 = 0.02;
+/// `viewBox height ~= ink height` tolerance: ink this close to the full height is "tight".
+const INK_HEIGHT_TOLERANCE: f64 = 0.02;
+/// Fraction of glyphs whose ink must leave room inside the viewBox height (padding) before a
+/// shared viewBox height is accepted as a shared artboard (`frame` mode).
+const PADDED_SHARE: f64 = 0.6;
 /// Fraction of glyphs that must be ink-tight to detect `ink` horizontal mode.
 const INK_SHARE: f64 = 0.5;
 /// Maximum overshoot (fraction of the reference height) a `Round` glyph may have.
@@ -308,6 +314,18 @@ fn modal_height(inputs: &[GlyphInput<'_>]) -> (f64, f64) {
     (best.0 as f64 / hs.len() as f64, best.1)
 }
 
+/// Fraction of glyphs (with ink) whose ink does NOT fill the viewBox height: evidence that the
+/// viewBox is a shared artboard with padding rather than a crop around each glyph.
+fn padded_share(inputs: &[GlyphInput<'_>]) -> f64 {
+    let cands: Vec<_> = inputs.iter().filter(|g| g.ink.is_some() && g.height > 0.0).collect();
+    if cands.is_empty() {
+        return 0.0;
+    }
+    let padded =
+        cands.iter().filter(|g| g.ink.is_some_and(|i| i.height() < g.height * (1.0 - INK_HEIGHT_TOLERANCE))).count();
+    padded as f64 / cands.len() as f64
+}
+
 fn ink_share(inputs: &[GlyphInput<'_>]) -> f64 {
     let cands: Vec<_> = inputs.iter().filter(|g| g.ink.is_some() && g.width > 0.0).collect();
     if cands.is_empty() {
@@ -324,6 +342,45 @@ fn ink_share(inputs: &[GlyphInput<'_>]) -> f64 {
 // Placement
 // ---------------------------------------------------------------------------------------------
 
+/// Metrics whose built-in defaults are absolute font units for a 1000-unit em.
+/// Returns the effective metrics plus an `MF035` info diagnostic when anything was scaled.
+///
+/// When `units_per_em != 1000`, `ascent`, `descent`, `cap_height` and `side_bearing` that still
+/// equal their 1000-upem default are scaled by `units_per_em / 1000` (so a 2048 em is filled the
+/// same way as a 1000 em). Values that differ from the default are used as-is.
+pub fn scale_default_metrics(cfg: &MetricsConfig) -> (MetricsConfig, Option<Diagnostic>) {
+    if cfg.units_per_em == 1000 || cfg.units_per_em == 0 {
+        return (cfg.clone(), None);
+    }
+    let def = MetricsConfig::default();
+    let factor = f64::from(cfg.units_per_em) / f64::from(def.units_per_em);
+    let mut out = cfg.clone();
+    let mut notes = Vec::new();
+    let mut scale = |name: &str, value: &mut i16, default: i16| {
+        if *value == default {
+            let scaled = (f64::from(default) * factor).round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
+            *value = scaled;
+            notes.push(format!("{name} {default} -> {scaled}"));
+        }
+    };
+    scale("ascent", &mut out.ascent, def.ascent);
+    scale("descent", &mut out.descent, def.descent);
+    scale("cap_height", &mut out.cap_height, def.cap_height);
+    scale("side_bearing", &mut out.side_bearing, def.side_bearing);
+    let diag = (!notes.is_empty()).then(|| {
+        Diagnostic::info(
+            "MF035",
+            format!(
+                "units_per_em is {}: metrics still at their 1000-unit defaults were scaled by {factor:.3} ({}); \
+                 set them explicitly to use other values (docs/PLACEMENT.md)",
+                cfg.units_per_em,
+                notes.join(", ")
+            ),
+        )
+    });
+    (out, diag)
+}
+
 /// Place all glyphs. Never fails: problems become diagnostics and sensible fallbacks.
 pub fn place(cfg: &MetricsConfig, inputs: &[GlyphInput<'_>]) -> Placement {
     let mut diagnostics = Vec::new();
@@ -331,12 +388,27 @@ pub fn place(cfg: &MetricsConfig, inputs: &[GlyphInput<'_>]) -> Placement {
 
     // --- modes -------------------------------------------------------------------------------
     let (share, modal_h) = modal_height(inputs);
+    let padded = padded_share(inputs);
     let (vertical, v_why) = match cfg.vertical {
         VerticalMode::Frame => (VerticalMode::Frame, "configured".to_string()),
         VerticalMode::Tight => (VerticalMode::Tight, "configured".to_string()),
-        VerticalMode::Auto if !inputs.is_empty() && share >= FRAME_SHARE => {
-            (VerticalMode::Frame, format!("auto: {:.0}% of viewBoxes share one height", share * 100.0))
-        }
+        VerticalMode::Auto if !inputs.is_empty() && share >= FRAME_SHARE && padded >= PADDED_SHARE => (
+            VerticalMode::Frame,
+            format!(
+                "auto: {:.0}% of viewBoxes share one height and {:.0}% of the ink leaves room inside it (shared artboard)",
+                share * 100.0,
+                padded * 100.0
+            ),
+        ),
+        VerticalMode::Auto if !inputs.is_empty() && share >= FRAME_SHARE => (
+            VerticalMode::Tight,
+            format!(
+                "auto: {:.0}% of viewBoxes share one height, but only {:.0}% of the ink leaves room inside it \
+                 (tight crops of equal height, so the baseline is inferred per glyph)",
+                share * 100.0,
+                padded * 100.0
+            ),
+        ),
         VerticalMode::Auto => {
             (VerticalMode::Tight, format!("auto: only {:.0}% of viewBoxes share one height", share * 100.0))
         }
@@ -676,6 +748,68 @@ mod tests {
         assert!(near(g.y0, -150.0), "{g:?}");
         assert_eq!(out.glyphs[0].advance, 1000);
         assert_eq!(out.cap_height, 700);
+    }
+
+    /// A glyph whose ink is `ink` inside a `w` x `h` viewBox (shared artboard when `ink` is smaller).
+    fn framed(c: char, w: f64, h: f64, ink: Rect) -> Tight {
+        Tight { mapping: Mapping::Codepoint(c), w, h, outline: ink.to_path(0.1), over: None }
+    }
+
+    #[test]
+    fn equal_height_tight_crops_are_not_mistaken_for_a_frame() {
+        // H, E, L each cropped to a 40 x 20 viewBox that the ink fills completely.
+        let set = vec![tight('H', 40.0, 20.0), tight('E', 40.0, 20.0), tight('L', 40.0, 20.0)];
+        let out = place(&MetricsConfig::default(), &inputs(&set));
+        assert_eq!(out.plan.vertical, VerticalMode::Tight);
+        assert!(near(out.plan.scale, 35.0), "cap 700 / 20: {}", out.plan.scale);
+        for p in &out.glyphs {
+            let b = bounds(p);
+            assert!(near(b.y0, 0.0) && near(b.y1, 700.0), "{b:?}");
+        }
+        assert_eq!(out.cap_height, 700);
+        let info = out.diagnostics.iter().find(|d| d.code == "MF030").unwrap();
+        assert!(info.message.contains("tight crops"), "{}", info.message);
+    }
+
+    #[test]
+    fn single_tight_glyph_sits_on_the_baseline() {
+        let out = place(&MetricsConfig::default(), &inputs(&[tight('H', 40.0, 20.0)]));
+        assert_eq!(out.plan.vertical, VerticalMode::Tight);
+        let b = bounds(&out.glyphs[0]);
+        assert!(near(b.y0, 0.0) && near(b.y1, 700.0), "{b:?}");
+    }
+
+    #[test]
+    fn shared_artboard_with_padding_is_a_frame() {
+        // 100-high artboards, ink of different heights with margins: baseline at 80 %.
+        let set = vec![
+            framed('H', 60.0, 100.0, Rect::new(10.0, 10.0, 50.0, 80.0)),
+            framed('x', 60.0, 100.0, Rect::new(10.0, 38.0, 50.0, 80.0)),
+            framed('p', 60.0, 100.0, Rect::new(10.0, 38.0, 50.0, 95.0)),
+        ];
+        let out = place(&MetricsConfig::default(), &inputs(&set));
+        assert_eq!(out.plan.vertical, VerticalMode::Frame);
+        let info = out.diagnostics.iter().find(|d| d.code == "MF030").unwrap();
+        assert!(info.message.contains("shared artboard"), "{}", info.message);
+        // frame placement keeps the designer's relative heights: x is shorter than H
+        assert!(bounds(&out.glyphs[1]).y1 < bounds(&out.glyphs[0]).y1);
+    }
+
+    #[test]
+    fn mixed_sets_need_a_clear_majority_of_padded_ink() {
+        let full = |c| framed(c, 60.0, 100.0, Rect::new(0.0, 0.0, 60.0, 100.0));
+        let padded = |c| framed(c, 60.0, 100.0, Rect::new(10.0, 20.0, 50.0, 80.0));
+        let tight_half = vec![full('E'), full('H'), padded('x'), padded('o')];
+        assert_eq!(place(&MetricsConfig::default(), &inputs(&tight_half)).plan.vertical, VerticalMode::Tight);
+        let framed_most = vec![full('E'), padded('H'), padded('x'), padded('o'), padded('n')];
+        assert_eq!(place(&MetricsConfig::default(), &inputs(&framed_most)).plan.vertical, VerticalMode::Frame);
+    }
+
+    #[test]
+    fn configured_vertical_mode_is_never_overridden() {
+        let set = vec![tight('H', 40.0, 20.0), tight('E', 40.0, 20.0)];
+        let cfg = MetricsConfig { vertical: VerticalMode::Frame, ..Default::default() };
+        assert_eq!(place(&cfg, &inputs(&set)).plan.vertical, VerticalMode::Frame);
     }
 
     #[test]

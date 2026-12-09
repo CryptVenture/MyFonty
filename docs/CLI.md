@@ -11,20 +11,21 @@ Commands:
   build        Build font files from a folder of SVGs (default headless pipeline)
   scan         List SVG files and how each name maps to a codepoint / ligature
   validate     Structurally validate existing font files
-  init         Write a commented myfonty.toml template
+  init         Write a commented myfonty.toml (or myfonty.json) template
+  project      Show, convert and migrate project files (show | convert | migrate)
   wizard       Guided prompts, then save myfonty.toml and build   (alias: interactive)
   info         Print names, metrics, glyph count and tables of a font file
   completions  Generate shell completions on stdout
   man          Generate man pages (stdout, or files with --out DIR)
 ```
 
-Running `myfonty` with no command builds when `./myfonty.toml` exists, otherwise prints help.
+Running `myfonty` with no command builds when `./myfonty.toml` (or `./myfonty.json`) exists, otherwise prints help.
 
 ## Global options
 
 | Flag | Meaning |
 |------|---------|
-| `-q`, `--quiet` | Only errors (and `--json` output). |
+| `-q`, `--quiet` | Hide progress, summaries, info and warnings. Errors, and every diagnostic that made the command fail (including warnings promoted by `--strict`), are always printed together with the error line. `--json` output is unaffected. |
 | `-v`, `--verbose` | Info diagnostics and per-stage progress lines (repeatable). |
 | `--color auto\|always\|never` | Colour. `auto` honours `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE` and disables colour when the stream is not a terminal. |
 | `-V`, `--version` | Version plus git hash, target triple and profile. |
@@ -44,8 +45,8 @@ Running `myfonty` with no command builds when `./myfonty.toml` exists, otherwise
 |------|---------|
 | 0 | Success. |
 | 1 | Build or validation failure: diagnostics of severity `error` (or `warning` with `--strict`), pipeline errors. |
-| 2 | Usage or configuration error: bad flag value, unknown key in `myfonty.toml`, missing input folder, no formats selected, wizard without a TTY. |
-| 3 | I/O error: unreadable/missing config or font file, unwritable output. |
+| 2 | Usage or configuration error: bad flag value, unknown key in the project file (the message names the key and the file), a project file with a newer `format_version`, `--format toml|json` outside `init`, input path (the `DIR` argument or `input.dir`) that does not exist or is not a folder, no formats selected, unsafe `output.basename`, wizard without a TTY. |
+| 3 | I/O error: unreadable/missing config or font file, an input folder that exists but cannot be read, unwritable output. |
 
 ### Diagnostics
 
@@ -62,8 +63,9 @@ warning[MF013] cannot map `logo.svg` to a codepoint
 
 `DIR` is the SVG folder (overrides `input.dir`).
 
-**Project file discovery:** `-c/--config FILE` if given; otherwise `DIR/myfonty.toml` when `DIR`
-is given and the file exists; otherwise `./myfonty.toml` when no `DIR` is given and it exists;
+**Project file discovery:** `-c/--config FILE` if given (`.toml` is TOML, `.json` / `.myfonty` are JSON, see
+[PROJECT-FILE.md](PROJECT-FILE.md)); otherwise `DIR/myfonty.toml` (then `DIR/myfonty.json`) when `DIR`
+is given and the file exists; otherwise `./myfonty.toml` (then `./myfonty.json`) when no `DIR` is given and it exists;
 otherwise built-in defaults. Relative `input.dir` / `output.dir` inside the file are resolved
 against the file's folder; `DIR` and `-o` are relative to the working directory. Flags always
 override file values; unset flags never touch them.
@@ -90,10 +92,17 @@ override file values; unset flags never touch them.
 
 Per-glyph overrides (`[glyphs."<stem>"]`) exist only in `myfonty.toml`.
 
-CLI-only options: `--json` (print core's `BuildReport` on stdout), `--watch`.
+CLI-only options: `--json` (print core's `BuildReport` on stdout), `--watch`, `--bump-version`.
+
+**`--bump-version none|patch|minor|major`.** Overrides `output.bump_version`. After a **successful** build
+(never after a failure, never with `--watch`) the font version is increased (`1.234`: patch `1.235`, minor
+`1.240`, major `2.000`; see [PROJECT-FILE.md](PROJECT-FILE.md#version-bump)) and written back to the project file
+the configuration was loaded from: TOML files are edited in place (comments stay), JSON files are rewritten, and
+other flags are never saved into the file. If no project file was loaded, nothing is written and the next
+version is printed. The build itself uses the version before the bump.
 
 **`--json`.** On success stdout is exactly the serde form of `BuildReport`
-(`family`, `subfamily`, `glyph_count`, `output_dir`, `artifacts[]`, `diagnostics[]`). On failure
+(`family`, `subfamily`, `version`, `new_version`, `glyph_count`, `output_dir`, `artifacts[]`, `diagnostics[]`; `new_version` is `null` unless a bump was applied). On failure
 stdout is `{"error": "<message>", "diagnostics": [Diagnostic...]}` and the exit code is non-zero.
 `Diagnostic` is `{severity: "info"|"warning"|"error", code, message, file, glyph}`.
 
@@ -131,14 +140,37 @@ Runs `validate_file` on each font. Per file stdout shows `ok`/`FAIL` with counts
 to stderr. `--json` prints `[{"file", "ok", "error", "diagnostics": [...]}]`. Exit 1 if any
 file fails, 3 if any file could not be read.
 
-## `myfonty init [DIR] [--force] [--stdout] [config flags]`
+## `myfonty init [DIR|FILE] [--format toml|json] [--force] [--stdout] [config flags]`
 
-Writes `DIR/myfonty.toml` (default `.`). The template is `Config::default()` (plus any flags,
+Writes `DIR/myfonty.toml` (default `.`), or `DIR/myfonty.json` with `--format json`. An argument that ends in
+`.toml`, `.json` or `.myfonty` is used as the project file itself (`myfonty init proj.json`); the format then
+comes from the name, and `--format` must agree with it (exit 2 otherwise). `--format` is the same flag as the
+font `--format ttf,woff2`: `toml` / `json` select the project syntax, any other value is a font format
+(`init --format json,ttf`); other commands reject `toml` / `json`. JSON projects have no comments; they carry
+`format_version` and `generator`. The template is `Config::default()` (plus any flags,
 e.g. `--family Acme`) serialised through `toml`, so defaults can never drift from the model, with a
 documentation comment on every key. Optional keys that are `None` by default (`full_name`,
 `postscript_name`, `space_width`, `basename`, `timestamp`) appear commented out, and a commented
 `[glyphs."..."]` example is appended. Refuses to overwrite without `--force` (exit 2). A unit test
 fails if a new `Config` key lacks a doc comment in `crates/myfonty-cli/src/template.rs`.
+
+## `myfonty project <show | convert | migrate>`
+
+Thin wrappers over `myfonty-core`'s project API ([PROJECT-FILE.md](PROJECT-FILE.md)).
+
+* `myfonty project show FILE [--json] [--strict]` loads the file (migrating in memory), prints a summary
+  on stdout (project, font and version, designer, copyright, license, vendor ID, input, output and formats,
+  bump setting, number of per-glyph overrides) and the metadata review (`MF050`-`MF059`, infos included) on
+  stderr. Exit 0, or 1 with `--strict` when the review has warnings. `--json` prints
+  `{file, format, declared_format_version, current_format_version, needs_migration, config, advice[]}` where
+  `config` is the resolved configuration (relative paths made absolute).
+* `myfonty project convert FROM TO [--force]` writes `FROM` as `TO` in the format of `TO`'s extension
+  (`.toml`, `.json`, `.myfonty`), re-basing relative paths. Exit 2 if `TO` exists (without `--force`), has
+  another extension, or is the same file as `FROM`.
+* `myfonty project migrate FILE` rewrites `FILE` in the current `format_version` and keeps the original as
+  `FILE.bak` (`.bak.1`, ... if taken). A file that is already current is not touched.
+
+Errors use the usual codes: 2 for an invalid or too-new project file, 3 for a missing or unwritable one.
 
 ## `myfonty wizard [DIR] [-c FILE]` (alias `interactive`)
 
@@ -178,4 +210,7 @@ myfonty build ./my-glyphs -f ttf,woff2 --font-display swap -o dist
 myfonty build --json --strict --timestamp 1700000000   # reproducible CI build
 myfonty build --watch                                   # rebuild while you draw
 myfonty validate dist/*.ttf && myfonty info dist/HandDrawn-Regular.ttf
+myfonty build --bump-version patch                      # 1.000 -> 1.001 in myfonty.toml after success
+myfonty project show myfonty.toml --strict              # review the metadata without building
+myfonty project convert myfonty.toml myfonty.json
 ```

@@ -57,6 +57,13 @@ impl Ui {
         let _ = write_diagnostics(&mut err, diags, self.quiet, self.verbose > 0);
     }
 
+    /// Like [`Ui::diagnostics`], for commands that can fail on them: under `--strict` the
+    /// warnings that make the command fail are shown as the errors they became, so they are
+    /// printed even with `--quiet` (a failure must always show its cause).
+    pub fn diagnostics_strict(&self, diags: &[Diagnostic], strict: bool) {
+        self.diagnostics(&promote_strict(diags, strict));
+    }
+
     /// Progress sink: an indicatif bar on a TTY, per-stage lines with `-v`, nothing otherwise.
     pub fn progress(&self) -> Progress {
         Progress::new(self.quiet, self.verbose > 0)
@@ -71,6 +78,21 @@ pub fn counts(diags: &[Diagnostic]) -> (usize, usize, usize) {
 /// True when the diagnostics make a build/validation fail (errors, or warnings if `strict`).
 pub fn is_failure(diags: &[Diagnostic], strict: bool) -> bool {
     diags.iter().any(|d| d.severity == Severity::Error || (strict && d.severity == Severity::Warning))
+}
+
+/// Under `--strict` warnings are failures: mark them as errors (with a note) for display.
+pub fn promote_strict(diags: &[Diagnostic], strict: bool) -> Vec<Diagnostic> {
+    diags
+        .iter()
+        .cloned()
+        .map(|mut d| {
+            if strict && d.severity == Severity::Warning {
+                d.severity = Severity::Error;
+                d.message.push_str(" (warning promoted by --strict)");
+            }
+            d
+        })
+        .collect()
 }
 
 pub fn write_diagnostics(w: &mut dyn Write, diags: &[Diagnostic], quiet: bool, show_info: bool) -> std::io::Result<()> {
@@ -195,6 +217,20 @@ mod tests {
         assert!(render(false, true).contains("info[MF001]"));
         let q = render(true, true);
         assert!(q.contains("MF011") && !q.contains("MF013") && !q.contains("MF001"));
+    }
+
+    #[test]
+    fn strict_failures_survive_quiet() {
+        let shown = promote_strict(&sample(), true);
+        let mut buf = Vec::new();
+        write_diagnostics(&mut buf, &shown, true, false).unwrap();
+        let q = String::from_utf8(buf).unwrap();
+        assert!(q.contains("error[MF013]") && q.contains("promoted by --strict"), "{q}");
+        assert!(q.contains("error[MF011]"));
+        // without --strict the warning stays a (hidden) warning
+        let mut buf = Vec::new();
+        write_diagnostics(&mut buf, &promote_strict(&sample(), false), true, false).unwrap();
+        assert!(!String::from_utf8(buf).unwrap().contains("MF013"));
     }
 
     #[test]

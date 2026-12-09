@@ -17,12 +17,25 @@ const HEADER: &str = "\
 
 /// `(path, documentation)` for every section and key. Paths are `section.key`.
 const DOCS: &[(&str, &str)] = &[
+    ("format_version", "Version of this file format; MyFonty migrates older files and refuses newer ones."),
+    ("generator", "Which MyFonty wrote this file (informational; ignored when reading)."),
     ("strict", "Promote warnings to errors (same as --strict)."),
     ("input", "Where the SVG glyphs live and how file names are interpreted (see docs/GLYPH-NAMING.md)."),
     ("input.dir", "Folder containing the SVG glyphs."),
     ("input.recursive", "Also scan sub-folders."),
     ("input.prefer", "When two files map to one codepoint: \"error\", \"first\", \"last\" or \"largest\"."),
     ("input.pua", "Assign Private Use Area codepoints to glyphs without a Unicode mapping."),
+    (
+        "input.limits",
+        "Resource limits for untrusted SVG files (see docs/SECURITY.md). A file over a limit is skipped with a warning.",
+    ),
+    ("input.limits.max_file_bytes", "Largest accepted SVG file in bytes (MF025)."),
+    ("input.limits.max_files", "Most .svg files in one project (MF026)."),
+    ("input.limits.max_points", "Most path segments per glyph, including strokes and dashes (MF027)."),
+    ("input.limits.max_contours", "Most separate contours per glyph (MF027)."),
+    ("input.limits.max_coordinate", "Largest accepted absolute coordinate or viewBox value, in SVG units (MF028)."),
+    ("input.limits.max_depth", "Deepest element nesting, including <use> expansion (MF027)."),
+    ("input.limits.max_elements", "Most elements after <use> / reference expansion (MF027)."),
     ("names", "Font naming and legal metadata (OpenType `name` table)."),
     ("names.family", "Family name."),
     ("names.subfamily", "Style name such as \"Regular\" or \"Bold Italic\"; empty = derived from [style]."),
@@ -65,6 +78,10 @@ const DOCS: &[(&str, &str)] = &[
     ("output.basename", "File basename; omitted = <family>-<style>."),
     ("output.formats", "Any of \"ttf\", \"otf\", \"woff\", \"woff2\", \"eot\", \"svg\"."),
     ("output.timestamp", "Unix seconds for head.created/modified; omitted = SOURCE_DATE_EPOCH, else now."),
+    (
+        "output.bump_version",
+        "After a successful build raise names.version: \"none\", \"patch\" (+0.001), \"minor\" (+0.010) or \"major\" (+1.000).",
+    ),
     ("web", "Companion web files."),
     ("web.css", "Write an @font-face stylesheet."),
     ("web.specimen", "Write a specimen HTML page."),
