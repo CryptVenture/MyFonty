@@ -89,8 +89,14 @@ const DOCS: &[(&str, &str)] = &[
     ),
     ("spacing.tracking", "Font units added to BOTH side bearings of every glyph after auto-spacing (global tracking)."),
     ("spacing.kerning", "Pair kerning (GPOS `kern`): \"auto\" generates pairs, \"off\" writes only [[kerning]] pairs."),
-    ("spacing.kern_threshold", "Automatic pairs smaller than this many font units are dropped."),
-    ("spacing.kern_limit", "Automatic pairs are clamped to this many font units; 0 = no clamp."),
+    (
+        "spacing.kern_threshold",
+        "Automatic pairs smaller than this are dropped (per 1000-unit em, scaled with units_per_em).",
+    ),
+    (
+        "spacing.kern_limit",
+        "Automatic pairs are clamped to this (per 1000-unit em, scaled with units_per_em); 0 = no clamp.",
+    ),
     (
         "kerning",
         "Manual kerning pairs; they win over automatic kerning. Add them as [[kerning]] blocks (example at the end of this file).",

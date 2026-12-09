@@ -212,8 +212,11 @@ A synthesized master is the base outline moved point by point, so it always inte
 ### 4.3 Advances, bearings and kerning
 
 * With `respace = true` and `horizontal = ink`, the optical spacing engine (docs/SPACING.md) runs on each
-  synthesized master and the pair kerning is recomputed on that master's geometry, restricted to the base's pair
-  list.
+  synthesized master and the pair kerning is recomputed on that master's final geometry, restricted to the base's
+  pair list (docs/SPACING.md 3a); the kerning safety net then checks every letter pair of the master and loosens the
+  ones whose ink would touch or that lost more than 15% of their base-weight gap (`MF150`, docs/SPACING.md 3b).
+  Manual `[[kerning]]` values are base-weight values, applied unchanged in every weight. The variable font carries
+  the per-master kerning as `GPOS` variation.
 * **Weight-aware bearings.** Real families tighten the bearings of heavier weights: measured on real Regular / Bold
   pairs, each side's bearing changes by 14 to 48% of that side's stem growth (median about 25%). The synthesized
   master moves each side by `0.25 * growth` (the "tracking" `WEIGHT_TRACKING`), clamped to +-0.04 em and keeping
@@ -296,6 +299,8 @@ under non-zero fill); they are not counted as damage by the test suite for the s
 | `MF077` | warning | instance outside the axis range (dropped); weights beyond the masters are never extrapolated |
 | `MF078` | info / warning | the measured base: stem, percentage of cap height, typical weight, how it was measured (letters / strokes), disagreement with `style.weight`, or "no stroke could be measured: automatic weights are not made" |
 | `MF079` | info | the plan: weights dropped (with the reason and the glyphs), extra masters added, glyphs held at their base outline, "no other weight can be made faithfully" |
+
+| `MF150`-`MF152` | info / warning | kerning safety net per weight: pairs loosened, skipped for connected designs, or still too close (docs/SPACING.md 3b) |
 
 `ignore = ["MF074"]` silences codes as usual. Drawn-master diagnostics from the normal import stages (`MF024`,
 `MF063`, ...) are repeated with the prefix `master `Name`:`; their info lines are dropped.

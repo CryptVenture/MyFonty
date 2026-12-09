@@ -83,7 +83,14 @@ a wall, the band of the other glyph):
 * classic pairs (`AV AW AY AT LT LY PA RT TA TO Ty Te To Tr Ta VA Va We Wo Yo Ya r. r, ...`, table
   `CLASSIC`) are boosted 1.15 and use `kern_threshold`; other pairs need `2 * kern_threshold` (non-classic
   values are always computed from geometry, only the threshold differs);
-* clamp to `kern_limit` (0 = off), quantise to `round(4 * upem / 1000)` units, drop zeros.
+* clamp to `kern_limit` (0 = off), quantise to `round(4 * upem / 1000)` units, drop zeros. `kern_limit` and
+  `kern_threshold` are given for a 1000-unit em and follow `units_per_em` (at 2048 units the default limit is 614).
+
+The class value comes from one representative pair, so every *member* pair is checked on its own: it keeps at
+least the engine's clearance (`0.10 * x_height`) at its own nearest approach over every slice both glyphs share
+(`AA` no longer inherits the value of `AV`, `fT` no longer kerns the hook into the bar). Letters of Latin
+Extended, Greek and Cyrillic take part too; Cyrillic and Greek look-alikes (`А В Е К М Н О Р С Т У Х`,
+`Α Β Ε Ζ Η Ι Κ Λ Μ Ν Ο Ρ Τ Υ Χ`, ...) use the classic table of the Latin letter they resemble.
 
 Glyphs are grouped into left and right **classes** by a coarse signature of their facing profile (6 samples,
 quantised to upem/8, zone, wall flag); a value is computed once per class pair (a classic pair is preferred
@@ -94,6 +101,53 @@ and typographic quotes/dashes are computed; glyphs without ink never kern.
 **Manual pairs** (`[[kerning]]`: `left`, `right` as `A`, `U+0041` or a glyph name, `value`) are merged
 afterwards: they replace automatic values, `0` removes a pair, an unknown glyph gives `MF061`. The result
 is sorted by glyph names (`Font.kerning`), deterministic. `kerning = "off"` keeps manual pairs only.
+
+### 3a. Kerning of synthesized weights
+
+Every synthesized master is kerned from *its own final outlines and advances* (after growth and re-spacing), never
+from the base geometry: the engine runs on the master and its pairs are restricted to the base's pair list. The
+variable font carries these per-master values as `GPOS` variation (`VariationIndex` devices over the `GDEF` store,
+see VARIABLE.md); static instances between two masters interpolate the pair values linearly, exactly like the
+variable font does, so a pair never needs a value at a weight no master has.
+
+**Manual `[[kerning]]` pairs are base-weight values.** They are applied unchanged in every weight (they are
+optical corrections of the white between two shapes, and the white between shapes is what the re-spacing of
+each weight already re-derives); a pair set to `0` is removed in every weight. Where a heavier weight would make
+the same value touch, the safety net below loosens it for that weight and the summary says how many manual pairs it
+had to change. In the base weight a manual pair is never changed.
+
+### 3b. Kerning safety net (every master)
+
+After the pair table of a master is final, *every letter x letter pair of the font* (letters and digits, capped at
+700 glyphs, plus any other pair in the table) is checked at its real distance (advance + kerning): per horizontal
+slice (`upem / 200`) the facing ink of the two glyphs is measured and the nearest approach must stay above
+
+* `max(1.2% em, 0.18 * stem)` (never above 5% em), where `stem` is that master's measured stem, and
+* for a weight heavier than the base: 85% of the same pair's gap in the base weight (real families keep the white
+  between letters nearly constant while the stems grow: measured on Arial / Arial Bold / Arial Black, Verdana,
+  Tahoma and Trebuchet, 0.85-1.05 of the regular gap for most pairs). This correction is at most 3% em per pair and
+  ignored below 0.4% em; a bigger difference is the shape's doing, not the weight's.
+
+A pair that comes closer gets its kerning *raised* just enough (never beyond +20% em); pairs that were not in the table
+are added with a positive value. Two safeguards keep designs intact:
+
+* **Contact that exists in the base weight is intended.** A pair that touches or overlaps in the base master (a
+  connected script, deliberate ligature-like contact) is not repaired in the other weights. In the base master itself,
+  a design where more than 8% of the lowercase pairs touch is treated as connected and left as drawn (`MF151`).
+* Manual pairs of the base master are never touched in the base.
+
+One summary per weight is reported (no per-pair lines): `MF150` (info) says how many pairs were loosened, the minimum
+gap in units and as a share of the stem, how many were not in the table before, how many manual pairs changed and the
+largest change; `MF152` (warning) appears when a pair still comes closer than allowed after the largest permitted
+correction (the side bearings of that weight are too tight for it). The net also runs when `spacing.kerning = "off"`
+for synthesized weights (it only ever loosens, and only to prevent contact); it only runs for the base master when
+`kerning = "auto"`. Synthesized italic weights go through the same net with the italic default as the pair list;
+their summary is not reported.
+
+`crates/myfonty-e2e/scripts/kerning_check.py` (run by `tests/kerning_sanity.rs`) measures the same things
+independently from the built fonts with fontTools: no kerned pair overlaps, no new overlap versus the default
+weight, values within 30% em, `A V` / `V A` kerned closer, and the variable font instanced at every weight and at the
+midpoints reproduces the static kerning.
 
 ## 4. Size sanity check (MF063)
 
@@ -130,6 +184,11 @@ measure, apply, check_sizes}`, `kerning::build`.
 | `MF062` | info | kerning summary (pairs, manual overrides) |
 | `MF063` | warning | glyph looks mis-sized or mislabeled |
 | `MF064` | info | more kerning pairs than the legacy `kern` table holds; TrueType keeps GPOS only |
+| `MF150` | info | kerning safety net, one per weight: pairs that came closer than allowed were loosened (counts, minimum gap, largest change) |
+| `MF151` | info | kerning safety net skipped: the design is connected (script-like), its contact is intentional |
+| `MF152` | warning | pairs still closer than allowed after the largest permitted correction (bearings of that weight too tight) |
+
+`MF153`-`MF159` are reserved for further kerning diagnostics.
 
 ## 7b. Italics
 
@@ -145,3 +204,7 @@ keep their advance. See [ITALICS.md](ITALICS.md).
 * Only horizontal, left-to-right pair kerning; no contextual kerning, no kerning of italic/overhang
   glyphs across the baseline band outside the shared zone.
 * Constants (targets, damping) were tuned on one heavy rounded sans; use `looseness` for other weights.
+* The safety net measures the nearest horizontal approach per slice of the outer silhouette: it does not
+  see a counter-form that two glyphs share (an `o` tucked under a `T` bar is judged by the slices they have in
+  common, not by the vertical distance to the bar), and a kerning value is one number per pair for the whole
+  word: contextual or mark positioning is not covered.

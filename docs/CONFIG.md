@@ -204,8 +204,8 @@ optional, and a font built with an older MyFonty simply gains this behaviour.
 | `depth` | float 0-60 | `15` | How far into open shapes (the mouth of `C`, `E`, `T`, `V`, `A`) the spacing probe may reach, as a percentage of the x-height. 10-25 suits most alphabets; 0 spaces by the outer silhouette only. CLI: `--depth`. |
 | `tracking` | integer | `0` | Font units added to **both** side bearings of every glyph after auto-spacing (so a pair gains twice this). Negative values tighten. CLI: `--tracking`. |
 | `kerning` | `"auto"` \| `"off"` | `"auto"` | `auto` generates pair kerning (GPOS `kern`, also `<hkern>` in the SVG font). `off` writes no automatic pairs; your `[[kerning]]` pairs are still written. CLI: `--kerning`. |
-| `kern_threshold` | integer | `6` | Automatic pairs smaller than this many font units are dropped (keeps the font small and the table readable). CLI: `--kern-threshold`. |
-| `kern_limit` | integer | `300` | Automatic pairs are clamped to this many font units; `0` means no clamp. CLI: `--kern-limit`. |
+| `kern_threshold` | integer | `6` | Automatic pairs smaller than this are dropped (keeps the font small and the table readable); given for a 1000-unit em, scaled with `units_per_em`. CLI: `--kern-threshold`. |
+| `kern_limit` | integer | `300` | Automatic pairs are clamped to this; given for a 1000-unit em, scaled with `units_per_em`; `0` means no clamp. CLI: `--kern-limit`. |
 
 ```toml
 [spacing]
@@ -244,8 +244,8 @@ right = "period"
 value = -40
 ```
 
-A pair naming a glyph that is not in the font is reported as a warning (the `MF060`-`MF063` diagnostics are listed in
-[SPACING.md](SPACING.md)) and skipped. On the command line add pairs with the repeatable `--kern LEFT,RIGHT=VALUE`; they are added to
+A pair naming a glyph that is not in the font is reported as a warning (the `MF060`-`MF063` and `MF150`-`MF152` diagnostics are listed in
+[SPACING.md](SPACING.md); a manual value is a base-weight value and is applied unchanged to synthesized weights, see SPACING.md 3a) and skipped. On the command line add pairs with the repeatable `--kern LEFT,RIGHT=VALUE`; they are added to
 the pairs from the file, and a pair given again replaces the file's value.
 
 ## `[features]`

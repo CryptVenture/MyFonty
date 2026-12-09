@@ -30,6 +30,13 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 
 ### Added
 
+- **Kerning safety net for every weight.** After the pairs of a master are final, every letter x letter pair is checked
+  at its real distance and loosened when the ink would touch (minimum gap: 18% of the master's stem, at least 1.2% em)
+  or when a heavier weight lost more than 15% of the pair's base-weight gap (`MF150`, one summary per weight; `MF151`
+  connected designs are left alone; `MF152` pairs that could not be repaired). `AA` no longer inherits `AV`'s value, `fT`
+  no longer kerns the hook into the bar, and Greek, Cyrillic and Latin Extended letters are kerned too. Manual
+  `[[kerning]]` values are base-weight values applied unchanged to every weight. `kern_limit` / `kern_threshold` now
+  follow `units_per_em` (they are given for a 1000-unit em). Independent check: `crates/myfonty-e2e/scripts/kerning_check.py`.
 - **Weight detection.** The base is measured (stem against cap height, fallback to stroke thickness for fonts without
   letters, then "unknown": no automatic adjustment) and compared with `style.weight` (info `MF078`).
   `synthesis.detect_weight` (CLI `--detect-weight`) builds the family around the detected weight; `style.weight` is

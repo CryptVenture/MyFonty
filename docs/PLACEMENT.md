@@ -155,4 +155,4 @@ Kerning is never read from the SVG files.
 | `MF043` | info | alternate tag with no GSUB feature (`ssNN`, `salt`/`alt`, `smcp`/`sc` are mapped) |
 | `MF044` | warning | alternate whose base glyph is missing |
 | `MF045` | error | nothing importable (empty folder or every file failed) |
-| `MF060`-`MF063` | info / warning | spacing and kerning stage, see docs/SPACING.md |
+| `MF060`-`MF063`, `MF150`-`MF152` | info / warning | spacing and kerning stage (and the kerning safety net of every weight), see docs/SPACING.md |
