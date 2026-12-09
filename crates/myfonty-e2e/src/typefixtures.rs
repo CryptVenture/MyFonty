@@ -651,11 +651,11 @@ fn sans_skeletons() -> Vec<(char, f32, String, bool)> {
         }),
         false,
     );
-    add('f', 22.0, format!("M8 80V30C8 22 14 18 22 20M0 42H18"), false);
+    add('f', 22.0, "M8 80V30C8 22 14 18 22 20M0 42H18".to_string(), false);
     add('g', 32.0, format!("{}M{} 38V84C{} 98 {h} 98 {h} 88", ell(32.0, xt, xb), 32.0 - h, 32.0 - h), false);
     add('h', 32.0, format!("M{h} 16V80M{h} 62C{h} 36 {} 36 {} 62V80", 32.0 - h, 32.0 - h), false);
     add('i', 8.0, format!("M{h} 38V80M{h} 22V30"), false);
-    add('j', 18.0, format!("M14 38V86C14 98 8 98 0 94M14 22V30"), false);
+    add('j', 18.0, "M14 38V86C14 98 8 98 0 94M14 22V30".to_string(), false);
     add('k', 30.0, format!("M{h} 16V80M30 38L{h} 62M12 52L30 80"), true);
     add('l', 8.0, format!("M{h} 16V80"), false);
     add(
@@ -682,13 +682,13 @@ fn sans_skeletons() -> Vec<(char, f32, String, bool)> {
         ),
         false,
     );
-    add('t', 24.0, format!("M10 26V70C10 80 18 80 24 76M0 42H22"), false);
+    add('t', 24.0, "M10 26V70C10 80 18 80 24 76M0 42H22".to_string(), false);
     add('u', 32.0, format!("M{h} 38V58C{h} 84 {} 84 {} 58M{} 38V80", 32.0 - h, 32.0 - h, 32.0 - h), false);
     add('v', 34.0, format!("M{h} 38L17 {bb}L{} 38", 34.0 - h), true);
     add('w', 50.0, format!("M{h} 38L13 {bb}L25 46L37 {bb}L{} 38", 50.0 - h), true);
     add('x', 32.0, format!("M{h} 38L{} 80M{} 38L{h} 80", 32.0 - h, 32.0 - h), true);
     add('y', 34.0, format!("M{h} 38L17 72M{} 38L10 98", 34.0 - h), true);
-    add('z', 30.0, format!("M0 42L30 42L0 76L30 76"), true);
+    add('z', 30.0, "M0 42L30 42L0 76L30 76".to_string(), true);
     out
 }
 
