@@ -10,7 +10,19 @@ all-features = true
 version = 2
 yanked = "deny"
 ignore = [
-  # Add `"RUSTSEC-YYYY-NNNN"` entries here with a comment explaining why they are acceptable.
+  # Add `{ id = "RUSTSEC-YYYY-NNNN", reason = "..." }` entries here, each with the reason it is acceptable.
+  # All of the following are "unmaintained" notices (no known vulnerability) for crates reached only
+  # through the Tauri 2 stack of the desktop app. They cannot be replaced from here; re-check them when
+  # tauri / tauri-plugin-opener are bumped and delete the entries that disappear.
+  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error: build-time only, via gtk-rs 0.18 (Linux tauri/wry)" },
+  { id = "RUSTSEC-2025-0075", reason = "unic-char-range: via tauri-utils -> urlpattern, build-time URL matching" },
+  { id = "RUSTSEC-2025-0080", reason = "unic-common: via tauri-utils -> urlpattern" },
+  { id = "RUSTSEC-2025-0081", reason = "unic-char-property: via tauri-utils -> urlpattern" },
+  { id = "RUSTSEC-2025-0098", reason = "unic-ucd-version: via tauri-utils -> urlpattern" },
+  { id = "RUSTSEC-2025-0100", reason = "unic-ucd-ident: via tauri-utils -> urlpattern" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant: via tauri-plugin-opener -> zbus (Linux D-Bus), upstream owned" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names: via tauri-plugin-opener -> zbus (Linux D-Bus), upstream owned" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: via tauri-plugin-opener -> zbus (Linux D-Bus), upstream owned" },
 ]
 
 [licenses]
