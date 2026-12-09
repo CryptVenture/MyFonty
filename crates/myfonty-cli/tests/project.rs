@@ -220,6 +220,17 @@ fn build_discovers_json_projects_and_prints_metadata_advice() {
     // complete metadata passes --strict
     let t2 = project("toml");
     myfonty().current_dir(t2.path()).args(["build", "--strict"]).assert().success();
+    // --allow silences codes (comma list or repeated, any case) so --strict passes again, and is not shown
+    let allowed = myfonty()
+        .current_dir(t.path())
+        .args(["build", "--strict", "--allow", "mf050,MF051", "--allow", "MF052,MF053"])
+        .output()
+        .unwrap();
+    let se = String::from_utf8_lossy(&allowed.stderr);
+    assert_eq!(allowed.status.code(), Some(0), "{se}");
+    assert!(!se.contains("MF05"), "{se}");
+    // a mistyped code is a usage error, not a silent no-op
+    myfonty().current_dir(t.path()).args(["build", "--allow", "everything"]).assert().code(2);
 }
 
 #[test]

@@ -40,6 +40,9 @@ pub struct Config {
     pub glyphs: BTreeMap<String, GlyphOverride>,
     /// Promote warnings to errors.
     pub strict: bool,
+    /// Diagnostic codes (`"MF051"`) to silence: info and warning diagnostics with these codes are
+    /// dropped from every report and never fail a `strict` build. Errors cannot be silenced.
+    pub ignore: Vec<String>,
 }
 
 impl Default for Config {
@@ -58,6 +61,7 @@ impl Default for Config {
             kerning: Vec::new(),
             glyphs: BTreeMap::new(),
             strict: false,
+            ignore: Vec::new(),
         }
     }
 }

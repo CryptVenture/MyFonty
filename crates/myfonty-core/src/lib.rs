@@ -29,7 +29,33 @@ pub use project::{
 pub use version::{apply_version_bump, bump_version, is_font_version, parse_font_version};
 
 pub fn scan(cfg: &Config) -> Result<ScanResult> {
-    myfonty_import::scan(cfg)
+    validate_ignore(cfg)?;
+    let mut r = myfonty_import::scan(cfg)?;
+    r.diagnostics = suppress(cfg, std::mem::take(&mut r.diagnostics));
+    Ok(r)
+}
+
+/// Drop the info and warning diagnostics whose code is in `cfg.ignore`. Errors are never silenced.
+/// Every report that reaches a front end goes through this, so `ignore` means the same everywhere.
+pub fn suppress(cfg: &Config, diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    if cfg.ignore.is_empty() {
+        return diags;
+    }
+    diags
+        .into_iter()
+        .filter(|d| d.severity == Severity::Error || !cfg.ignore.iter().any(|c| c.eq_ignore_ascii_case(&d.code)))
+        .collect()
+}
+
+/// `ignore` entries must look like diagnostic codes (`MF051`), so a typo is an error, not a no-op.
+pub fn validate_ignore(cfg: &Config) -> Result<()> {
+    for c in &cfg.ignore {
+        let ok = c.len() == 5 && c[..2].eq_ignore_ascii_case("MF") && c[2..].bytes().all(|b| b.is_ascii_digit());
+        if !ok {
+            return Err(Error::Config(format!("ignore: `{c}` is not a diagnostic code (expected e.g. MF051)")));
+        }
+    }
+    Ok(())
 }
 
 /// One glyph as the UI needs to draw it.
@@ -84,6 +110,7 @@ fn side_bearings(g: &Glyph) -> (i32, i32) {
 
 pub fn preview(cfg: &Config) -> Result<Preview> {
     validate_spacing(cfg)?;
+    validate_ignore(cfg)?;
     let r = myfonty_import::import(cfg, &NullSink)?;
     let f = &r.font;
     let flip = kurbo::Affine::FLIP_Y;
@@ -119,7 +146,7 @@ pub fn preview(cfg: &Config) -> Result<Preview> {
         glyphs,
         kerning_count: kerning.len(),
         kerning,
-        diagnostics: r.diagnostics,
+        diagnostics: suppress(cfg, r.diagnostics),
     })
 }
 
@@ -224,9 +251,10 @@ pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
     output::validate_basename(cfg.output.basename.as_deref())?;
     validate_tolerance(cfg.metrics.tolerance)?;
     validate_spacing(cfg)?;
+    validate_ignore(cfg)?;
     progress(sink, Stage::Import, 0, 1, "Importing SVG glyphs");
     let imported = myfonty_import::import(cfg, sink)?;
-    let mut diagnostics = imported.diagnostics;
+    let mut diagnostics = suppress(cfg, imported.diagnostics);
     // Metadata advice is Info/Warning only: it fails a build solely under `strict`.
     diagnostics.extend(metadata_advice(cfg));
     fail_on_errors(cfg, &diagnostics)?;
@@ -264,6 +292,7 @@ pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
     for bytes in ttf.iter().chain(otf.iter()) {
         diagnostics.extend(myfonty_sfnt::validate(bytes));
     }
+    let diagnostics = suppress(cfg, diagnostics);
     fail_on_errors(cfg, &diagnostics)?;
 
     // Every requested format as (format, encoder). New formats are one more line here.

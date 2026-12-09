@@ -440,6 +440,10 @@ pub struct ConfigArgs {
     pub strict: bool,
     #[arg(long, hide = true, overrides_with = "strict")]
     pub no_strict: bool,
+    /// Silence a diagnostic code (info or warning) so it is not shown and never fails `--strict`,
+    /// e.g. `--allow MF051,MF052`. Repeatable; adds to `ignore` in the project file. Errors stay.
+    #[arg(long, value_name = "CODE", help_heading = "Output", value_delimiter = ',', action = clap::ArgAction::Append, value_parser = parse_code)]
+    pub allow: Vec<String>,
 
     // ---- web ------------------------------------------------------------------------------
     /// `font-display` value written to the CSS.
@@ -511,6 +515,13 @@ fn parse_depth(s: &str) -> Result<f32, String> {
         Ok(v) if v.is_finite() && DEPTH_RANGE.contains(&v) => Ok(v),
         _ => Err(format!("`{s}` is not a number between {} and {}", DEPTH_RANGE.start(), DEPTH_RANGE.end())),
     }
+}
+
+/// A diagnostic code such as `MF051` (any case); stored upper-case.
+fn parse_code(s: &str) -> Result<String, String> {
+    let c = s.trim().to_ascii_uppercase();
+    let ok = c.len() == 5 && c.starts_with("MF") && c[2..].bytes().all(|b| b.is_ascii_digit());
+    if ok { Ok(c) } else { Err(format!("`{s}` is not a diagnostic code (for example `MF051`)")) }
 }
 
 /// `LEFT,RIGHT=VALUE`: the value follows the last `=`, the glyphs are split at the first `,` (so a

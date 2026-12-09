@@ -17,6 +17,7 @@ const DEFAULTS = {
   kerning: [],
   glyphs: {},
   strict: false,
+  ignore: [],
 };
 
 const stems = [];
@@ -163,7 +164,7 @@ const handlers = {
     const new_version = mockBump(config.names.version, config.output.bump_version);
     return { family: config.names.family, subfamily: 'Regular', version: config.names.version, new_version, glyph_count: 91, kerning_pairs: 118, output_dir: config.output.dir, artifacts, diagnostics: [...mockAdvice(config), { severity: 'info', code: 'MF100', message: 'OS/2 xAvgCharWidth computed from 90 glyphs', file: null, glyph: null }] };
   },
-  metadata_advice: ({ config }) => mockAdvice(config),
+  metadata_advice: ({ config }) => mockAdvice(config).filter((x) => !(config.ignore ?? []).includes(x.code)),
   update_project_version: ({ path, version }) => { window.__mockSaved = { path, version }; return null; },
   validate_font: async () => { await sleep(100); return [{ severity: 'warning', code: 'MF210', message: 'name table: license text is empty', file: null, glyph: null }]; },
   read_font_bytes: () => { throw { kind: 'io', message: 'No font bytes in the browser mock.', diagnostics: [] }; },

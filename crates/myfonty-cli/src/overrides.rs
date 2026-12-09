@@ -127,6 +127,11 @@ pub fn apply_overrides(cfg: &mut Config, a: &ConfigArgs) {
         cfg.output.timestamp = Some(t);
     }
     set_flag(&mut cfg.strict, a.strict, a.no_strict);
+    for code in &a.allow {
+        if !cfg.ignore.iter().any(|c| c.eq_ignore_ascii_case(code)) {
+            cfg.ignore.push(code.clone());
+        }
+    }
 
     // web
     set(&mut cfg.web.font_display, &a.font_display);

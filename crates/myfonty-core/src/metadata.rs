@@ -35,8 +35,13 @@ const LEGACY_NAME_MAX: usize = 31;
 /// Longest PostScript name the OpenType spec allows.
 const POSTSCRIPT_NAME_MAX: usize = 63;
 
-/// Review the metadata of `cfg`. Returns one diagnostic per finding, in code order.
+/// Review the metadata of `cfg`. Returns one diagnostic per finding, in code order, minus the
+/// codes the project chose to `ignore`.
 pub fn metadata_advice(cfg: &Config) -> Vec<Diagnostic> {
+    crate::suppress(cfg, review(cfg))
+}
+
+fn review(cfg: &Config) -> Vec<Diagnostic> {
     let n = &cfg.names;
     let mut out = Vec::new();
 

@@ -150,6 +150,7 @@ export const SECTIONS = [
         { path: 'output.dir', label: 'Output folder', type: 'dir', wide: true },
         { path: 'output.basename', label: 'File name', type: 'opt-text', placeholder: 'Family-Style', help: 'Without extension.' },
         { path: 'strict', label: 'Treat warnings as errors', type: 'bool', help: 'Stops the build on any warning, including the metadata review.' },
+        { path: 'ignore', label: 'Ignored diagnostics', type: 'codes', placeholder: 'MF051, MF052', wide: true, help: 'Codes to silence: they are not shown and never stop a strict build. Warnings and notes only; errors always show.' },
       ] },
       { title: 'Version', fields: [BUMP_FIELD] },
     ],

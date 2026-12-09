@@ -14,6 +14,9 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 
 ### Added
 
+- `ignore = ["MF051"]` / `--allow MF051` silences chosen info and warning diagnostics, so `--strict` can stay on
+  for real problems while a project opts out of specific findings (errors can never be silenced). The desktop
+  app has an Ignored diagnostics setting and an Ignore button on each metadata finding.
 - Desktop: the first build of a bare folder project asks for an output folder in a native dialog instead of
   silently writing `<input>/dist` (saved projects and an already changed output folder are not asked again).
 - Spacing and kerning settings (`[spacing]`, `[[kerning]]`, per-glyph `lsb` / `rsb`; see `docs/CONFIG.md` and

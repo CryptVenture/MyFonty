@@ -20,6 +20,10 @@ const DOCS: &[(&str, &str)] = &[
     ("format_version", "Version of this file format; MyFonty migrates older files and refuses newer ones."),
     ("generator", "Which MyFonty wrote this file (informational; ignored when reading)."),
     ("strict", "Promote warnings to errors (same as --strict)."),
+    (
+        "ignore",
+        "Diagnostic codes to silence, e.g. [\"MF051\", \"MF052\"] (same as --allow). Info and warnings only; errors always show.",
+    ),
     ("input", "Where the SVG glyphs live and how file names are interpreted (see docs/GLYPH-NAMING.md)."),
     ("input.dir", "Folder containing the SVG glyphs."),
     ("input.recursive", "Also scan sub-folders."),

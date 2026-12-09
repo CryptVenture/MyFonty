@@ -50,6 +50,7 @@ export function render() {
 
 // ---- field plumbing ---------------------------------------------------------------------------------
 
+const CODE_RE = /^MF\d{3}$/;
 const read = (path) => getPath(state.cfg, path);
 function write(path, value) {
   setPath(state.cfg, path, value);
@@ -97,6 +98,18 @@ function makeControl(spec, id) {
         type: tag === 'input' ? 'text' : undefined, autocomplete: 'off', spellcheck: false,
         oninput: (e) => write(path, opt && e.target.value === '' ? null : e.target.value) });
       return { el: input, input };
+    }
+    case 'codes': {
+      const show = (v) => (v ?? []).join(', ');
+      const input = h('input', { id, type: 'text', value: show(cur), placeholder: spec.placeholder, autocomplete: 'off', spellcheck: false });
+      input.oninput = (e) => {
+        const parts = e.target.value.split(/[\s,;]+/).filter(Boolean).map((s) => s.toUpperCase());
+        const bad = parts.find((p) => !CODE_RE.test(p));
+        control.setError?.(bad ? `"${bad}" is not a diagnostic code (for example MF051).` : null);
+        if (!bad) write(path, [...new Set(parts)]);
+      };
+      const control = { el: input, input };
+      return control;
     }
     case 'number': case 'opt-number': {
       const opt = spec.type === 'opt-number';

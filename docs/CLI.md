@@ -90,6 +90,7 @@ override file values; unset flags never touch them.
 | `-f, --format ttf,otf,woff,woff2,eot,svg\|all` (comma separated or repeated; replaces the set) | `output.formats` |
 | `--timestamp SECONDS` | `output.timestamp` (default `SOURCE_DATE_EPOCH`, else now) |
 | `--strict` / `--no-strict` | `strict` |
+| `--allow CODE[,CODE...]` (repeatable) | adds to `ignore`: silences these info/warning diagnostics (e.g. `--allow MF051,MF052`), so they are neither shown nor fatal under `--strict`. Errors cannot be silenced; a mistyped code is a usage error (exit 2) |
 | `--font-display auto\|block\|swap\|fallback\|optional`, `--url-prefix P` | `web.font_display`, `web.url_prefix` |
 | `--unicode-range` / `--no-unicode-range`, `--no-css` / `--css`, `--no-specimen` / `--specimen` | `web.unicode_range`, `web.css`, `web.specimen` |
 

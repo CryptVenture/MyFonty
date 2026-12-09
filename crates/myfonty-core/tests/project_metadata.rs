@@ -76,6 +76,45 @@ fn strict_promotes_advice_warnings_and_complete_metadata_passes() {
 }
 
 #[test]
+fn ignored_codes_vanish_and_never_fail_strict_but_errors_stay() {
+    let t = tempfile::tempdir().unwrap();
+    let input = t.path().join("in");
+    std::fs::create_dir(&input).unwrap();
+    glyphs(&input);
+    let mut c = cfg(&input, &t.path().join("out"));
+    c.strict = true;
+    let all: Vec<String> = metadata_advice(&c).into_iter().map(|d| d.code).collect();
+    assert!(all.len() > 1, "default metadata has several findings: {all:?}");
+    // silence every warning the default metadata raises: strict now passes and they are not reported
+    c.ignore = all.iter().map(|s| s.to_lowercase()).collect(); // codes match in any case
+    assert!(metadata_advice(&c).is_empty());
+    let rep = build(&c, &NullSink).expect("ignored warnings do not fail --strict");
+    assert!(advice_codes(&rep.diagnostics).is_empty(), "{:?}", rep.diagnostics);
+    // one code only: the others still fail strict
+    c.ignore = vec!["MF050".into()];
+    assert!(metadata_advice(&c).iter().all(|d| d.code != "MF050"));
+    assert!(matches!(build(&c, &NullSink), Err(Error::Diagnostics(_))));
+    // an error is never silenced
+    let broken = t.path().join("broken");
+    std::fs::create_dir(&broken).unwrap();
+    let mut e = cfg(&broken, &t.path().join("out2")); // no glyphs at all
+    e.ignore = vec!["MF001".into(), "MF002".into(), "MF003".into(), "MF004".into(), "MF005".into()];
+    assert!(build(&e, &NullSink).is_err(), "an empty input folder still fails");
+}
+
+#[test]
+fn ignore_entries_must_be_diagnostic_codes() {
+    let t = tempfile::tempdir().unwrap();
+    glyphs(t.path());
+    for bad in ["", "MF05", "X051", "MF05a", "MF0510", "all"] {
+        let mut c = cfg(t.path(), &t.path().join("out"));
+        c.ignore = vec![bad.into()];
+        assert!(matches!(build(&c, &NullSink), Err(Error::Config(_))), "{bad:?} must be rejected");
+        assert!(myfonty_core::scan(&c).is_err() && myfonty_core::preview(&c).is_err());
+    }
+}
+
+#[test]
 fn build_never_bumps_or_writes_project_files_but_front_ends_can() {
     let t = tempfile::tempdir().unwrap();
     let input = t.path().join("in");

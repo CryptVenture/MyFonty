@@ -81,6 +81,7 @@ The same project (every key is optional; this is what `myfonty init` writes, sho
 format_version = 1
 generator = "myfonty 0.1.0"
 strict = false
+ignore = []
 
 [input]
 dir = "svgs"
@@ -130,7 +131,8 @@ lsb = 30
   "kerning": [{ "left": "A", "right": "V", "value": -60 }],
   "output": { "dir": "dist", "formats": ["ttf", "woff2"], "bump_version": "patch" },
   "glyphs": { "U+0067": { "bottom": -24.5, "lsb": 30 } },
-  "strict": false
+  "strict": false,
+  "ignore": []
 }
 ```
 
@@ -160,7 +162,10 @@ It never changes anything and never fails a build by itself.
 * `build()` appends the findings to `BuildReport.diagnostics`, so the CLI prints them and `--json`
   includes them. They are **Warnings or Infos, never Errors**: a normal build succeeds. **`--strict` /
   `strict = true` promotes the warnings** like any other, so `myfonty build --strict` fails on a fresh
-  `init` project until the metadata is filled in (infos never fail). Under `-q` they are hidden unless
+  `init` project until the metadata is filled in (infos never fail). A project can opt out of single
+  findings with `ignore = ["MF051"]` (CLI `--allow MF051`; in the desktop app the **Ignore** button next to
+  a finding, or Settings > Output formats > Ignored diagnostics): ignored codes are not reported and never
+  fail `--strict`. Under `-q` they are hidden unless
   they made the build fail.
 * The desktop app calls the same function (command `metadata_advice`) on every edit and shows the
   results live in the Build view; building with warnings shows a notice but is never blocked.

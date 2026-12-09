@@ -4,6 +4,7 @@ format_version = 1
 generator = "myfonty <VERSION>"
 kerning = []
 strict = false
+ignore = []
 
 [input]
 dir = ""

@@ -35,10 +35,17 @@ Contents: [top level](#top-level) · [`[input]`](#input) · [`[input.limits]`](#
 | `format_version` | integer | `1` | Version of the project-file format. Written on save; a file without it is version 1; a larger number is refused (upgrade MyFonty), a smaller one is migrated on load. See [PROJECT-FILE.md](PROJECT-FILE.md#versioning-and-migration). |
 | `generator` | string, optional | *(none)* | `"myfonty <version>"`, written on save for information; ignored on load. |
 | `strict` | bool | `false` | Promote every warning to an error. The build then stops with exit code 1 if any warning was produced (for example an unmappable file name, `MF013`). Recommended for CI. CLI: `--strict` / `--no-strict`. |
+| `ignore` | array of strings | `[]` | Diagnostic codes to silence, e.g. `["MF051", "MF052"]`. Info and warning diagnostics with these codes are not shown anywhere (CLI, `--json`, desktop) and never fail a `strict` build; **errors cannot be silenced**. Codes are `MF` plus three digits (any case); anything else is a configuration error. CLI: `--allow MF051,MF052` (repeatable, adds to the file's list). |
 
 ```toml
 strict = true
+# Keep --strict for glyph problems, but accept that this font has no copyright text yet.
+ignore = ["MF051"]
 ```
+
+Why both exist: `strict` is for CI, where a font with the placeholder family name, no copyright or no license
+is a real defect, so the metadata review (`MF050`-`MF053`) counts. `ignore` lets a project opt out of a specific
+finding on purpose; it is recorded in the project file, so the decision is visible and reviewable.
 
 ## `[input]`
 
@@ -342,6 +349,9 @@ format_version = 1
 
 # Turn warnings into errors (good for CI).
 strict = false
+
+# Diagnostic codes to silence, e.g. ["MF051"]. Errors always show.
+ignore = []
 
 [input]
 dir = "glyphs"            # relative to this file

@@ -161,8 +161,17 @@ function renderAdvice() {
       chip(`${c.warning} warning${c.warning === 1 ? '' : 's'}`, c.warning ? 'warning' : 'ok'),
       chip(`${c.info} note${c.info === 1 ? '' : 's'}`, c.info ? 'info' : 'ok')),
     items.length
-      ? h('ul', { class: 'advice', 'aria-label': 'Metadata review' }, items.map((d) => h('li', { class: `advice-item advice-${d.severity}` }, chip(d.code, d.severity), h('span', { text: d.message }))))
+      ? h('ul', { class: 'advice', 'aria-label': 'Metadata review' }, items.map((d) => h('li', { class: `advice-item advice-${d.severity}` }, chip(d.code, d.severity), h('span', { text: d.message }),
+        h('button', { type: 'button', class: 'btn btn-quiet btn-sm', title: `Silence ${d.code} for this project (Settings > Output formats > Ignored diagnostics)`, 'aria-label': `Ignore ${d.code}`, text: 'Ignore', onclick: () => ignoreCode(d.code) }))))
       : h('p', { class: 'empty-note', text: 'Nothing to improve: the metadata looks complete.' }));
+}
+
+/** Silence one diagnostic code for this project (stored in `ignore`, so it travels with the project file). */
+function ignoreCode(code) {
+  const list = state.cfg.ignore ?? (state.cfg.ignore = []);
+  if (!list.includes(code)) list.push(code);
+  ctx.edited('config', 'ignore');
+  toast(`${code} is ignored for this project. Undo it under Settings > Output formats.`, 'info', 5000);
 }
 
 function renderSummary() {
