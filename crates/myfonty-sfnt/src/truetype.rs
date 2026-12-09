@@ -17,7 +17,7 @@ use write_fonts::{
     },
 };
 
-use crate::common::{Flavor, GlyphBounds, Table, assemble, common_tables_with_bounds, set_loca_format};
+use crate::common::{Flavor, GlyphBounds, Table, assemble, set_loca_format};
 
 /// Default maximum distance (font units) between a cubic and its quadratic approximation.
 pub const DEFAULT_TOLERANCE: f64 = 0.5;
@@ -40,6 +40,13 @@ pub fn build_ttf(font: &Font) -> Result<Vec<u8>> {
 /// Build a TrueType font; `tolerance` is the cubic -> quadratic error bound in font units
 /// (non-finite or non-positive values fall back to [`DEFAULT_TOLERANCE`]).
 pub fn build_ttf_with_tolerance(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
+    build_ttf_with_win_extent(font, tolerance, None)
+}
+
+/// Like [`build_ttf_with_tolerance`], with `OS/2.usWinAscent` / `usWinDescent` widened to
+/// `win_extent` `(ascent, descent)` (the extent of the whole weight family, see
+/// [`crate::family_win_extent`]), so every static instance of a family has the same line box.
+pub fn build_ttf_with_win_extent(font: &Font, tolerance: f64, win_extent: Option<(i32, i32)>) -> Result<Vec<u8>> {
     let tol = if tolerance.is_finite() && tolerance > 0.0 { tolerance.min(50.0) } else { DEFAULT_TOLERANCE };
 
     // Every glyph record is padded to a 4-byte boundary (what WOFF2 decoders rebuild, and what
@@ -70,7 +77,8 @@ pub fn build_ttf_with_tolerance(font: &Font, tolerance: f64) -> Result<Vec<u8>> 
     }
     let loca_bytes = dump_table(&loca).map_err(|e| Error::Build(format!("loca: {e}")))?;
 
-    let mut tables = common_tables_with_bounds(font, Flavor::TrueType, &bounds)?;
+    let extras = crate::common::Extras { win_extent, ..Default::default() };
+    let mut tables = crate::common::common_tables_extra(font, Flavor::TrueType, &bounds, &extras)?;
     for (tag, data) in &mut tables {
         if tag == b"head" {
             set_loca_format(data, loca_format == LocaFormat::Long);

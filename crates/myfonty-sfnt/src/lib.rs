@@ -13,11 +13,12 @@ mod variable;
 mod varmodel;
 
 pub use common::{
-    Flavor, GlyphBounds, ResolvedNames, Table, assemble, common_tables, common_tables_with_bounds, maxp_cff,
-    outline_bounds, post_glyph_names, resolve_names, set_loca_format, table_checksum,
+    Flavor, GlyphBounds, ResolvedNames, Table, assemble, common_tables, common_tables_with_bounds, family_win_extent,
+    maxp_cff, outline_bounds, post_glyph_names, resolve_names, set_loca_format, table_checksum,
 };
 pub use gpos::{KernLayout, KerningStats, LEGACY_KERN_MAX_PAIRS, kerning_stats};
-pub use truetype::{DEFAULT_TOLERANCE, build_ttf_with_tolerance};
+pub use opentype::build_otf_with_win_extent;
+pub use truetype::{DEFAULT_TOLERANCE, build_ttf_with_tolerance, build_ttf_with_win_extent};
 pub use validate::{describe, validate};
 pub use variable::{GlyphPoints, build_variable_ttf, compatible_master_points};
 

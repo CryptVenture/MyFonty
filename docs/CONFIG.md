@@ -355,7 +355,9 @@ How masters **without** a `dir` are made from the base. Ignored for drawn master
 |---|---|---|---|
 | `strength` | float | `1.0` | Scales the automatic growth (1.0 = calibrated so stems change by the weight difference). 0.1 to 4. CLI: `--synth-strength`. |
 | `contrast` | float, optional | measured | How much less horizontal strokes change than vertical ones: 0 = equal, 1 = horizontals unchanged. Omit it to measure the base (crossbar of `H` against its stem). 0 to 1. CLI: `--synth-contrast`. |
-| `auto_weights` | bool | `false` | With no `[[masters]]`, synthesize the standard weights Light 300 to Black 900 around `style.weight`. Listed masters win. CLI: `--auto-weights`. New desktop projects turn it on. |
+| `auto_weights` | bool | `false` | With no `[[masters]]`, synthesize the standard weights Light 300 to Black 900 around the base weight, minus the weights the design cannot take cleanly. Listed masters win. CLI: `--auto-weights`. New desktop projects turn it on. |
+| `detect_weight` | bool | `false` | Measure the base (stem against cap height, docs/WEIGHTS.md section 4.1) and, when it is 150 or more away from `style.weight`, build the family around the measured weight. `style.weight` itself is never rewritten. CLI: `--detect-weight`. New desktop projects turn it on. |
+| `limit_range` | bool | `true` | With `auto_weights`, drop the weights whose growth would close counters or collapse strokes (info `MF079` names them and the reason). `false` forces every standard weight. CLI: `--no-limit-range`. |
 | `corners` | `"miter"` \| `"round"` \| `"bevel"` | `"miter"` | How corners of a grown outline are finished: sharp up to `miter_limit`, rounded, or cut. CLI: `--synth-corners`. |
 | `miter_limit` | float | `4.0` | Miter limit for `corners = "miter"` (ratio, 1 to 20). CLI: `--synth-miter-limit`. |
 | `keep_heights` | bool | `true` | Keep baseline, x-height and cap height where they are instead of letting heavier weights grow taller. CLI: `--no-keep-heights`. |

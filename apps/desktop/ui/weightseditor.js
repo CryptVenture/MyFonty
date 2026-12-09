@@ -3,7 +3,7 @@
 import { state, on } from './state.js';
 import { h, basename } from './ui.js';
 import { pickFolder } from './api.js';
-import { PRESETS, WEIGHT_MIN, WEIGHT_MAX, baseName, nextMaster, validateWeights, presetFor, wantsAuto, effectiveCfg, autoFamilyKnown } from './weights.js';
+import { PRESETS, WEIGHT_MIN, WEIGHT_MAX, baseName, nextMaster, validateWeights, presetFor, wantsAuto, effectiveCfg, autoFamilyKnown, autoPlan, describePlan, useDetectedWeight } from './weights.js';
 
 let ctx;
 let host;
@@ -27,6 +27,7 @@ function paint() {
   const v = validateWeights(cfg);
   host.replaceChildren(
     baseCard(cfg),
+    planCard(cfg),
     mastersCard(cfg, v),
     instancesCard(cfg, v),
     h('p', { class: 'help err weights-general', role: 'alert', text: v.general.join(' ') }));
@@ -63,6 +64,30 @@ function mastersCard(cfg, v) {
     cfg.masters.length ? list : autoNote(cfg),
     h('div', { class: 'weights-actions' },
       h('button', { type: 'button', class: 'btn', onclick: () => { cfg.masters.push(nextMaster(cfg)); changed('masters'); paint(); }, text: 'Add a weight' })));
+}
+
+/** What the core measured: the detected weight, a warning when it disagrees with `style.weight`, what is made and what is not (and why). */
+function planCard(cfg) {
+  const d = describePlan(autoPlan(cfg));
+  if (!wantsAuto(cfg) || !(d.detected || d.unknown || d.made.length)) return h('div', { class: 'plan-card' });
+  const kids = [];
+  if (d.detected) kids.push(h('p', { class: 'help plan-detected', text: d.detected }));
+  if (d.unknown) kids.push(h('p', { class: 'help plan-unknown', text: d.unknown }));
+  if (d.warning) {
+    kids.push(h('p', { class: 'help err plan-warning', role: 'status', text: d.warning }));
+    if (d.canUseDetected) {
+      kids.push(h('button', { type: 'button', class: 'btn', text: 'Use detected weight', onclick: () => {
+        const next = useDetectedWeight(cfg, autoPlan(cfg));
+        cfg.style.weight = next.style.weight;
+        changed('style.weight'); paint();
+      } }));
+    }
+  }
+  if (d.dropped.length) {
+    kids.push(h('p', { class: 'help', text: 'Not made, because this design cannot take them cleanly:' }),
+      h('ul', { class: 'plan-dropped' }, ...d.dropped.map((x) => h('li', { text: `${x.name} ${x.weight}: ${x.reason}` }))));
+  }
+  return h('div', { class: 'plan-card' }, ...kids);
 }
 
 /** What an empty list means: a single style, or the automatic standard weights (listed, with a way to edit them). */

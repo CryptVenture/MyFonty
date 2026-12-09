@@ -728,6 +728,12 @@ pub fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
     let stat_bytes = dump_table(&stat).map_err(|e| build_err(format!("STAT: {e}")))?;
 
     // ---- shared tables + assembly -------------------------------------------------------------
+    // The family extent (control boxes of every master) is the floor, so the variable font and each
+    // static instance share one line box.
+    if let Some((a, d)) = crate::common::family_win_extent(font) {
+        win_asc = win_asc.max(a);
+        win_desc = win_desc.max(d);
+    }
     let extras = Extras { gpos: gpos_bytes, names: names.entries, win_extent: Some((win_asc, win_desc)) };
     let mut tables = common_tables_extra(font, Flavor::TrueType, &bounds, &extras)?;
     for (tag, data) in &mut tables {

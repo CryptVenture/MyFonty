@@ -207,8 +207,8 @@ pub(crate) fn build(cfg: &Config, base: &StageOut, progress: &dyn ProgressSink) 
                 return 0.0;
             }
             // Fonts without straight-stemmed letters (icons, symbols) have no stem to compensate.
-            let cal = synth::calibrate(&source_font(s));
-            if cal.source == "default" { 0.0 } else { si::compensation(cal.stem, angle) }
+            let m = crate::weightcal::measure_weight(&source_font(s), false);
+            if m.method == crate::weightcal::MeasureMethod::Unknown { 0.0 } else { si::compensation(m.stem, angle) }
         })
         .collect();
     let levels = synth::measure_levels(font);

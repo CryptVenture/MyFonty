@@ -14,15 +14,28 @@
 use kurbo::{Point, Vec2};
 use myfonty_model::{CornerStyle, Font};
 
-use crate::geom::{self, Contour, Seg};
+#[cfg(test)]
+use crate::geom;
+use crate::geom::{Contour, Seg};
 
 /// Tolerances of the heuristics (documented in docs/WEIGHTS.md).
-const THIN_FRACTION: f64 = 0.45;
+const THIN_FRACTION: f64 = 0.52;
+/// Thinnest stroke a thinned weight may produce (em).
+const MIN_STROKE_EM: f64 = 0.010;
 const MIN_GAP_FRACTION: f64 = 0.22;
 const MIN_GAP_EM: f64 = 0.025;
 const SMOOTH_STEP: f64 = 0.5;
+/// Largest tilt (tangent) a straight edge may gain from unequal growth at its ends, and the
+/// smallest factor step allowed along a line.
+const LINE_TILT: f64 = 0.009;
+const MIN_LINE_STEP: f64 = 0.03;
 const CORNER_MIN_TURN: f64 = 25.0_f64 * std::f64::consts::PI / 180.0;
 const MAX_COLLISION_PASSES: usize = 6;
+/// Rays start this far off the outline. The outline used for ray casting is flattened four times
+/// finer than that (`RAY_FLATNESS`), otherwise the chord of a curved segment lies on the wrong side
+/// of the start point and every node on a curve sees a phantom wall at distance zero.
+const RAY_START: f64 = 0.2;
+const RAY_FLATNESS: f64 = 0.04;
 const MAX_COLLISION_EDGES: usize = 4000;
 
 /// Reference heights of the font (font units).
@@ -54,205 +67,59 @@ pub struct Grown {
     pub contours: Vec<Contour>,
     /// Growth had to be reduced somewhere (counters / thin strokes / new crossings).
     pub clamped: bool,
+    /// Length-weighted share of the requested growth that was applied (1 = all of it, 0 = the glyph
+    /// had to be held at its base outline). The planner uses it to judge which weights a design can reach.
+    pub coverage: f64,
+    /// The grown outline failed the sanity check (non-finite, a flipped contour, an absurd size) and
+    /// the base outline is returned unchanged instead.
+    pub held: bool,
+}
+
+/// Is the grown glyph still the same glyph? Every point finite, every contour keeps its winding,
+/// its area stays within sane bounds (a counter may shrink a lot, never vanish or flip) and the
+/// ink box moved by no more than the miter reach of the growth.
+fn plausible(base: &[Contour], out: &[Contour], growth: f64, miter_limit: f64) -> bool {
+    if base.len() != out.len() {
+        return false;
+    }
+    let finite = |c: &Contour| {
+        c.start.x.is_finite() && c.start.y.is_finite() && c.nodes().iter().all(|p| p.x.is_finite() && p.y.is_finite())
+    };
+    if !out.iter().all(finite) {
+        return false;
+    }
+    // A miter may reach `miter_limit` times the growth.
+    let slack = (miter_limit.max(1.0) + 1.0) * growth.abs() + 2.0;
+    for (b, o) in base.iter().zip(out) {
+        let (ab, ao) = (b.area(), o.area());
+        if ab.abs() > 1e-6 {
+            if ab.signum() != ao.signum() {
+                return false;
+            }
+            let r = ao / ab;
+            if !(0.02..=16.0).contains(&r) {
+                return false;
+            }
+        }
+        let (bb, ob) = (b.bbox(), o.bbox());
+        if ob.x0 < bb.x0 - slack || ob.y0 < bb.y0 - slack || ob.x1 > bb.x1 + slack || ob.y1 > bb.y1 + slack {
+            return false;
+        }
+    }
+    true
 }
 
 // ---------------------------------------------------------------------------------------------
-// Calibration (measure the base, map weight to stem width)
+// Calibration lives in `weightcal.rs`; the levels and growth rule stay here
 // ---------------------------------------------------------------------------------------------
 
-/// Stem multiplier relative to Regular (400) by weight: control points of the documented curve
-/// (docs/WEIGHTS.md "Calibration curve"), linear in between.
-const STEM_CURVE: &[(f64, f64)] = &[
-    (100.0, 0.30),
-    (200.0, 0.52),
-    (300.0, 0.75),
-    (400.0, 1.00),
-    (500.0, 1.22),
-    (600.0, 1.42),
-    (700.0, 1.62),
-    (800.0, 1.85),
-    (900.0, 2.10),
-    (1000.0, 2.35),
-];
-
-/// Typical vertical stem of weight `w` relative to the stem of Regular (400).
-pub fn stem_multiplier(w: f64) -> f64 {
-    let c = STEM_CURVE;
-    if w <= c[0].0 {
-        // Below Thin: fall towards a hairline without ever reaching zero.
-        return c[0].1 * (0.6 + 0.4 * (w.max(1.0) / c[0].0));
-    }
-    let last = c[c.len() - 1];
-    if w >= last.0 {
-        let prev = c[c.len() - 2];
-        return last.1 + (w - last.0) * (last.1 - prev.1) / (last.0 - prev.0);
-    }
-    for pair in c.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        if w <= b.0 {
-            return a.1 + (w - a.0) / (b.0 - a.0) * (b.1 - a.1);
-        }
-    }
-    1.0
-}
-
-/// Typical stem / cap-height ratio of a Regular (400) text face (Open Sans, Roboto and Source Sans
-/// measure 0.12-0.13; docs/WEIGHTS.md). Only used to report whether the base looks heavier or lighter
-/// than its declared weight.
-pub const TYPICAL_REGULAR_STEM_CAP: f64 = 0.127;
-
-/// Inverse of [`stem_multiplier`] (bisection over 1..=1500).
-pub fn weight_for_multiplier(m: f64) -> f64 {
-    let (mut lo, mut hi) = (1.0, 1500.0);
-    for _ in 0..40 {
-        let mid = 0.5 * (lo + hi);
-        if stem_multiplier(mid) < m {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    0.5 * (lo + hi)
-}
-
-/// What was measured on the base master.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Calibration {
-    /// Vertical stem width (font units).
-    pub stem: f64,
-    /// Horizontal bar thickness, when measured.
-    pub bar: Option<f64>,
-    /// `1 - bar / stem` clamped to `0..=0.7` (0 when no bar was measured).
-    pub contrast: f64,
-    /// The weight at which a typical design has this stem-to-cap-height ratio (see `TYPICAL_REGULAR_STEM_CAP`).
-    pub implied_weight: f64,
-    /// Which glyphs the stem came from (`"H I l"`), or `"default"`.
-    pub source: String,
-}
-
-/// Crossings of the filled area with a horizontal line `y`: `(x0, x1)` runs with non-zero winding.
-fn runs_at(polys: &[Vec<Point>], y: f64, swap: bool) -> Vec<(f64, f64)> {
-    let mut xs: Vec<(f64, i32)> = Vec::new();
-    for poly in polys {
-        let n = poly.len();
-        for i in 0..n {
-            let (mut a, mut b) = (poly[i], poly[(i + 1) % n]);
-            if swap {
-                a = Point::new(a.y, a.x);
-                b = Point::new(b.y, b.x);
-            }
-            if (a.y <= y) != (b.y <= y) {
-                let t = (y - a.y) / (b.y - a.y);
-                xs.push((a.x + t * (b.x - a.x), if b.y > a.y { 1 } else { -1 }));
-            }
-        }
-    }
-    xs.sort_by(|p, q| p.0.total_cmp(&q.0));
-    let (mut out, mut wind, mut start) = (Vec::new(), 0, 0.0);
-    for (x, d) in xs {
-        let was = wind;
-        wind += d;
-        if was == 0 && wind != 0 {
-            start = x;
-        } else if was != 0 && wind == 0 {
-            out.push((start, x));
-        }
-    }
-    out
-}
+pub use crate::weightcal::{WeightMeasure, measure_weight, stem_multiplier, weight_for_multiplier};
+use crate::weightcal::{bounds, glyph_polys_of};
 
 fn glyph_polys(font: &Font, c: char) -> Option<Vec<Vec<Point>>> {
     let g = font.glyphs.iter().find(|g| g.codepoints.contains(&c))?;
-    let cs = geom::contours_of(&g.outline);
-    if cs.is_empty() {
-        return None;
-    }
-    Some(cs.iter().map(|c| c.polygon(0.2)).collect())
-}
-
-fn bounds(polys: &[Vec<Point>]) -> kurbo::Rect {
-    let mut r = kurbo::Rect::new(f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for p in polys.iter().flatten() {
-        r.x0 = r.x0.min(p.x);
-        r.y0 = r.y0.min(p.y);
-        r.x1 = r.x1.max(p.x);
-        r.y1 = r.y1.max(p.y);
-    }
-    r
-}
-
-fn median(mut v: Vec<f64>) -> Option<f64> {
-    if v.is_empty() {
-        return None;
-    }
-    v.sort_by(f64::total_cmp);
-    let m = v.len() / 2;
-    Some(if v.len() % 2 == 1 { v[m] } else { (v[m - 1] + v[m]) / 2.0 })
-}
-
-/// Measure the vertical stem (scanlines through `H I l h E F L T n u`) and the horizontal bar
-/// (`H` crossbar, `T` / `E` / `L` arms). Defaults to `0.12 * cap` with no contrast when the font has
-/// none of these letters.
-pub fn calibrate(font: &Font) -> Calibration {
-    let cap = f64::from(font.metrics.cap_height.max(1));
-    let mut stems = Vec::new();
-    let mut used = String::new();
-    for c in "HIlhEFLTnui".chars() {
-        let Some(polys) = glyph_polys(font, c) else { continue };
-        let bb = bounds(&polys);
-        let (h, w) = (bb.height(), bb.width());
-        if h < 1.0 {
-            continue;
-        }
-        let mut widths = Vec::new();
-        for f in [0.27, 0.33, 0.62] {
-            // E / F / L / T arms sit at the extremes; the lower third and 62% avoid them. T: any level.
-            let y = bb.y0 + f * h;
-            for (x0, x1) in runs_at(&polys, y, false) {
-                let rw = x1 - x0;
-                if rw > 0.0 && rw < 0.3 * cap.max(h) && (rw < 0.45 * w.max(1.0) + 1.0 || rw > 0.9 * w) {
-                    widths.push(rw);
-                }
-            }
-        }
-        if let Some(m) = median(widths) {
-            stems.push(m);
-            used.push(c);
-            used.push(' ');
-        }
-    }
-    let (stem, source) = match median(stems) {
-        Some(s) => (s, used.trim_end().to_string()),
-        None => (0.12 * cap, "default".to_string()),
-    };
-
-    let mut bars = Vec::new();
-    // H crossbar: vertical line at the centre.
-    if let Some(polys) = glyph_polys(font, 'H') {
-        let bb = bounds(&polys);
-        let runs = runs_at(&polys, bb.center().x, true);
-        if let Some(r) = runs.iter().min_by(|a, b| {
-            ((a.0 + a.1) / 2.0 - bb.center().y).abs().total_cmp(&((b.0 + b.1) / 2.0 - bb.center().y).abs())
-        }) {
-            bars.push(r.1 - r.0);
-        }
-    }
-    // T top bar, E top arm, L bottom arm: vertical line near the free end of the arm.
-    for (c, fx, top) in [('T', 0.12, true), ('E', 0.88, true), ('L', 0.88, false)] {
-        if let Some(polys) = glyph_polys(font, c) {
-            let bb = bounds(&polys);
-            let runs = runs_at(&polys, bb.x0 + fx * bb.width(), true);
-            let pick = if top { runs.last() } else { runs.first() };
-            if let Some(r) = pick {
-                bars.push(r.1 - r.0);
-            }
-        }
-    }
-    let bars: Vec<f64> = bars.into_iter().filter(|b| *b > 0.0 && *b < 0.4 * cap).collect();
-    let bar = median(bars);
-    let contrast = bar.map_or(0.0, |b| (1.0 - b / stem).clamp(0.0, 0.7));
-    let implied_weight = weight_for_multiplier(stem / cap / TYPICAL_REGULAR_STEM_CAP);
-    Calibration { stem, bar, contrast, implied_weight, source }
+    let p = glyph_polys_of(g);
+    (!p.is_empty()).then_some(p)
 }
 
 /// Measure the vertical reference levels of the base master.
@@ -679,10 +546,103 @@ fn y_map(knots: &[(f64, f64)], y: f64) -> f64 {
     y + (bl - gl)
 }
 
+/// Largest growth the geometry allows at every node of every contour (stretched space):
+/// `(thickening, thinning)` as positive magnitudes, `INFINITY` when nothing limits it. Thickening
+/// is limited by the gap in front of the node (a counter must stay open), thinning by the stroke
+/// thickness behind it. Mid-segment samples limit both end nodes; the two nodes of a corner pair
+/// share one value.
+fn node_limits(work: &[Work<'_>], flat: &Flat, lv: &Levels, s: f64) -> Vec<Vec<(f64, f64)>> {
+    let min_gap_abs = MIN_GAP_EM * lv.upem;
+    // The stretched space is `1/s` times taller than the glyph: look that much further.
+    let reach = 2.0 * lv.upem / s.max(0.05);
+    let limit_at = |pt: Point, dir_out: Vec2| -> (f64, f64) {
+        // dir_out: outward unit direction (towards empty space).
+        let real = Vec2::new(dir_out.x, dir_out.y * s).hypot().max(1e-3);
+        let pos = match ray_hit(pt + dir_out * RAY_START, dir_out, &flat.edges, reach) {
+            Some(gap) => {
+                let gap = gap + RAY_START;
+                // The smallest opening is measured in real (unstretched) units.
+                let keep = (MIN_GAP_FRACTION * gap).max(min_gap_abs / real);
+                ((gap - keep) * 0.5).max(0.0)
+            }
+            None => f64::INFINITY,
+        };
+        let neg = match ray_hit(pt - dir_out * RAY_START, -dir_out, &flat.edges, reach) {
+            Some(t) => {
+                // Keep at least THIN_FRACTION of the local thickness's complement, and never thin
+                // a stroke below the hairline floor.
+                let t = t + RAY_START;
+                (THIN_FRACTION * t * 0.5).min(((t - MIN_STROKE_EM * lv.upem) * 0.5).max(0.0))
+            }
+            None => f64::INFINITY,
+        };
+        (pos, neg)
+    };
+    let min2 = |a: (f64, f64), b: (f64, f64)| (a.0.min(b.0), a.1.min(b.1));
+    work.iter()
+        .map(|w| {
+            let c = w.c;
+            let n = c.len();
+            let mut f = vec![(f64::INFINITY, f64::INFINITY); n];
+            for (i, fi) in f.iter_mut().enumerate() {
+                let b = left(w.din[i]) + left(w.dout[i]);
+                let dir = if b.hypot() > 1e-6 { b / b.hypot() } else { left(w.dout[i]) };
+                *fi = min2(*fi, limit_at(c.node(i), dir));
+            }
+            for i in 0..n {
+                if zero_seg(c, i) {
+                    continue;
+                }
+                let seg = c.path_seg(i);
+                let mid = kurbo::ParamCurve::eval(&seg, 0.5);
+                let a = kurbo::ParamCurve::eval(&seg, 0.49);
+                let b = kurbo::ParamCurve::eval(&seg, 0.51);
+                let d = b - a;
+                if d.hypot() < 1e-9 {
+                    continue;
+                }
+                let m = limit_at(mid, left(d / d.hypot()));
+                let j = (i + 1) % n;
+                f[i] = min2(f[i], m);
+                f[j] = min2(f[j], m);
+            }
+            for i in 0..n {
+                if zero_seg(c, i) {
+                    let j = (i + 1) % n;
+                    let m = min2(f[i], f[j]);
+                    f[i] = m;
+                    f[j] = m;
+                }
+            }
+            f
+        })
+        .collect()
+}
+
+/// The most one glyph can be thickened and thinned (growth per side for vertical strokes, font
+/// units) before a counter closes or a stroke breaks, as `grow_glyph` would clamp it. Used to find
+/// the weights a design can reach (docs/WEIGHTS.md, "Achievable range").
+pub fn glyph_limits(base: &[Contour], contrast: f64, lv: &Levels) -> (f64, f64) {
+    let lims = node_limit_table(base, contrast, lv);
+    lims.iter().flatten().fold((f64::INFINITY, f64::INFINITY), |a, &(p, n)| (a.0.min(p), a.1.min(n)))
+}
+
+/// Per node `(max thickening, max thinning)` of every contour (see `glyph_limits`).
+pub fn node_limit_table(base: &[Contour], contrast: f64, lv: &Levels) -> Vec<Vec<(f64, f64)>> {
+    if base.is_empty() {
+        return Vec::new();
+    }
+    let s = (1.0 - contrast).clamp(0.0, 1.0).max(0.02);
+    let tc: Vec<Contour> = base.iter().map(|c| c.map_points(|pt| Point::new(pt.x, pt.y / s))).collect();
+    let work: Vec<Work<'_>> = tc.iter().map(prepare).collect();
+    let flat = flatten_all(&tc, RAY_FLATNESS);
+    node_limits(&work, &flat, lv, s)
+}
+
 /// Grow (or thin) all contours of one glyph. The result has exactly the structure of the input.
 pub fn grow_glyph(base: &[Contour], p: &GrowParams, lv: &Levels) -> Grown {
     if base.is_empty() || p.growth.abs() < 1e-9 {
-        return Grown { contours: base.to_vec(), clamped: false };
+        return Grown { contours: base.to_vec(), clamped: false, coverage: 1.0, held: false };
     }
     // Stretched space: y / s, so that an isotropic offset becomes anisotropic when mapped back.
     let kh = (1.0 - p.contrast).clamp(0.0, 1.0);
@@ -692,86 +652,55 @@ pub fn grow_glyph(base: &[Contour], p: &GrowParams, lv: &Levels) -> Grown {
     let tc: Vec<Contour> = base.iter().map(|c| c.map_points(to_t)).collect();
     let work: Vec<Work<'_>> = tc.iter().map(prepare).collect();
     let flat = flatten_all(&tc, 0.4);
+    let fine = flatten_all(&tc, RAY_FLATNESS);
 
     // Growth factors per node in 0..=1 (1 = full growth).
     let mut clamped = false;
-    let mut factor: Vec<Vec<f64>> = tc.iter().map(|c| vec![1.0; c.len()]).collect();
     let g_full = p.growth;
-    let min_gap_abs = MIN_GAP_EM * lv.upem;
-    let limit_at = |pt: Point, dir_out: Vec2| -> f64 {
-        // dir_out: outward unit direction (towards empty space).
-        let reach = 2.0 * lv.upem;
-        if g_full < 0.0 {
-            let t = ray_hit(pt - dir_out * 0.05, -dir_out, &flat.edges, reach).map(|t| t + 0.05);
-            match t {
-                Some(t) => ((THIN_FRACTION * t * 0.5) / g_full.abs()).min(1.0),
-                None => 1.0,
-            }
-        } else {
-            match ray_hit(pt + dir_out * 0.05, dir_out, &flat.edges, reach) {
-                Some(gap) => {
-                    let gap = gap + 0.05;
-                    let keep = (MIN_GAP_FRACTION * gap).max(min_gap_abs);
-                    (((gap - keep) * 0.5).max(0.0) / g_full).min(1.0)
-                }
-                None => 1.0,
-            }
-        }
-    };
-    for (ci, w) in work.iter().enumerate() {
-        let c = w.c;
-        let n = c.len();
-        let mut f = vec![1.0f64; n];
-        for (i, fi) in f.iter_mut().enumerate() {
-            let b = left(w.din[i]) + left(w.dout[i]);
-            let dir = if b.hypot() > 1e-6 { b / b.hypot() } else { left(w.dout[i]) };
-            *fi = fi.min(limit_at(c.node(i), dir));
-        }
-        // Mid-segment samples limit both end nodes.
-        for i in 0..n {
-            if zero_seg(c, i) {
-                continue;
-            }
-            let seg = c.path_seg(i);
-            let mid = kurbo::ParamCurve::eval(&seg, 0.5);
-            let a = kurbo::ParamCurve::eval(&seg, 0.49);
-            let b = kurbo::ParamCurve::eval(&seg, 0.51);
-            let d = b - a;
-            if d.hypot() < 1e-9 {
-                continue;
-            }
-            let out = left(d / d.hypot());
-            let m = limit_at(mid, out);
-            let j = (i + 1) % n;
-            f[i] = f[i].min(m);
-            f[j] = f[j].min(m);
-        }
-        // Corner pairs share one factor.
-        for i in 0..n {
-            if zero_seg(c, i) {
-                let j = (i + 1) % n;
-                let m = f[i].min(f[j]);
-                f[i] = m;
-                f[j] = m;
-            }
-        }
-        factor[ci] = f;
-    }
-    let smooth = |f: &mut Vec<f64>| {
-        let n = f.len();
-        for _ in 0..2 {
-            for i in 0..2 * n {
-                let (a, b) = (i % n, (i + 1) % n);
-                if f[a] > f[b] + SMOOTH_STEP {
-                    f[a] = f[b] + SMOOTH_STEP;
-                }
-                if f[b] > f[a] + SMOOTH_STEP {
-                    f[b] = f[a] + SMOOTH_STEP;
+    let lims = node_limits(&work, &fine, lv, s);
+    let mut factor: Vec<Vec<f64>> = lims
+        .iter()
+        .map(|l| {
+            l.iter()
+                .map(|&(pos, neg)| {
+                    let lim = if g_full < 0.0 { neg } else { pos };
+                    (lim / g_full.abs()).min(1.0)
+                })
+                .collect()
+        })
+        .collect();
+    // How fast the factor may change from one node to the next. Along a straight edge the two ends
+    // must stay nearly equal or the edge would turn (a leg of `R` or `k` tilting); curves may blend
+    // quickly.
+    let steps: Vec<Vec<f64>> = tc
+        .iter()
+        .map(|c| {
+            (0..c.len())
+                .map(|i| match c.segs[i] {
+                    Seg::Line(_) => (LINE_TILT * c.seg_len(i) / g_full.abs()).clamp(MIN_LINE_STEP, SMOOTH_STEP),
+                    Seg::Cubic(..) => SMOOTH_STEP,
+                })
+                .collect()
+        })
+        .collect();
+    let smooth_all = |factor: &mut Vec<Vec<f64>>| {
+        for (f, st) in factor.iter_mut().zip(&steps) {
+            let n = f.len();
+            for _ in 0..3 {
+                for i in 0..2 * n {
+                    let (a, b) = (i % n, (i + 1) % n);
+                    let step = st[a];
+                    if f[a] > f[b] + step {
+                        f[a] = f[b] + step;
+                    }
+                    if f[b] > f[a] + step {
+                        f[b] = f[a] + step;
+                    }
                 }
             }
         }
     };
-    factor.iter_mut().for_each(smooth);
+    smooth_all(&mut factor);
     clamped |= factor.iter().flatten().any(|f| *f < 0.999);
 
     let build = |factor: &[Vec<f64>]| -> Vec<Contour> {
@@ -800,7 +729,7 @@ pub fn grow_glyph(base: &[Contour], p: &GrowParams, lv: &Levels) -> Grown {
                 }
             }
         }
-        factor.iter_mut().for_each(smooth);
+        smooth_all(&mut factor);
         grown = build(&factor);
     }
 
@@ -856,8 +785,23 @@ pub fn grow_glyph(base: &[Contour], p: &GrowParams, lv: &Levels) -> Grown {
     }
     // Output grid: 0.01 units, like placement.
     let q = |v: f64| (v * 100.0).round() / 100.0;
-    let out = out.iter().map(|c| c.map_points(|pt| Point::new(q(pt.x), q(pt.y)))).collect();
-    Grown { contours: out, clamped }
+    let out: Vec<Contour> = out.iter().map(|c| c.map_points(|pt| Point::new(q(pt.x), q(pt.y)))).collect();
+    if !plausible(base, &out, p.growth, p.miter_limit) {
+        return Grown { contours: base.to_vec(), clamped: true, coverage: 0.0, held: true };
+    }
+    let coverage = {
+        let (mut num, mut den) = (0.0, 0.0);
+        for (c, f) in tc.iter().zip(&factor) {
+            let n = c.len();
+            for (i, fi) in f.iter().enumerate() {
+                let w = 0.5 * (c.seg_len(i) + c.seg_len((i + n - 1) % n));
+                num += w * fi;
+                den += w;
+            }
+        }
+        if den > 1e-9 { (num / den).clamp(0.0, 1.0) } else { 1.0 }
+    };
+    Grown { contours: out, clamped, coverage, held: false }
 }
 
 #[cfg(test)]
@@ -904,9 +848,10 @@ mod tests {
     #[test]
     fn growth_for_follows_weights() {
         let g700 = growth_for(400.0, 700.0, 80.0, 1.0, None, 1000.0);
-        assert!((g700 - 0.5 * 80.0 * 0.62).abs() < 1e-9);
+        // STEM_CURVE: 700 is 1.65x the Regular stem (was 1.62x before the recalibration).
+        assert!((g700 - 0.5 * 80.0 * 0.65).abs() < 1e-9);
         let g300 = growth_for(400.0, 300.0, 80.0, 1.0, None, 1000.0);
-        assert!((g300 + 0.5 * 80.0 * 0.25).abs() < 1e-9);
+        assert!((g300 + 0.5 * 80.0 * 0.28).abs() < 1e-9);
         assert_eq!(growth_for(400.0, 700.0, 80.0, 1.0, Some(7.0), 1000.0), 7.0);
         assert_eq!(growth_for(400.0, 400.0, 80.0, 1.0, None, 1000.0), 0.0);
     }

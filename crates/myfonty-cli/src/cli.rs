@@ -489,6 +489,17 @@ pub struct ConfigArgs {
     pub auto_weights: bool,
     #[arg(long, hide = true, overrides_with = "auto_weights")]
     pub no_auto_weights: bool,
+    /// With `--auto-weights`: measure how heavy the drawing really is and build the family around that
+    /// weight when `--weight` is 150 or more off (a bold drawing declared as 400 gives extreme weights).
+    #[arg(long, help_heading = "Weights", overrides_with = "no_detect_weight")]
+    pub detect_weight: bool,
+    #[arg(long, hide = true, overrides_with = "detect_weight")]
+    pub no_detect_weight: bool,
+    /// With `--auto-weights`: offer every standard weight, not only those the design can reach faithfully.
+    #[arg(long, help_heading = "Weights", overrides_with = "limit_range")]
+    pub no_limit_range: bool,
+    #[arg(long, hide = true, overrides_with = "no_limit_range")]
+    pub limit_range: bool,
 
     // ---- italics --------------------------------------------------------------------------
     /// Also build an italic companion of every weight: synthesized from the upright, or drawn where

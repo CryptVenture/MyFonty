@@ -114,11 +114,29 @@ async fn scan_folder(config: Config) -> UiResult<ScanView> {
 }
 
 /// The weights `synthesis.auto_weights` makes for this project (the core's rule, so the UI never
-/// guesses): `{masters, instances}`.
+/// guesses): `{masters, instances, plan}`. `plan` is the full [`myfonty_core::WeightPlanReport`]
+/// (measured weight, dropped weights and why); when the glyphs cannot be read yet only the
+/// declared-weight family is returned (no `plan`).
 #[tauri::command]
-fn standard_weights(config: Config) -> serde_json::Value {
-    let (masters, instances) = myfonty_core::standard_weight_family(&config);
-    serde_json::json!({ "masters": masters, "instances": instances })
+async fn standard_weights(config: Config) -> serde_json::Value {
+    blocking(move || -> myfonty_core::Result<serde_json::Value> {
+        Ok(match myfonty_core::plan_weights(&config, &myfonty_core::NullSink) {
+            Ok(plan) => serde_json::json!({ "masters": plan.masters, "instances": plan.instances, "plan": plan }),
+            Err(_) => {
+                let (masters, instances) = myfonty_core::standard_weight_family(&config);
+                serde_json::json!({ "masters": masters, "instances": instances })
+            }
+        })
+    })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({ "masters": [], "instances": [] }))
+}
+
+/// The full weight plan of the project: the weight the base measures, the weights that will be
+/// made, and the ones that cannot be made faithfully (with the reason).
+#[tauri::command]
+async fn plan_weights(config: Config) -> UiResult<myfonty_core::WeightPlanReport> {
+    blocking(move || myfonty_core::plan_weights(&config, &myfonty_core::NullSink)).await
 }
 
 #[tauri::command]
@@ -362,6 +380,7 @@ pub fn run() {
             italic_defaults,
             detect_italic_lean,
             standard_weights,
+            plan_weights,
             build_font,
             package_build,
             license_options,

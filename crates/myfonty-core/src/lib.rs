@@ -51,8 +51,9 @@ pub use project::{
 };
 pub use version::{apply_version_bump, bump_version, is_font_version, parse_font_version};
 pub use weights::{
-    MasterScan, SYNTH_MITER_RANGE, SYNTH_STRENGTH_RANGE, WEIGHT_RANGE, WeightSummary, scan_weights,
-    standard_weight_family, validate_weights, weight_range, weight_summaries,
+    DroppedWeightReport, MasterScan, SYNTH_MITER_RANGE, SYNTH_STRENGTH_RANGE, WEIGHT_RANGE, WeightPlanReport,
+    WeightSummary, plan_weights, scan_weights, standard_weight_family, validate_weights, weight_range,
+    weight_summaries,
 };
 
 pub fn scan(cfg: &Config) -> Result<ScanResult> {
@@ -183,13 +184,15 @@ pub fn preview_italic(cfg: &Config, weight: Option<f32>) -> Result<Preview> {
 
 /// [`preview_weight`] / [`preview_italic`] in one: `italic` picks the half of the family.
 pub fn preview_style(cfg: &Config, weight: Option<f32>, italic: bool) -> Result<Preview> {
-    let cfg = &*weights::with_auto_weights(cfg);
+    let resolved = weights::resolve_auto_weights(cfg, &NullSink)?;
+    let cfg = &*resolved.cfg;
     validate_spacing(cfg)?;
     validate_ignore(cfg)?;
     validate_weights(cfg)?;
     validate_italic(cfg)?;
     let r = myfonty_import::import(cfg, &NullSink)?;
-    let mut diagnostics = r.diagnostics;
+    let mut diagnostics = resolved.diagnostics.clone();
+    diagnostics.extend(r.diagnostics);
     let italic_info = r.italic.as_ref().map(|i| ItalicPreviewInfo {
         angle: -i.font.style.italic_angle,
         drawn: i.drawn.clone(),
@@ -399,7 +402,8 @@ impl FontFile {
 /// variable font `<family>-VF.ttf` (+ `.woff` / `.woff2`) and/or one static font per instance
 /// `<family>-<Instance>.*` in every selected format, see [`validate_weights`] and docs/WEIGHTS.md.
 pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
-    let cfg = &*weights::with_auto_weights(cfg);
+    let resolved = weights::resolve_auto_weights(cfg, sink)?;
+    let cfg = &*resolved.cfg;
     output::validate_basename(cfg.output.basename.as_deref())?;
     validate_tolerance(cfg.metrics.tolerance)?;
     validate_spacing(cfg)?;
@@ -408,7 +412,7 @@ pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
     validate_italic(cfg)?;
     progress(sink, Stage::Import, 0, 1, "Importing SVG glyphs");
     let imported = myfonty_import::import(cfg, sink)?;
-    let mut diagnostics = suppress(cfg, imported.diagnostics);
+    let mut diagnostics = suppress(cfg, resolved.diagnostics.iter().cloned().chain(imported.diagnostics).collect());
     // Metadata advice is Info/Warning only: it fails a build solely under `strict`.
     diagnostics.extend(metadata_advice(cfg));
     let packaging = if cfg.package.enabled {
@@ -631,6 +635,7 @@ fn build_weights(
         }
     }
 
+    let win = myfonty_sfnt::family_win_extent(font);
     if cfg.variable.static_instances {
         let done = std::sync::atomic::AtomicUsize::new(usize::from(cfg.variable.enabled));
         let built: Vec<Result<(Vec<FontFile>, Vec<Diagnostic>)>> = instances
@@ -641,7 +646,7 @@ fn build_weights(
                 let style = if italic { italic_style_name(name) } else { name.clone() };
                 let inst = weights_api::instance_font(font, &style, *weight)?;
                 let stem = font.file_basename(Some(&format!("{prefix}-{style}")));
-                let sfnts = encode::build_sfnts(&inst, cfg)?;
+                let sfnts = encode::build_sfnts_with_extent(&inst, cfg, win)?;
                 let diags = encode::validate_sfnts(&sfnts, Some(&stem));
                 let w = weight.round().clamp(0.0, f32::from(u16::MAX)) as u16;
                 let out = encode::encode_formats(&inst, formats, &sfnts)?

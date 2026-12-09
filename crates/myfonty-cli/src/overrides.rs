@@ -122,6 +122,8 @@ pub fn apply_overrides(cfg: &mut Config, a: &ConfigArgs) {
     set_flag(&mut sy.keep_heights, a.keep_heights, a.no_keep_heights);
     set_flag(&mut sy.respace, a.respace, a.no_respace);
     set_flag(&mut sy.auto_weights, a.auto_weights, a.no_auto_weights);
+    set_flag(&mut sy.detect_weight, a.detect_weight, a.no_detect_weight);
+    set_flag(&mut sy.limit_range, a.limit_range, a.no_limit_range);
 
     // italic companion (`--italic` / `--italic-angle` above are about the base font itself)
     let it = &mut cfg.italic;

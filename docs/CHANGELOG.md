@@ -12,6 +12,43 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 
 ## [Unreleased]
 
+### Changed
+
+- **Automatic and synthesized weights are far more faithful.** The weight calibration was refitted to measured
+  families (Light 0.72, SemiBold 1.44, Bold 1.65, ExtraBold 1.88, Black 2.12, 1000 at 2.38 times the Regular stem)
+  and the stem-to-weight reference is now 13.0% of the cap height. Growth numbers of earlier versions are not
+  reproduced; builds of existing projects with synthesized weights change.
+- Fixed the main source of distorted synthesized weights: stroke-thickness rays hit the coarse polygon of the
+  curve itself, so round shapes grew about half as much as straight ones. Diagonals no longer skew (per-edge
+  smoothing of the growth limits).
+- Synthesized weights now track the bearings of real families (a quarter of the stem growth per side) instead of
+  growing into the neighbours' space.
+- Every static instance and the variable font carry identical vertical metrics (`usWinAscent/Descent` are taken
+  from the whole family, not from each instance).
+- A glyph whose grown outline fails the plausibility check is held at its base outline (`MF079`) instead of
+  shipping a distorted shape.
+
+### Added
+
+- **Weight detection.** The base is measured (stem against cap height, fallback to stroke thickness for fonts without
+  letters, then "unknown": no automatic adjustment) and compared with `style.weight` (info `MF078`).
+  `synthesis.detect_weight` (CLI `--detect-weight`) builds the family around the detected weight; `style.weight` is
+  never rewritten.
+- **Achievable range.** `synthesis.limit_range` (default on, CLI `--no-limit-range`) drops weights the design cannot
+  take cleanly and says why and for which glyphs (`MF079`); extra masters are added where interpolation would
+  miss the calibrated stem by more than 2%.
+- `myfonty_core::plan_weights` / `WeightPlanReport`; desktop commands `plan_weights` and `standard_weights` (now also
+  returns `plan`); the Weights section shows "Detected: SemiBold (stem 18.7% of cap height)", a warning with a
+  **Use detected weight** button, and the weights that were made or dropped with the reason. New desktop projects turn
+  `detect_weight` on.
+- E2E fixtures for eight font types (Didone, monoline script with overlaps, stencil, icons, Cyrillic/Greek,
+  digits, heavy and light sans) with fontTools instancer, OTS and geometry checks (`font_types.rs`).
+
+### Fixed
+
+- The validator no longer reports a glyph as outside the head box for float noise (1094.0000000001).
+
+
 ### Added
 
 - Italics: an optional italic companion of every style, synthesized from the upright, drawn (`italic.dir`) or mixed per glyph, for every weight, the automatic weights and the variable font (`<Family>-Italic-VF`). `[italic]` (`enabled`, `angle`, `dir`, `compensate`), `--make-italic`, `--slant`, `--italic-dir`, `--no-italic-compensate`, an italic coverage report in `myfonty scan`, `font-style: italic` CSS rules, a specimen/tester italic toggle, `italic: true` in the manifest, italic files in the zip and install, validator checks `MF147`-`MF149`, importer diagnostics `MF140`-`MF146`, and an **Italics** section, an Upright/Italic switch in the glyph grid and italic-aware Build, tester, Install and Package in the desktop app. Works with any font (serif, script, icon, non-Latin, digits-only); a glyph that cannot be slanted stays upright and is reported. `style.italic` is unchanged (it marks the base font itself as italic). [docs/ITALICS.md](ITALICS.md)

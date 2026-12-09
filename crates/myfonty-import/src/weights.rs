@@ -17,6 +17,14 @@ use crate::pipeline::{self, StageOut};
 use crate::spacing::{self, SpaceInput};
 use crate::synth::{self, GrowParams};
 
+/// Share of the stem growth per side by which the side bearings follow it (heavier = tighter,
+/// lighter = looser).
+pub(crate) const WEIGHT_TRACKING: f64 = 0.25;
+
+fn upem_of(font: &Font) -> f64 {
+    f64::from(font.metrics.units_per_em.max(1))
+}
+
 /// Most detail lines per diagnostic family before a "... and N more" total.
 const DETAIL_CAP: usize = 20;
 /// Relative cap-height drift (versus the base) that earns a warning.
@@ -288,7 +296,13 @@ pub(crate) fn attach(cfg: &Config, base: &mut StageOut, progress: &dyn ProgressS
 
     // ---- synthesized masters --------------------------------------------------------------------------
     if !synthesized.is_empty() {
-        let calib = synth::calibrate(&base.font);
+        let calib = crate::weightcal::measure_weight(&base.font, !base.plan.defaulted.contains(&"cap"));
+        if !calib.usable() && !cfg.synthesis.auto_weights {
+            diags.push(Diagnostic::info(
+                "MF078",
+                "no stroke could be measured on the base (solid shapes or no outlines); synthesized weights assume a stem of 12% of the cap height. Give `grow` per master for a reliable result".to_string(),
+            ));
+        }
         let levels = synth::measure_levels(&base.font);
         let sc = &cfg.synthesis;
         let contrast = sc.contrast.map_or(calib.contrast, f64::from).clamp(0.0, 1.0);
@@ -315,7 +329,25 @@ pub(crate) fn attach(cfg: &Config, base: &mut StageOut, progress: &dyn ProgressS
                 keep_heights: sc.keep_heights,
             };
             let grown: Vec<synth::Grown> = fams.par_iter().map(|f| synth::grow_glyph(&f.r, &params, &levels)).collect();
-            let clamped = grown.iter().filter(|g| g.clamped).count();
+            let clamped = grown.iter().filter(|g| g.clamped && !g.held).count();
+            let held: Vec<&str> = grown
+                .iter()
+                .zip(&base.font.glyphs)
+                .filter(|(g, _)| g.held)
+                .map(|(_, glyph)| glyph.name.as_str())
+                .collect();
+            if !held.is_empty() {
+                diags.push(Diagnostic::info(
+                    "MF079",
+                    format!(
+                        "synthesized `{}`: {} glyph(s) would have been distorted by the growth and keep their base outline at this weight: {}{}",
+                        p.name,
+                        held.len(),
+                        held.iter().take(10).copied().collect::<Vec<_>>().join(", "),
+                        if held.len() > 10 { ", ..." } else { "" }
+                    ),
+                ));
+            }
             let m = synthesize_master(cfg, base, p, &grown, &base_pairs, growth);
             let target = calib.stem + 2.0 * growth * 1.0;
             diags.push(Diagnostic::info(
@@ -338,14 +370,18 @@ pub(crate) fn attach(cfg: &Config, base: &mut StageOut, progress: &dyn ProgressS
                     sc.respace
                 ),
             ));
-            if (calib.implied_weight - f64::from(base_weight)).abs() > 150.0 && std::ptr::eq(*p, synthesized[0]) {
-                diags.push(Diagnostic::info(
-                    "MF075",
+            if let Some(implied) = calib.implied_weight
+                && (implied - f64::from(base_weight)).abs() > 150.0
+                && !cfg.synthesis.auto_weights // the plan already said it
+                && std::ptr::eq(*p, synthesized[0])
+            {
+                diags.push(Diagnostic::warning(
+                    "MF078",
                     format!(
-                        "the base stem is {:.1}% of the cap height, typical of weight ~{:.0} rather than the declared {base_weight}; synthesized weights scale from the drawing as it is (set `style.weight` near {:.0} if the names should match the look)",
-                        100.0 * calib.stem / f64::from(base.font.metrics.cap_height.max(1)),
-                        calib.implied_weight,
-                        calib.implied_weight
+                        "the base stem is {:.1}% of the cap height, typical of weight ~{:.0} rather than the declared {base_weight}; synthesized weights scale from the drawing as it is, but the names and the usWeightClass of the base will not match its look (set `style.weight` near {:.0}, or `synthesis.detect_weight = true` with `auto_weights`)",
+                        100.0 * calib.ratio,
+                        implied,
+                        implied
                     ),
                 ));
             }
@@ -419,7 +455,7 @@ pub(crate) fn attach(cfg: &Config, base: &mut StageOut, progress: &dyn ProgressS
     Ok(())
 }
 
-fn stem_ratio(base: u16, w: u16) -> f64 {
+pub(crate) fn stem_ratio(base: u16, w: u16) -> f64 {
     synth::stem_multiplier(f64::from(w)) / synth::stem_multiplier(f64::from(base))
 }
 
@@ -648,9 +684,21 @@ fn synthesize_master(
             &mut advs,
             &mut sink,
         );
+        let lim = 0.04 * upem_of(font);
+        let delta = (-WEIGHT_TRACKING * growth).clamp(-lim, lim);
         for (k, &i) in spaced.iter().enumerate() {
             outlines[i] = std::mem::take(&mut outs[k]);
             advances[i] = advs[k];
+            let m = base.meta[i].as_ref().expect("spaced glyphs have metadata");
+            let own = m.lsb.is_some() || m.rsb.is_some() || m.fixed_advance;
+            if own || delta.abs() < 0.05 || outlines[i].elements().is_empty() {
+                continue;
+            }
+            let ink = outlines[i].bounding_box().width();
+            let adv = (f64::from(advances[i]) + 2.0 * delta).max(ink + 2.0).round();
+            let shift = ((adv - f64::from(advances[i])) / 2.0 * 100.0).round() / 100.0;
+            outlines[i].apply_affine(kurbo::Affine::translate((shift, 0.0)));
+            advances[i] = adv.clamp(0.0, f64::from(u16::MAX)) as u16;
         }
     }
 
@@ -664,7 +712,6 @@ fn synthesize_master(
     let mut sink = Vec::new();
     let table = crate::kerning::build(&mfont, cfg, &base.sctx, &mut sink);
     let kerning = restrict_kerning(&table, base_pairs);
-    let _ = growth;
     Master {
         name: p.name.clone(),
         location: f32::from(p.weight),

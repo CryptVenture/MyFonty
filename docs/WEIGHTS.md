@@ -69,15 +69,22 @@ are *dropped with a warning* (`MF077`).
 ### Automatic standard weights
 
 You do not have to list weights one by one. `[synthesis] auto_weights = true` (CLI `--auto-weights`, a checkbox in the
-desktop app's Weights section, on for new desktop projects) fills in the standard family when no `[[masters]]` are
-listed: Light 300, Regular 400, Medium 500, SemiBold 600, Bold 700, ExtraBold 800 and Black 900, except the base
-weight itself. The lightest and heaviest of the family (base included) become synthesized masters and the weights
-between them are instances, so the variable font covers Light to Black and every weight gets a static file too.
-Listed `[[masters]]` always win, and listed `[[instances]]` replace the automatic ones. Set `style.weight` to what your
-drawing really looks like first: the family is built around it (a heavy design declared as 400 gives extreme Bold and
-Black). The rule lives in `myfonty_core::standard_weight_family`, which the desktop app asks, so it is defined once.
-The desktop button **Edit these weights** copies the automatic family into the list so you can rename, remove or point
-a weight at a folder you drew.
+desktop app's Weights section, on for new desktop projects) plans the family when no `[[masters]]` are listed:
+Light 300, Regular 400, Medium 500, SemiBold 600, Bold 700, ExtraBold 800 and Black 900, except the base weight
+itself, **minus the weights this design cannot take cleanly** (section 4.5). The lightest and heaviest of the family
+(base included) become synthesized masters, extra masters are added where the interpolation would miss the calibrated
+stem by more than 2% (section 4.6), and the weights between are instances. Listed `[[masters]]` always win, and
+listed `[[instances]]` replace the automatic ones.
+
+**Which weight is the base?** `style.weight` is what you declare and is never rewritten. MyFonty also *measures* the
+drawing (section 4.1). With `[synthesis] detect_weight = true` (CLI `--detect-weight`, on for new desktop projects)
+the family is built around the measured weight whenever it is 150 or more away from the declaration; the base file
+is still your drawing, only its place in the family (`usWeightClass`, the `wght` default, the weights around it) is
+the detected one. With `detect_weight = false` (the default for existing projects, so nothing changes under you) the
+family is built around `style.weight` as before and `MF078` tells you when the measurement disagrees. The rule lives
+in `myfonty_core::plan_weights` (`WeightPlanReport`), which the desktop app and the CLI both use, so it is defined
+once. The desktop button **Edit these weights** copies the automatic family into the list so you can rename, remove
+or point a weight at a folder you drew.
 
 ## 2. Drawn masters
 
@@ -135,87 +142,145 @@ desktop preview of a weight share it.
 
 A synthesized master is the base outline moved point by point, so it always interpolates with the base.
 
-### 4.1 Calibration
+### 4.1 Calibration and measuring the base weight
 
-* **Measured on the base** with scanlines through `H I l h E F L T n u` (vertical stem width, median) and the
-  `H` crossbar / `T`, `E`, `L` arms (horizontal thickness). `contrast = 1 - bar / stem` (clamped 0..0.7) keeps the
-  bar-to-stem ratio constant when horizontals grow by `bar / stem` of the stem growth. `synthesis.contrast`
-  overrides it.
-* **Weight to stem width.** The target stem for weight `w` is `stem_base * m(w) / m(base_weight)` where `m` is the
-  typical stem width relative to Regular:
+`weightcal.rs` owns the calibration; `synth.rs` re-exports it.
+
+* **Measurement fallback chain.** (1) *Letters*: scanline stems of the probe letters `H I l h E F L T n u i` plus the
+  digits `1 4`, or the Greek / Cyrillic capitals `Η Ι Ε Τ Π Ν` / `Н Е Т П И` when the Latin ones are missing. The median
+  vertical stem is divided by the cap height (or the letter height when there is no Latin cap reference). This is the
+  only method that can say *which weight* a drawing is. (2) *Strokes*: for symbols, icons and any set without probe
+  letters, the stroke thickness is sampled with scanlines over every glyph (median of the interior run lengths,
+  capped at a plausible share of the glyph size). It is enough to scale weights relative to the base, not to tell
+  which weight the drawing is, so the declared `style.weight` is trusted. (3) *Unknown*: nothing measurable (solid
+  blobs, no outlines). Then **no automatic adjustment is made**: only the base is built and an info (`MF078`) says
+  so.
+* **Contrast** is `1 - bar / stem` from the `H` crossbar and the `T`, `E`, `L` arms (clamped to 0..0.9; the Didone
+  fixture measures 0.8+). `synthesis.contrast` overrides it. Fonts without those letters use 0.
+* **Stem to weight.** `stem_multiplier(w)` is the stem relative to Regular, fitted to measured real families
+  (fonts from the system measured with the same probes, plus published tables); linear in between, extrapolated
+  beyond 100 and 1000:
 
   | wght | 100 | 200 | 300 | 400 | 500 | 600 | 700 | 800 | 900 | 1000 |
   |---|---|---|---|---|---|---|---|---|---|---|
-  | `m` | 0.30 | 0.52 | 0.75 | 1.00 | 1.22 | 1.42 | 1.62 | 1.85 | 2.10 | 2.35 |
+  | `m` | 0.30 | 0.50 | 0.72 | 1.00 | 1.22 | 1.44 | 1.65 | 1.88 | 2.12 | 2.38 |
 
-  Linear in between, extrapolated linearly above 1000 and towards a hairline below 100. Sources for the table:
-  Bigelow & Holmes' Lucida weight table gives stem-to-x-height ratios 1:22 (UltraThin), 1:11 (Thin), 1:7.3 (Lite),
-  1:5.5 (Normal), 1:4.4 (Dark), 1:3.7 (Bold), 1:3.2 (UltraBold), 1:2.8 (Black), i.e. relative stems 0.25, 0.5, 0.75, 1,
-  1.25, 1.5, 1.7, 1.95 (<https://lucidafonts.com/blogs/bigelow-holmes-blog/typeface-weights-1>). Their numbering is the
-  older CSS scale, where "Bold" is 600; modern 700 sits between their Bold and UltraBold. Type-design course material
-  that builds families from the measured `H` stem uses Light 55 : Regular 85 : Bold 150 : Black 200 (relative 0.65, 1,
-  1.76, 2.35; <https://typetype.org/fr/blog/universitty-lesson-4-planning-a-font-family/>, found by search; the page was not retrievable when checked), the upper end of the range, which is why the table lands
-  between the two. The OS/2 `usWeightClass` values are defined as the `wght` axis scale
-  (<https://learn.microsoft.com/en-us/typography/opentype/spec/os2#usweightclass>).
-* **Growth per side** (vertical strokes) `= strength * (target - stem) / 2`, clamped to `[-0.45 stem, 0.2 em]`.
-  `MasterConfig.grow` replaces it. The target is relative to the drawing, not absolute: a base that is much heavier
-  than its declared weight is reported (`MF075`, "typical of weight ~N") and still synthesizes sensibly.
+  The multiplier is relative; the *absolute* calibration needed to say "this is SemiBold" is the typical Regular
+  stem: **13.0% of the cap height** (`TYPICAL_REGULAR_STEM_CAP`; measured Regular text faces of very different
+  design sit between 11.8% and 14.2%, the serif and slab ones included). `implied weight = weight_for_multiplier(stem
+  / (0.13 * cap))`. Published cross-checks: Bigelow & Holmes' Lucida weight table
+  (<https://lucidafonts.com/blogs/bigelow-holmes-blog/typeface-weights-1>) and the `usWeightClass` definition
+  (<https://learn.microsoft.com/en-us/typography/opentype/spec/os2#usweightclass>). Earlier versions used
+  0.75 / 1.42 / 1.62 / 1.85 / 2.10 / 2.35 for 300 / 600 / 700 / 800 / 900 / 1000; the table above replaces them and
+  the old growth numbers are no longer reproduced (the pinned unit tests were updated).
+* **Detected vs declared.** The detected weight is the implied weight rounded to the nearest 100. It "disagrees" with
+  the declaration at 150 or more. Heavy rounded sans designs commonly measure 18 to 19% of the cap height (SemiBold
+  by this table) while an editor's default declaration is 400: declared 400, the old rule asked Black for a stem 2.1x
+  an already heavy one.
+* **Growth per side** (vertical strokes) `= strength * (target - stem) / 2`, `target = stem * m(w) / m(base)`.
+  `MasterConfig.grow` replaces it.
 
 ### 4.2 Offsetting
 
 * On-curve nodes move along the angle bisector by `g / cos(theta / 2)`, clamped by `miter_limit` (corner nodes);
-  smooth nodes move along the averaged tangent normal (the same formula). Cubic handles follow the **Tiller-Hanson**
-  construction: the three control-polygon edges are offset by `g` and adjacent offset edges intersected, which keeps
-  handle directions (smooth joins stay smooth) and has a robust fall-back when edges are parallel or degenerate
-  (Tiller & Hanson, "Offsets of two-dimensional profiles", IEEE CG&A 1984; Pomax, A Primer on Bezier Curves,
-  <https://pomax.github.io/bezierinfo/#offsetting>; the same idea as FreeType's `FT_Outline_Embolden`,
-  <https://freetype.org/freetype2/docs/reference/ft2-outline_processing.html>). The number of points never changes.
-* **Anisotropy.** Horizontals grow `1 - contrast` times as much as verticals. The offset is computed in a space
-  stretched vertically by `1 / (1 - contrast)` and mapped back, which is exact for strokes of every direction
-  (diagonals grow proportionally).
-* **Damage prevention.** Per node, and at the middle of every segment, a ray along the normal measures the local
-  stroke thickness (into the ink) and the local gap (into the counter). Thinning is limited to 45% of the half
-  thickness; thickening to what leaves `max(25 units, 22% of the gap)` open. The limits become per-node factors,
-  smoothed along the contour (neighbouring factors differ by at most 0.5) so no kinks appear. The grown outline is
-  then flattened and tested for **new** crossings (crossings already present in the base, such as intended overlaps,
-  are ignored); the factors of the segments involved are halved and the master rebuilt, up to six passes, then set to
-  zero there. Clamped glyphs are counted in `MF076`.
-* **`keep_heights`.** After growing, baseline, x-height, cap height, ascender and descender (and the overshoot
-  bands) are restored: every outline extreme that sits at one of these levels in the base becomes a knot of a
-  piecewise-linear vertical map that sends its grown height back to the base height; all points are mapped through
-  it. The counter-scaling is local (zones between levels), so round overshoots stay as the base has them, to within
-  the 0.01 unit output grid. With `keep_heights = false` flat tops simply grow taller.
-* **`corners`.** `miter` keeps the point count. `round` / `bevel` need extra points. When any master is synthesized
-  with these styles, a zero-length segment (a line for bevel, a degenerate cubic for round) is inserted at every
-  sharp (> 25 degrees) **convex** corner of the base *and of every drawn master*; it does not change how any master
-  looks. In a grown master it opens into a bevel line or a circular arc around the corner point (`4/3 tan(a/4)`
-  handles). Trade-off: the default master carries a few duplicate points (legal in TrueType and CFF, a few bytes
-  more) and only convex corners round (concave corners of thinned weights stay mitered; thinning a convex corner
-  is a plain miter).
-* Accents, composites and marks are treated like any outline. Generated glyphs: `.notdef` is synthesized like any
-  outline, empty glyphs stay empty.
+  smooth nodes move along the averaged tangent normal. Cubic handles follow the **Tiller-Hanson** construction
+  (the control-polygon edges are offset by `g` and adjacent offset edges intersected), which keeps handle directions
+  and has a robust fall-back when edges are parallel or degenerate (Tiller & Hanson, IEEE CG&A 1984; Pomax, A Primer
+  on Bezier Curves, <https://pomax.github.io/bezierinfo/#offsetting>). The number of points never changes.
+* **Anisotropy.** Horizontals grow `1 - contrast` times as much as verticals, computed in a space stretched
+  vertically by `1 / (1 - contrast)`.
+* **Damage prevention** (per node, per segment middle): rays along the normal measure the local stroke thickness
+  (into the ink) and the local gap (into the counter). Rays are cast against a *finely flattened* copy of the outline
+  (tolerance 0.04) and start 0.2 units off the surface. Earlier versions used the coarse flattening and a start that
+  could hit the polygon chord of the curve itself, which read as a "wall" at a fraction of a unit and made every
+  round shape grow about half as much as straight ones (O and o looked thinner than H in Bold): that was the main
+  source of distorted weights. Thinning is limited to 52% of the local thickness (and never below 1% of the em),
+  thickening to what leaves `max(25 units, 22% of the gap)` open. The limits become per-node factors smoothed along
+  the contour, and along each straight edge the factor is smoothed with a tilt allowance so a diagonal never
+  skews. The result is flattened and tested for **new** crossings; factors of the segments involved are halved and
+  the master rebuilt (six passes, then zero there).
+* **Per-glyph safe fallback.** After growing, a glyph is checked for plausibility (finite coordinates, same winding
+  for every contour, area ratio 0.02 to 16, bounding box within `(miter_limit + 1) * |g| + 2`). A glyph that fails is
+  **held at its base outline** (the `MF072`-style hold-flat, reported in `MF079`) instead of shipping garbage.
+* **`keep_heights`**, **`corners`**, composites, accents and marks: as before (baseline, x-height, cap height,
+  ascender, descender and overshoot bands are restored by a piecewise-linear vertical map; `round` / `bevel` insert
+  zero-length segments at sharp convex corners of the base and every drawn master).
+* Overlapping non-zero-winding contours are grown contour by contour; crossings that exist in the base are not
+  counted as damage. Round-capped monoline scripts (stroked paths) and stencils (separate pieces) are handled
+  the same way.
 
 ### 4.3 Advances, bearings and kerning
 
-* `respace = true` (default) with `horizontal = ink` and `spacing.mode != keep`: the optical spacing engine
-  (docs/SPACING.md) runs on each synthesized master's outlines (per-glyph `lsb` / `rsb` / `advance` overrides and
-  categories as for the base), giving bearings and advances. Pair kerning uses the same machinery on that master's
-  geometry, restricted to the **base's pair list** (so the union is the base list) and clamped like the base.
-* Otherwise (respace off, frame artwork, `keep`): bearings are kept: the outline is shifted so the left bearing
-  stays and the advance changes by the change of the ink width (`2 * growth` for a stem-width glyph).
+* With `respace = true` and `horizontal = ink`, the optical spacing engine (docs/SPACING.md) runs on each
+  synthesized master and the pair kerning is recomputed on that master's geometry, restricted to the base's pair
+  list.
+* **Weight-aware bearings.** Real families tighten the bearings of heavier weights: measured on real Regular / Bold
+  pairs, each side's bearing changes by 14 to 48% of that side's stem growth (median about 25%). The synthesized
+  master moves each side by `0.25 * growth` (the "tracking" `WEIGHT_TRACKING`), clamped to +-0.04 em and keeping
+  `advance >= ink + 2`; glyphs with `lsb` / `rsb` / `advance` overrides keep their numbers. Before this, a bolder
+  weight grew into its neighbours' space and `HHHH` clotted.
+* Frame artwork, `keep`, or `respace = false`: the outline keeps its left bearing and the advance changes by the
+  change of the ink width.
+* **Vertical metrics are identical in every instance.** Ascent, descent, line gap (hhea, typo) and the win metrics are
+  computed once for the *whole family* (`myfonty_sfnt::family_win_extent`) and written to every static instance and
+  the variable font, so a text line does not jump when the weight changes. (Before, each static instance sized
+  `usWinAscent/Descent` from its own, slightly different glyph extremes: 835/281 in one instance and 829/276 in
+  another.)
 
-### 4.4 Before / after notes
+### 4.4 Evidence
 
-Tested on the WebVentures sample (a heavy rounded sans: measured stem 130.7, 18.7% of the cap height, typical of
-weight ~600), rendered with `hb-view` from static instances:
+Measured with `hb-view` renders of static instances and throw-away scripts (stems by scanline at 25%
+of the glyph height; crossings and inverted contours against the base with fontTools; `hb-shape` for kerning):
 
-* declared 400 and synthesized Light 300 / Bold 700 / Black 900: stems 98 / 212 / 274 (growth -16, +40, +72 per side);
-  clean, but Black from a stem that is already heavy is extreme (tight counters in `a e g`, still open). Declaring
-  the base as 600 (`style.weight = 600`) gives Light 69 / Black 193 and a very even family; heights stayed within 1
-  unit of the base for all flat and round glyphs, counters stayed open, no kinks at round joins.
-* Thin (100) from this heavy base is limited by the 45% rule (stem about 55% of the base) instead of the 21% the
-  curve asks for; the diagnostics say so (`MF076`).
-* `round` / `bevel` change nothing visible on this already rounded design.
+* Heavy rounded sans declared 400 (stem 130.6 = 18.7% of cap height): detected SemiBold 598. Built around 600 with
+  `detect_weight`, every static instance hits the calibrated stem within about 1% (Light 300 ... Black 900), no new
+  crossings, no inverted contours, identical `usWin`.
+* Before the ray fix a Bold made from the same design had round stems about 55% as grown as straight stems.
+* Across 15 other system fonts converted to SVG (serif, Didone, slab, script, display, rounded, Cyrillic-only,
+  Greek-only, digits-only, dingbats) and the eight synthetic fixtures of `crates/myfonty-e2e/tests/font_types.rs` the pipeline builds, the plan drops weights it cannot make cleanly with a reason, and the
+  geometry checks pass except for sub-unit integer-rounding crossings at degenerate corners in a handful of glyphs
+  (section 6).
+
+### 4.5 Achievable range
+
+A weight is only offered if the design can take it. For each candidate the planner runs the real growth on every
+glyph and measures the share of the requested growth that each glyph had to give up (`coverage`). A weight is
+accepted while the mean loss is at most 6% and at most 12% of the glyphs lose more than 30% of it. The weights are
+tried outwards from the base on each side; once one fails, everything beyond it is dropped too ("beyond 600
+(SemiBold), which cannot be made"). Thin targets are also refused when the stem would fall below 1.8% of the em.
+`MF079` says which weight, what it needs per side, and which glyphs would lose counters or strokes. Turn this off
+with `synthesis.limit_range = false` (CLI `--no-limit-range`) to force every standard weight.
+
+### 4.6 Intermediate weights
+
+Interpolating two masters is linear in the stem, while the calibrated curve is not, so a middle weight can miss its
+stem. Starting from the two end masters, the planner adds an extra synthesized master wherever the linear
+interpolation misses a standard weight's calibrated stem by more than 2%, greedily at the worst weight, and
+verifies the result numerically. An `avar` table was considered and not added: the extra masters reach the same
+accuracy with ordinary linear interpolation, which every renderer, the fontTools instancer and OTS agree on.
+
+### 4.7 Font types: support and honest limits
+
+| Font type | Treatment |
+|---|---|
+| Sans, geometric, rounded | The reference case: measured, detected, all reachable weights made. |
+| Serif, slab | Measured from `H I l ...` (serifs excluded by scanning at stem height); stems grow, serifs grow with them; range limited by tight serif gaps. |
+| High-contrast (Didone) | Contrast measured (~0.8); hairlines grow little, stems grow; thin weights are usually refused (hairline cannot get thinner), heavy ones are limited by the hairline gaps. |
+| Monoline script, strokes with overlaps | Overlapping contours are grown individually; round caps stay round; range limited by tight loops. |
+| Stencil, inline / outline | Separate pieces grow; bridges (gaps) limit thickening, so heavier weights are usually dropped with the glyphs named. |
+| Symbols, icons, dingbats, no letters | Stroke-thickness fallback (or `unknown`): weights scale from the declared one when strokes are measurable; solid shapes are not adjusted (info). |
+| Greek, Cyrillic, digits only | Probe capitals / digits used; height reference is the letter height when no Latin cap exists. |
+| Overlapping non-zero contours, compound holes | Contour-wise growth, holes shrink as stems grow (limited by the counter rule). |
+| Pixel, blackletter, emoji-like | Not exercised by the test suite or the system-font checks. By construction: no Latin stems means the stroke fallback or `unknown`, and any glyph the growth would distort is held at its base outline. |
+| CJK, Arabic, Hebrew, Indic | **Not tested on real fonts** (no such fixture or system font was run). By construction: per-glyph growth works on any outline; the weight is measured from strokes (no Latin probes), so declared weight is trusted; large sets are slow (every glyph is grown per master); the Arabic joining / mark positioning of the base is kept, but bearings are not re-tuned per weight for connected scripts. |
+| Extremely thin / heavy designs | Detected as Thin / Black; the range planner leaves only the directions that remain clean. |
+
+Honest limits: this is an offset, not a redesign. It cannot invent a lighter weight than the hairlines allow, it
+does not modulate stems by direction beyond the measured contrast, it does not redraw terminals, ink traps or
+serifs, and the stem calibration is a documented judgement (13% of the cap height for Regular). Designs far from
+text faces (display, stencil, script) should be checked by eye; the diagnostics list the glyphs that were held or
+limited. Sub-unit self-crossings can remain at degenerate corners after integer rounding (below 3 units, invisible
+under non-zero fill); they are not counted as damage by the test suite for the same reason.
 
 ## 5. Diagnostics
 
@@ -229,6 +294,8 @@ weight ~600), rendered with `hb-view` from static instances:
 | `MF075` | info | synthesis: per master the measured stem, target, growth per side, contrast, options; corner segments added; base heavier / lighter than its declared weight |
 | `MF076` | info | synthesis reduced growth for N glyphs to protect counters / thin strokes |
 | `MF077` | warning | instance outside the axis range (dropped); weights beyond the masters are never extrapolated |
+| `MF078` | info / warning | the measured base: stem, percentage of cap height, typical weight, how it was measured (letters / strokes), disagreement with `style.weight`, or "no stroke could be measured: automatic weights are not made" |
+| `MF079` | info | the plan: weights dropped (with the reason and the glyphs), extra masters added, glyphs held at their base outline, "no other weight can be made faithfully" |
 
 `ignore = ["MF074"]` silences codes as usual. Drawn-master diagnostics from the normal import stages (`MF024`,
 `MF063`, ...) are repeated with the prefix `master `Name`:`; their info lines are dropped.
@@ -245,8 +312,9 @@ font. See [ITALICS.md](ITALICS.md).
 * Hand-drawn masters must match the base's contour count and hole/solid roles; merged or split shapes are held flat.
   The repair assumes the masters are the same design (mean node distance under 12% of the em).
 * Synthesis is an offset, not a redesign: no stroke modulation, no corner rounding of concave corners, no new
-  overlaps, no serif or terminal logic. Very heavy targets are limited by the counters; very light ones by the 45%
-  rule. Large offsets on tight curvature may need a drawn master.
+  overlaps, no serif or terminal logic (section 4.7). Targets beyond what the counters or strokes allow are dropped
+  by the range planner or the glyph is held; large offsets on tight curvature may need a drawn master.
 * `contrast` is measured from `H` / `T` / `E` / `L` only; fonts without them use no contrast.
 * `round` / `bevel` insert duplicate points in the default master.
-* The weight-to-stem table is a documented judgement between published ranges, not a standard.
+* The weight-to-stem table is a documented judgement fitted to measured families, not a standard.
+* No `avar`, no `MVAR` (vertical metrics do not vary), underline thickness is the base's in every instance.

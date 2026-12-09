@@ -231,7 +231,21 @@ const handlers = {
     const lo = Math.min(base, ...ws), hi = Math.max(base, ...ws);
     const masters = [], instances = [];
     for (const w of ws) (w === lo || w === hi ? masters : instances).push(w === lo || w === hi ? { name: names[w], weight: w, dir: null, grow: null } : { name: names[w], weight: w });
-    return { masters, instances };
+    const detected = 600;
+    const plan = {
+      method: 'letters', confidence: 'high', stem: 130.6, stem_percent: 18.7, reference: 'cap height', reference_height: 700,
+      implied_weight: 598, detected_weight: detected, detected_name: names[detected], declared_weight: base, declared_name: names[base] ?? String(base),
+      disagrees: Math.abs(detected - base) >= 150, base_weight: config.synthesis?.detect_weight && Math.abs(detected - base) >= 150 ? detected : base,
+      base_name: names[base] ?? String(base), masters, instances,
+      dropped: config.synthesis?.limit_range === false ? [] : [{ weight: 300, name: 'Light', reason: 'it needs -32.6 units per side and 8% of the glyphs would lose counters or strokes to it' }],
+      reach_thicken: null, reach_thin: null, diagnostics: [],
+    };
+    return { masters, instances, plan };
+  },
+  // Browser-only stand-in for the core plan: pretends every design measures 18.7% of the cap height.
+  plan_weights: ({ config }) => {
+    const fam = handlers.standard_weights({ config });
+    return fam.plan;
   },
   preview_weight: async ({ config, weight }) => { await sleep(150); return makePreview(config, weight); },
   preview_italic: async ({ config, weight }) => {

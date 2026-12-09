@@ -99,7 +99,9 @@
     "miter_limit": 4.0,
     "keep_heights": true,
     "respace": true,
-    "auto_weights": false
+    "auto_weights": false,
+    "detect_weight": false,
+    "limit_range": true
   },
   "italic": {
     "enabled": false,

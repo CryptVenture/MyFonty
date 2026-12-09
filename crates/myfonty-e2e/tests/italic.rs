@@ -483,16 +483,19 @@ fn italic_with_weights_and_auto_weights() {
     assert!(r.artifacts.iter().any(|a| a.file_name == format!("{PREFIX}-Italic.ttf")));
     assert!(r.artifacts.iter().any(|a| a.file_name == format!("{PREFIX}-BoldItalic.ttf")));
 
-    // auto weights: Light .. Black around style.weight, italic for each
+    // auto weights: the planner measures a real design (heavy sans, stems 18.7% of the cap height),
+    // builds the family around it, and every weight gets an italic
     let p2 = Project::empty();
-    fixtures::write_weight_set(&p2.input, &fixtures::weight_chars(), 0.0);
+    myfonty_e2e::typefixtures::write(&p2.input, myfonty_e2e::typefixtures::FontType::Heavy);
     let mut cfg = base_config(&p2);
     cfg.synthesis.auto_weights = true;
-    cfg.style.weight = 600;
+    cfg.style.weight = 600; // what the heavy sans really measures (the planner keeps it)
     let r = build(&cfg);
     assert_clean(&r);
     let w: Vec<(String, u16)> = r.weights.iter().map(|w| (w.name.clone(), w.weight)).collect();
-    assert!(w.len() >= 6, "{w:?}");
+    let why: Vec<String> =
+        r.diagnostics.iter().filter(|d| d.code.starts_with("MF07")).map(|d| d.message.clone()).collect();
+    assert!(w.len() >= 4, "the planned family keeps what the design can reach: {w:?} {why:?}");
     for (n, _) in &w {
         let file = format!("{PREFIX}-{}.ttf", name_no_space(&myfonty_core::italic_style_name(n)));
         assert!(artifact(&r, &file).italic, "{file}");
@@ -727,8 +730,12 @@ fn digits_only_set_with_weights() {
     cfg.synthesis.auto_weights = true;
     let r = build(&cfg);
     assert_clean(&r);
-    assert!(!r.weights.is_empty());
-    assert!(r.artifacts.iter().any(|a| a.italic && a.variable));
+    // The weight planner may keep only the base for a digits-only set (it says why); either way the
+    // italic of whatever was built exists and nothing fails.
+    assert!(r.artifacts.iter().any(|a| a.italic), "{:?}", r.weights);
+    if !r.weights.is_empty() {
+        assert!(r.artifacts.iter().any(|a| a.italic && a.variable));
+    }
 }
 
 #[test]

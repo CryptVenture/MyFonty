@@ -18,12 +18,21 @@ pub(crate) fn needs_ttf(formats: &BTreeSet<Format>) -> bool {
 
 /// Build the TrueType and/or CFF sfnt the formats need (in parallel when both are wanted).
 pub(crate) fn build_sfnts(font: &Font, cfg: &Config) -> Result<Sfnts> {
+    build_sfnts_with_extent(font, cfg, None)
+}
+
+/// Like [`build_sfnts`] with the family-wide `usWinAscent` / `usWinDescent` extent of a weight family.
+pub(crate) fn build_sfnts_with_extent(font: &Font, cfg: &Config, win: Option<(i32, i32)>) -> Result<Sfnts> {
     let formats = &cfg.output.formats;
     let need_ttf = needs_ttf(formats);
     let need_otf = formats.contains(&Format::Otf);
     let (ttf, otf) = rayon::join(
-        || need_ttf.then(|| myfonty_sfnt::build_ttf_with_tolerance(font, f64::from(cfg.metrics.tolerance))).transpose(),
-        || need_otf.then(|| myfonty_sfnt::build_otf(font)).transpose(),
+        || {
+            need_ttf
+                .then(|| myfonty_sfnt::build_ttf_with_win_extent(font, f64::from(cfg.metrics.tolerance), win))
+                .transpose()
+        },
+        || need_otf.then(|| myfonty_sfnt::build_otf_with_win_extent(font, win)).transpose(),
     );
     Ok(Sfnts { ttf: ttf?, otf: otf? })
 }

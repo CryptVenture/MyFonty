@@ -564,11 +564,13 @@ fn check_glyphs(font: &FontRef, kind: Kind, n: u16, head: &read_fonts::tables::h
             }
         }
         let bounds = header.or_else(|| {
+            // Same epsilon as the writer's `outline_bounds`: a curve extremum that evaluates to
+            // 1094.0000000001 is not a unit outside a box that ends at 1094.
             tight.map(|t| GlyphBounds {
-                x_min: t.x0.floor() as i16,
-                y_min: t.y0.floor() as i16,
-                x_max: t.x1.ceil() as i16,
-                y_max: t.y1.ceil() as i16,
+                x_min: (t.x0 + 1e-6).floor() as i16,
+                y_min: (t.y0 + 1e-6).floor() as i16,
+                x_max: (t.x1 - 1e-6).ceil() as i16,
+                y_max: (t.y1 - 1e-6).ceil() as i16,
             })
         });
         let Some(b) = bounds else { continue };

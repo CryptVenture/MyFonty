@@ -175,6 +175,14 @@ const DOCS: &[(&str, &str)] = &[
         "synthesis.auto_weights",
         "With no [[masters]], synthesize the standard weights Light (300) to Black (900) around style.weight.",
     ),
+    (
+        "synthesis.detect_weight",
+        "With auto_weights: measure the drawing's real weight and build the family around it when style.weight is 150 or more off.",
+    ),
+    (
+        "synthesis.limit_range",
+        "With auto_weights: only make the standard weights this design can reach faithfully (counters stay open); the others are reported and left out.",
+    ),
     ("synthesis.respace", "Recompute side bearings and kerning for each synthesized weight."),
     (
         "italic",

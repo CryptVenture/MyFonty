@@ -131,7 +131,16 @@ Events to the UI: `progress`, `menu` (payload = menu item id), `close-requested`
   more than one weight.
   * *Make the standard weights for me* (on for new projects): with no weights listed, Light to Black are
     synthesized around the base weight and the list shows them; **Edit these weights** copies them into the
-    editable list below. The family comes from the core (command `standard_weights`).
+    editable list below. The family comes from the core (command `standard_weights`, which also returns the
+    full plan; `plan_weights` returns just the plan).
+  * *Detected weight*: the core measures the drawing (stem against cap height) and the section shows
+    "Detected: SemiBold (stem 18.7% of cap height)". When it differs from the declared `style.weight` by 150 or
+    more, a warning says so and **Use detected weight** sets `style.weight` (the declaration is only ever changed
+    by you). *Build the family around the detected weight* (`synthesis.detect_weight`, on for new projects) builds
+    the weights around it without touching `style.weight`. Fonts without letters (icons, symbols) say the weight
+    could not be measured and no weights are made; the section also lists the weights that were **not** made and
+    the reason (*Only make weights the design can take*, `synthesis.limit_range`). This UI is exercised by the
+    pure-helper node tests and the Tauri command tests; it has not been viewed in the running desktop app.
   * *Base weight* is a read-only note: your SVG folder at `style.weight` (change it under Style).
   * *Extra weights* is a list (`[[masters]]`): name, weight 1 to 1000 (number box plus presets Thin 100,
     ExtraLight 200, Light 300, Regular 400, Medium 500, SemiBold 600, Bold 700, ExtraBold 800, Black 900), and a

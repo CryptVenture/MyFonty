@@ -161,7 +161,8 @@ An italic companion adds the optional `[italic]` table (`enabled`, `angle`, `dir
 These keys are optional and **`format_version` stays `1`**: a project without masters is read and built as
 before. Because they are new keys, an older MyFonty (which rejects unknown keys) cannot open a project that
 uses them. A saved file always contains the whole configuration, so even a single-style project written by
-this version contains `masters = []`, `instances = []`, `[variable]` and `[synthesis]` with their defaults.
+this version contains `masters = []`, `instances = []`, `[variable]` and `[synthesis]` with their defaults
+(`synthesis.detect_weight = false`, `synthesis.limit_range = true`; both are additive keys, `format_version` stays 1).
 
 The full key list is in [CONFIG.md](CONFIG.md). `tests/fixtures/mini/` contains `myfonty.toml` and
 `myfonty.json` that a test proves load to the same configuration.

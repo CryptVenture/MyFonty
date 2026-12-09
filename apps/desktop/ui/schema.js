@@ -66,6 +66,8 @@ export const SECTIONS = [
     groups: [
       { title: 'What to build', fields: [
         { path: 'synthesis.auto_weights', label: 'Make the standard weights for me', type: 'bool', help: 'Light, Regular, Medium, SemiBold, Bold, ExtraBold and Black are synthesized from your glyphs, around the base weight you set under Style. Weights you add yourself below replace this automatic set.' },
+        { path: 'synthesis.detect_weight', label: 'Build the family around the detected weight', type: 'bool', help: 'MyFonty measures how heavy your drawing really is (stem thickness against cap height). When that disagrees with the weight you declared under Style, build the family around the measured weight, so Bold is not unreadably heavy on an already heavy design. Your declared weight is never changed.' },
+        { path: 'synthesis.limit_range', label: 'Only make weights the design can take', type: 'bool', help: 'Drop weights whose strokes would close counters or collapse thin details, and say why. Turn off to force every standard weight.' },
         { path: 'variable.enabled', label: 'Build the variable font', type: 'bool', help: 'One font file that covers every weight in between (TTF, WOFF, WOFF2). Browsers and design apps let you pick any weight.' },
         { path: 'variable.static_instances', label: 'Build one font file per style', type: 'bool', help: 'A separate font for the base, every extra weight and every instance, in each selected format (OTF and EOT included).' },
       ] },

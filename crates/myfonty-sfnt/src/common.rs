@@ -687,6 +687,38 @@ pub fn common_tables_with_bounds(font: &Font, flavor: Flavor, bounds: &[Option<G
     common_tables_extra(font, flavor, bounds, &Extras::default())
 }
 
+/// `(ascent, descent)` extents over the default master and every other master of a multi-weight
+/// font (cubic control boxes, so never below what a writer emits): the one value all `OS/2`
+/// `usWinAscent` / `usWinDescent` of the family must share, so the line box does not jump when the
+/// weight changes. `None` for a static font.
+pub fn family_win_extent(font: &Font) -> Option<(i32, i32)> {
+    let var = font.variation.as_ref()?;
+    let (mut asc, mut desc) = (0f64, 0f64);
+    let mut scan = |path: &kurbo::BezPath| {
+        for el in path.elements() {
+            let pts: &[kurbo::Point] = match el {
+                kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => std::slice::from_ref(p),
+                kurbo::PathEl::QuadTo(a, b) => &[*a, *b],
+                kurbo::PathEl::CurveTo(a, b, c) => &[*a, *b, *c],
+                kurbo::PathEl::ClosePath => &[],
+            };
+            for p in pts {
+                asc = asc.max(p.y);
+                desc = desc.max(-p.y);
+            }
+        }
+    };
+    for g in &font.glyphs {
+        scan(&g.outline);
+    }
+    for m in &var.masters {
+        for g in &m.glyphs {
+            scan(&g.outline);
+        }
+    }
+    Some((asc.ceil() as i32, desc.ceil() as i32))
+}
+
 /// What the variable-font builder adds to the shared tables.
 #[derive(Default)]
 pub(crate) struct Extras {

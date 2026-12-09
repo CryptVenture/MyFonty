@@ -23,6 +23,8 @@ export const standardWeights = (config) => call('standard_weights', { config });
 export const previewItalic = (config, weight) => call('preview_italic', { config, weight: weight ?? null });
 export const italicDefaults = () => call('italic_defaults');
 export const detectItalicLean = (config) => call('detect_italic_lean', { config });
+/** The core's full weight plan (measured weight, made and dropped weights); `standardWeights` returns it as `plan` too. */
+export const planWeights = (config) => call('plan_weights', { config });
 export const buildFont = (config) => call('build_font', { config });
 export const packageBuild = (config) => call('package_build', { config });
 export const licenseOptions = () => call('license_options');

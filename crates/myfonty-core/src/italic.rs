@@ -26,8 +26,8 @@ pub fn validate_italic(cfg: &Config) -> Result<()> {
             (Ok(x), Ok(y)) => x == y,
             _ => crate::tidy_path(a) == crate::tidy_path(b),
         };
-        let weights = crate::weights::with_auto_weights(cfg);
-        if same(dir, &cfg.input.dir) || weights.masters.iter().any(|m| m.dir.as_deref().is_some_and(|d| same(dir, d))) {
+        // Automatic weights are synthesized, so they never have a folder to clash with.
+        if same(dir, &cfg.input.dir) || cfg.masters.iter().any(|m| m.dir.as_deref().is_some_and(|d| same(dir, d))) {
             return Err(Error::Config(format!(
                 "italic.dir `{}` is already used for a weight; the italic glyphs need a folder of their own",
                 dir.display()

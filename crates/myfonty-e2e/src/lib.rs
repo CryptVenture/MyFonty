@@ -4,3 +4,4 @@
 pub mod check;
 pub mod fixtures;
 pub mod harness;
+pub mod typefixtures;

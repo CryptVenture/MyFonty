@@ -29,11 +29,50 @@ export function baseName(cfg) {
 
 // `synthesis.auto_weights` with no listed masters: the backend decides the family (its rule is the
 // only one), the UI keeps the last answer here, keyed by what the answer depends on.
-let auto = { key: '', masters: [], instances: [] };
-export const autoKey = (cfg) => `${cfg?.style?.weight}|${cfg?.names?.subfamily ?? ''}|${cfg?.style?.italic ? 1 : 0}`;
+let auto = { key: '', masters: [], instances: [], plan: null };
+export const autoKey = (cfg) => [cfg?.style?.weight, cfg?.names?.subfamily ?? '', cfg?.style?.italic ? 1 : 0, cfg?.input?.dir ?? '',
+  cfg?.synthesis?.detect_weight ? 1 : 0, cfg?.synthesis?.limit_range === false ? 0 : 1, cfg?.synthesis?.strength ?? 1].join('|');
 /** Does the project ask for automatic weights that are not listed yet? */
 export const wantsAuto = (cfg) => !!cfg?.synthesis?.auto_weights && !(cfg?.masters?.length > 0);
-export function setAutoFamily(cfg, family) { auto = { key: autoKey(cfg), masters: family?.masters ?? [], instances: family?.instances ?? [] }; }
+export function setAutoFamily(cfg, family) { auto = { key: autoKey(cfg), masters: family?.masters ?? [], instances: family?.instances ?? [], plan: family?.plan ?? null }; }
+/** The backend's last weight plan for this project (measured weight, dropped weights), or null while unknown. */
+export const autoPlan = (cfg) => (autoFamilyKnown(cfg) ? auto.plan : null);
+
+/**
+ * What to tell the user about a weight plan (the core's `WeightPlanReport`). Pure: the rules live in
+ * the core, this only words them.
+ * @returns {{detected: string|null, warning: string|null, canUseDetected: boolean, unknown: string|null,
+ *            made: string[], dropped: {weight: number, name: string, reason: string}[]}}
+ */
+export function describePlan(plan) {
+  const out = { detected: null, warning: null, canUseDetected: false, unknown: null, made: [], dropped: [] };
+  if (!plan) return out;
+  const pct = Number.isFinite(plan.stem_percent) ? plan.stem_percent.toFixed(1) : null;
+  if (plan.method === 'unknown' || plan.detected_weight == null) {
+    out.unknown = plan.method === 'unknown'
+      ? 'The weight of this design could not be measured (no strokes found), so the base is kept exactly as drawn and no other weights are made.'
+      : null;
+  } else if (plan.method === 'strokes') {
+    out.detected = `Stroke thickness ${pct ?? '?'}% of the ${plan.reference}: enough to scale weights, not to tell which weight it is. Declared ${plan.declared_name} ${plan.declared_weight} is used.`;
+  } else {
+    out.detected = `Detected: ${plan.detected_name} (stem ${pct}% of ${plan.reference === 'cap height' ? 'cap height' : plan.reference})`;
+    if (plan.disagrees) {
+      out.warning = `You declared ${plan.declared_name} ${plan.declared_weight}, but this design measures ${plan.detected_name} ${plan.detected_weight}. Lighter and bolder weights are made relative to the declared one, so they may look too heavy or too light.`;
+      out.canUseDetected = plan.declared_weight !== plan.detected_weight;
+    }
+  }
+  const all = [...(plan.masters ?? []).map((m) => ({ ...m, how: 'synthesized' })), ...(plan.instances ?? []).map((i) => ({ ...i, how: 'interpolated' }))];
+  all.push({ name: plan.base_name, weight: plan.base_weight, how: 'your drawing' });
+  out.made = all.sort((a, b) => a.weight - b.weight).map((w) => `${w.name} ${w.weight} (${w.how})`);
+  out.dropped = (plan.dropped ?? []).map((d) => ({ weight: d.weight, name: d.name, reason: d.reason }));
+  return out;
+}
+
+/** The project with `style.weight` set to the detected weight (a new object; the input is untouched). */
+export function useDetectedWeight(cfg, plan) {
+  if (!plan || plan.detected_weight == null) return cfg;
+  return { ...cfg, style: { ...cfg.style, weight: plan.detected_weight }, masters: [], instances: [] };
+}
 export const autoFamilyKnown = (cfg) => auto.key === autoKey(cfg);
 /** The project as the build will see it: automatic weights filled in (once the backend has said which). */
 export function effectiveCfg(cfg) {

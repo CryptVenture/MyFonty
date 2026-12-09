@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   PRESETS, baseName, nextMaster, validateWeights, weightStops, weightRange, tickPercent, describeWeight, previewConfig,
   groupArtifacts, weightsSummary, wantsAuto, setAutoFamily, effectiveCfg, hasMasters, testerPlan, wghtSetting, faceWeight, coverageMap, coverageOf, drawnMasters,
+  describePlan, useDetectedWeight, autoPlan,
 } from '../weights.js';
 import { SECTIONS, findField } from '../schema.js';
 
@@ -187,4 +188,51 @@ test('automatic weights: nothing until the backend answers, then the listed fami
   // listed masters win over automatic ones
   assert.equal(wantsAuto({ ...c, masters: [{ name: 'X', weight: 800 }] }), false);
   assert.equal(effectiveCfg({ ...c, synthesis: { auto_weights: false } }).masters.length, 0);
+});
+
+// ---- weight plan (the core measures, the UI words it) ------------------------------------------------
+
+const plan = (over = {}) => ({
+  method: 'letters', stem_percent: 18.7, reference: 'cap height', detected_weight: 600, detected_name: 'SemiBold',
+  declared_weight: 400, declared_name: 'Regular', disagrees: true, base_weight: 600, base_name: 'SemiBold',
+  masters: [{ name: 'Black', weight: 900, dir: null, grow: null }], instances: [{ name: 'Bold', weight: 700 }],
+  dropped: [{ weight: 300, name: 'Light', reason: 'it needs -32.6 units per side' }], ...over,
+});
+
+test('describePlan words the detected weight, the disagreement and what is made or dropped', () => {
+  const d = describePlan(plan());
+  assert.equal(d.detected, 'Detected: SemiBold (stem 18.7% of cap height)');
+  assert.match(d.warning, /declared Regular 400.*measures SemiBold 600/);
+  assert.equal(d.canUseDetected, true);
+  assert.deepEqual(d.made, ['SemiBold 600 (your drawing)', 'Bold 700 (interpolated)', 'Black 900 (synthesized)']);
+  assert.deepEqual(d.dropped.map((x) => x.weight), [300]);
+});
+
+test('describePlan stays quiet when the declaration agrees, and is honest when nothing could be measured', () => {
+  const ok = describePlan(plan({ disagrees: false, declared_weight: 600, declared_name: 'SemiBold' }));
+  assert.equal(ok.warning, null);
+  assert.equal(ok.canUseDetected, false);
+  const unknown = describePlan(plan({ method: 'unknown', detected_weight: null, masters: [], instances: [], dropped: [] }));
+  assert.match(unknown.unknown, /could not be measured.*no other weights/);
+  assert.equal(unknown.detected, null);
+  const strokes = describePlan(plan({ method: 'strokes', disagrees: false }));
+  assert.match(strokes.detected, /not to tell which weight/);
+  assert.deepEqual(describePlan(null).made, []);
+});
+
+test('useDetectedWeight returns a new project with the detected base weight and no listed weights', () => {
+  const c = cfg();
+  const next = useDetectedWeight(c, plan());
+  assert.equal(next.style.weight, 600);
+  assert.deepEqual([next.masters, next.instances], [[], []]);
+  assert.equal(c.style.weight, 400, 'the input is untouched');
+  assert.equal(useDetectedWeight(c, plan({ detected_weight: null })), c);
+});
+
+test('the automatic family is keyed by what the plan depends on and carries the plan', () => {
+  const c = cfg({ masters: [], synthesis: { auto_weights: true, detect_weight: false } });
+  setAutoFamily(c, { masters: [], instances: [], plan: plan() });
+  assert.equal(autoPlan(c).detected_weight, 600);
+  c.synthesis.detect_weight = true;
+  assert.equal(autoPlan(c), null, 'turning detection on invalidates the old answer');
 });

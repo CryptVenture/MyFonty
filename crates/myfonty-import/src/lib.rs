@@ -10,15 +10,18 @@ pub mod naming;
 pub mod orient;
 mod pipeline;
 pub mod placement;
+mod plan;
 mod respace;
 mod scan;
 pub mod spacing;
 pub mod svg;
 pub mod synth;
 pub mod synth_italic;
+pub mod weightcal;
 mod weights;
 pub use instance::instance_font;
 use myfonty_model::*;
+pub use plan::{DETECT_THRESHOLD, DroppedWeight, ReachLimits, STANDARD_WEIGHTS, WeightPlan, plan_weights};
 pub use weights::weight_name;
 
 /// How a file stem maps to Unicode (output of the naming rules).

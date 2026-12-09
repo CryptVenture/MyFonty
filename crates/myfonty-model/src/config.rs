@@ -569,6 +569,14 @@ pub struct SynthConfig {
     /// When no `[[masters]]` are listed, synthesize the standard weights (Light 300 to Black 900)
     /// around `style.weight` automatically. Listed `[[masters]]` always win. Off by default.
     pub auto_weights: bool,
+    /// With `auto_weights`: measure how heavy the drawing really is and build the family around
+    /// that weight when it disagrees with `style.weight` by 150 or more (a bold drawing declared as
+    /// 400 would otherwise give extreme Bold and Black). Off by default: `style.weight` is yours.
+    pub detect_weight: bool,
+    /// With `auto_weights`: only make the standard weights this design can reach faithfully
+    /// (counters stay open, strokes stay intact); the others are dropped with a diagnostic. Turn
+    /// off for the full Light-to-Black list whatever the geometry allows.
+    pub limit_range: bool,
 }
 
 impl Default for SynthConfig {
@@ -581,6 +589,8 @@ impl Default for SynthConfig {
             keep_heights: true,
             respace: true,
             auto_weights: false,
+            detect_weight: false,
+            limit_range: true,
         }
     }
 }

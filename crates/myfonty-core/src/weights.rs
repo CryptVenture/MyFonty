@@ -5,7 +5,11 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use myfonty_model::{Config, Diagnostic, Error, Format, InstanceConfig, MasterConfig, Result};
+use myfonty_import::WeightPlan;
+use myfonty_import::weightcal::{Confidence, MeasureMethod};
+use myfonty_model::{Config, Diagnostic, Error, Format, InstanceConfig, MasterConfig, ProgressSink, Result};
+
+use crate::suppress;
 use serde::Serialize;
 
 pub use myfonty_web::{WeightSummary, weight_range, weight_summaries};
@@ -234,19 +238,139 @@ fn base_style_name(cfg: &Config) -> String {
     if given.is_empty() { myfonty_import::weight_name(cfg.style.weight).to_string() } else { given.to_string() }
 }
 
-/// The configuration a build, preview or scan works from: with `synthesis.auto_weights` and no
-/// `[[masters]]`, the standard family is filled in (explicit weights are never replaced).
-pub(crate) fn with_auto_weights(cfg: &Config) -> Cow<'_, Config> {
+/// The configuration a build, preview or scan works from.
+pub(crate) struct Resolved<'a> {
+    pub cfg: Cow<'a, Config>,
+    /// Diagnostics of the automatic family (`MF078`, `MF079`); empty without `auto_weights`.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// With `synthesis.auto_weights` and no `[[masters]]`, plan the family (measure the base, keep the
+/// weights the design can reach, see [`plan_weights`]) and fill it in; explicit weights are never
+/// replaced. Otherwise the configuration is returned unchanged.
+pub(crate) fn resolve_auto_weights<'a>(cfg: &'a Config, sink: &dyn ProgressSink) -> Result<Resolved<'a>> {
     if !cfg.synthesis.auto_weights || !cfg.masters.is_empty() {
-        return Cow::Borrowed(cfg);
+        return Ok(Resolved { cfg: Cow::Borrowed(cfg), diagnostics: Vec::new() });
     }
-    let (masters, instances) = standard_weight_family(cfg);
+    let plan = myfonty_import::plan_weights(cfg, sink)?;
+    let c = apply_plan(cfg, &plan);
+    Ok(Resolved { cfg: Cow::Owned(c), diagnostics: plan.diagnostics })
+}
+
+/// The configuration with the plan's base weight, masters and instances filled in.
+pub(crate) fn apply_plan(cfg: &Config, plan: &WeightPlan) -> Config {
     let mut c = cfg.clone();
-    c.masters = masters;
-    if c.instances.is_empty() {
-        c.instances = instances;
+    if plan.base_weight != c.style.weight {
+        // A style name derived from the declared weight must follow the base to its real weight.
+        if c.names.subfamily.trim().eq_ignore_ascii_case(myfonty_import::weight_name(c.style.weight)) {
+            c.names.subfamily.clear();
+        }
+        c.style.weight = plan.base_weight;
     }
-    Cow::Owned(c)
+    c.masters = plan.masters.clone();
+    if c.instances.is_empty() {
+        c.instances = plan.instances.clone();
+    }
+    c
+}
+
+/// What the desktop app and the CLI show about the automatic family: the measurement of the base,
+/// the weight it looks like, the weights that will be made and the ones that cannot be (with the
+/// reason). Computed by the importer, so a front end never re-implements the rules.
+#[derive(Debug, Clone, Serialize)]
+pub struct WeightPlanReport {
+    /// `"letters"`, `"strokes"` or `"unknown"`: how the stem was measured.
+    pub method: String,
+    /// `"high"`, `"medium"`, `"low"` or `"none"`.
+    pub confidence: String,
+    /// Vertical stem in font units.
+    pub stem: f64,
+    /// Stem as a percentage of the reference height (cap height for letter probes).
+    pub stem_percent: f64,
+    /// `"cap height"`, `"letter height"` or `"em"`.
+    pub reference: String,
+    pub reference_height: f64,
+    /// The weight a text face with this stem would have (continuous), letter probes only.
+    pub implied_weight: Option<f64>,
+    /// The nearest standard weight (100..900) and its name.
+    pub detected_weight: Option<u16>,
+    pub detected_name: Option<String>,
+    pub declared_weight: u16,
+    pub declared_name: String,
+    /// True when the declared weight is 150 or more away from the measured one.
+    pub disagrees: bool,
+    /// The weight the base is built as (the detected one with `synthesis.detect_weight` when it disagrees).
+    pub base_weight: u16,
+    pub base_name: String,
+    pub masters: Vec<MasterConfig>,
+    pub instances: Vec<InstanceConfig>,
+    pub dropped: Vec<DroppedWeightReport>,
+    /// Growth per side (font units) the design takes before counters close / strokes break.
+    pub reach_thicken: Option<f64>,
+    pub reach_thin: Option<f64>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DroppedWeightReport {
+    pub weight: u16,
+    pub name: String,
+    pub reason: String,
+}
+
+/// Plan the automatic weights of a project without building it (imports the base folder once).
+/// The desktop app calls this for the Weights section; `auto_weights` need not be on.
+pub fn plan_weights(cfg: &Config, sink: &dyn ProgressSink) -> Result<WeightPlanReport> {
+    crate::validate_ignore(cfg)?;
+    let mut c = cfg.clone();
+    c.masters.clear();
+    let plan = myfonty_import::plan_weights(&c, sink)?;
+    let m = &plan.measure;
+    let method = match m.method {
+        MeasureMethod::Letters => "letters",
+        MeasureMethod::Strokes => "strokes",
+        MeasureMethod::Unknown => "unknown",
+    };
+    let confidence = match m.confidence {
+        Confidence::High => "high",
+        Confidence::Medium => "medium",
+        Confidence::Low => "low",
+        Confidence::None => "none",
+    };
+    let disagrees = m
+        .implied_weight
+        .is_some_and(|w| (w - f64::from(plan.declared_weight)).abs() >= myfonty_import::DETECT_THRESHOLD);
+    let reference = match m.method {
+        MeasureMethod::Strokes => "em",
+        _ if m.reference_is_cap => "cap height",
+        _ => "letter height",
+    };
+    Ok(WeightPlanReport {
+        method: method.into(),
+        confidence: confidence.into(),
+        stem: m.stem,
+        stem_percent: 100.0 * m.ratio,
+        reference: reference.into(),
+        reference_height: m.reference,
+        implied_weight: m.implied_weight,
+        detected_weight: plan.detected_weight,
+        detected_name: plan.detected_weight.map(|w| myfonty_import::weight_name(w).to_string()),
+        declared_weight: plan.declared_weight,
+        declared_name: myfonty_import::weight_name(plan.declared_weight).to_string(),
+        disagrees,
+        base_weight: plan.base_weight,
+        base_name: myfonty_import::weight_name(plan.base_weight).to_string(),
+        masters: plan.masters,
+        instances: plan.instances,
+        dropped: plan
+            .dropped
+            .into_iter()
+            .map(|d| DroppedWeightReport { weight: d.weight, name: d.name, reason: d.reason })
+            .collect(),
+        reach_thicken: plan.reach.map(|r| r.max_thicken),
+        reach_thin: plan.reach.map(|r| r.max_thin),
+        diagnostics: suppress(cfg, plan.diagnostics),
+    })
 }
 
 /// The weights `standard_weight_family` offers: Light to Black.
@@ -283,7 +407,8 @@ pub fn standard_weight_family(cfg: &Config) -> (Vec<MasterConfig>, Vec<InstanceC
 /// Scan the base folder and every master folder and compare their file stems. Cheap (no geometry);
 /// empty when the project has no masters. Folder problems are reported per master as diagnostics.
 pub fn scan_weights(cfg: &Config) -> Result<Vec<MasterScan>> {
-    let cfg = &*with_auto_weights(cfg);
+    let resolved = resolve_auto_weights(cfg, &myfonty_model::NullSink)?;
+    let cfg = &*resolved.cfg;
     crate::validate_ignore(cfg)?;
     if cfg.masters.is_empty() {
         return Ok(Vec::new());
@@ -528,12 +653,40 @@ mod tests {
     }
 
     #[test]
-    fn auto_weights_fill_in_only_when_nothing_is_listed() {
+    fn a_plan_fills_in_the_family_and_the_base_weight() {
         let mut c = Config::default();
-        assert!(with_auto_weights(&c).masters.is_empty(), "off by default");
         c.synthesis.auto_weights = true;
-        assert_eq!(with_auto_weights(&c).masters.len(), 1 + 1, "400 base: Light and Black");
-        c.masters = vec![MasterConfig { name: "Bold".into(), weight: 700, dir: None, grow: None }];
-        assert_eq!(with_auto_weights(&c).masters, c.masters, "listed masters win");
+        let plan = WeightPlan {
+            measure: myfonty_import::weightcal::WeightMeasure {
+                method: MeasureMethod::Letters,
+                confidence: Confidence::High,
+                stem: 130.0,
+                bar: None,
+                contrast: 0.1,
+                reference: 700.0,
+                reference_is_cap: true,
+                ratio: 0.187,
+                implied_weight: Some(600.0),
+                source: "H".into(),
+                samples: 5,
+            },
+            declared_weight: 400,
+            detected_weight: Some(600),
+            base_weight: 600,
+            masters: vec![master("Regular", 400, None), master("Black", 900, None)],
+            instances: vec![InstanceConfig { name: "Bold".into(), weight: 700 }],
+            dropped: Vec::new(),
+            reach: None,
+            diagnostics: Vec::new(),
+        };
+        c.names.subfamily = "Regular".into();
+        let out = apply_plan(&c, &plan);
+        assert_eq!(out.style.weight, 600);
+        assert!(out.names.subfamily.is_empty(), "a name derived from the old weight follows the new one");
+        assert_eq!(out.masters.len(), 2);
+        assert_eq!(out.instances.len(), 1);
+        assert!(validate_weights(&out).is_ok());
+        c.instances = vec![InstanceConfig { name: "Mine".into(), weight: 500 }];
+        assert_eq!(apply_plan(&c, &plan).instances, c.instances, "listed instances win");
     }
 }

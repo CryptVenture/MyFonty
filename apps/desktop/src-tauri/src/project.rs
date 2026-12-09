@@ -43,6 +43,8 @@ pub fn config_for_folder(dir: &Path) -> Config {
     cfg.names.family = family_from_dir(dir);
     // A new project makes the whole weight family unless the designer lists their own weights.
     cfg.synthesis.auto_weights = true;
+    // Build the family around the weight the drawing really has (style.weight stays as declared).
+    cfg.synthesis.detect_weight = true;
     cfg
 }
 

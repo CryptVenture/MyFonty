@@ -7,13 +7,21 @@
 use myfonty_model::{Error, Font, Result};
 
 use crate::cff::encode_cff;
-use crate::common::{Flavor, assemble, common_tables, maxp_cff};
+use crate::common::{Flavor, assemble, maxp_cff};
 
 /// OpenType/CFF font bytes for `font`.
 pub fn build_otf(font: &Font) -> Result<Vec<u8>> {
+    build_otf_with_win_extent(font, None)
+}
+
+/// Like [`build_otf`] with the family-wide `usWinAscent` / `usWinDescent` extent (see
+/// [`crate::family_win_extent`]).
+pub fn build_otf_with_win_extent(font: &Font, win_extent: Option<(i32, i32)>) -> Result<Vec<u8>> {
     let num_glyphs = u16::try_from(font.glyphs.len())
         .map_err(|_| Error::Build(format!("font has {} glyphs; the limit is 65535", font.glyphs.len())))?;
-    let mut tables = common_tables(font, Flavor::Cff)?;
+    let bounds = crate::common::outline_bounds(font)?;
+    let extras = crate::common::Extras { win_extent, ..Default::default() };
+    let mut tables = crate::common::common_tables_extra(font, Flavor::Cff, &bounds, &extras)?;
     tables.push(maxp_cff(num_glyphs));
     tables.push((*b"CFF ", encode_cff(font)?));
     Ok(assemble(tables, Flavor::Cff))
