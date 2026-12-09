@@ -1,6 +1,6 @@
 //! MyFonty facade. The CLI and the desktop app call ONLY this crate.
 //!
-//! * [`load_config`] / [`save_config`] – project files (`myfonty.toml` / `.json`), see [`project`]
+//! * [`load_config`] / [`save_config`] – project files (`myfonty.toml` / `.json`), see `project`
 //! * [`metadata_advice`] – review of the name-table metadata; [`bump_version`] – version bump
 //! * [`scan`]         – list files + resolved mappings (cheap; for the UI file table)
 //! * [`preview`]      – parse geometry for on-screen glyph previews ([`preview_weight`]: at a given weight)

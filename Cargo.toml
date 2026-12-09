@@ -32,7 +32,7 @@ myfonty-core   = { path = "crates/myfonty-core" }
 # shared external (add new ones HERE so versions stay unified)
 serde      = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml       = "0.9"
+toml       = "1.2"
 thiserror  = "2"
 kurbo      = "0.13"
 rayon      = "1"
@@ -42,9 +42,9 @@ usvg       = { version = "0.51", default-features = false }
 # CLI
 clap          = { version = "4", features = ["derive", "env", "wrap_help", "string"] }
 clap_complete = "4"
-clap_mangen   = "0.2"
-indicatif     = "0.17"
-anstream      = "0.6"
+clap_mangen   = "0.3"
+indicatif     = "0.18"
+anstream      = "1"
 anstyle       = "1"
 assert_cmd    = "2"
 predicates    = "3"
@@ -53,9 +53,9 @@ write-fonts   = "0.56"
 skrifa        = "0.50"
 
 # web formats
-brotli     = "8"
+brotli     = "9"
 flate2     = "1"
-sha2       = "0.10"
+sha2       = "0.11"
 
 # Brotli quality 11 is unusably slow unoptimised; keep the compressors fast in debug/test builds.
 [profile.dev.package.brotli]
