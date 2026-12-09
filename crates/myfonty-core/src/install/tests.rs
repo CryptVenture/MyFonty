@@ -216,6 +216,7 @@ fn refuses_unreadable_fonts_links_directories_and_oversized_files() {
     fs::create_dir(&dir).unwrap();
     let big = t.path().join("big.ttf");
     fs::File::create(&big).unwrap().set_len(MAX_FONT_BYTES + 1).unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))] // the symlink case below is unix-only
     let mut cases = vec![junk, dir, big];
     #[cfg(unix)]
     {
