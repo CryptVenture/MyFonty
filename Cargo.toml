@@ -43,7 +43,7 @@ usvg       = { version = "0.51", default-features = false }
 clap          = { version = "4", features = ["derive", "env", "wrap_help", "string"] }
 clap_complete = "4"
 clap_mangen   = "0.2"
-indicatif     = "0.17"
+indicatif     = "0.18"
 anstream      = "0.6"
 anstyle       = "1"
 assert_cmd    = "2"
