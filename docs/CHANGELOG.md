@@ -83,6 +83,14 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 ### Fixed
 
 - The validator no longer reports a glyph as outside the head box for float noise (1094.0000000001).
+- **A static weight is exactly the variable font at that weight, for every glyph.** The static TrueType files were
+  converted from cubic to quadratic on their own, so their points (count, positions, implied on-curve points) differed
+  from the variable font's, by up to 3 to 11 units on flat curves of some glyphs (the quality corpus listed 6 failing
+  and 59 warning `vf_static` checks). The family's masters are now converted once, the variable font is made of them
+  and each static instance is those points evaluated at its weight: same point structure, same coordinates up to the
+  rounding. The OpenType/CFF statics keep their cubic outlines. The quality harness writes and re-reads the pinned
+  instance before comparing, so both sides have whole-unit coordinates; `vf_check.py` compares point structure and
+  coordinates. Quality corpus, `vf_static`: 0 FAIL and 0 WARN in the upright and italic runs.
 
 
 ### Added

@@ -543,6 +543,105 @@ pub fn compatible_master_points(font: &Font, tolerance: f64) -> Result<Vec<Vec<G
     Ok(out)
 }
 
+/// Every glyph converted to quadratic contours for every master of a multi-master font, with one
+/// point structure per glyph ([`convert_compatible`]). The variable font writes the default master
+/// and the others as deltas; a static instance is the same points evaluated at its weight
+/// ([`QuadMasters::at`]), so the static font and the variable font at that weight agree on every
+/// coordinate. Master 0 is the default, then `font.variation.masters` in order.
+pub struct QuadMasters {
+    /// `[glyph][master][contour]`; an error is the reason a glyph's masters cannot be paired.
+    glyphs: Vec<std::result::Result<Vec<Vec<Vec<Pt>>>, String>>,
+}
+
+impl QuadMasters {
+    /// Convert every glyph (tolerance in font units, as for the static builder). Glyphs whose masters
+    /// do not share contours and segments are kept as errors: [`build_variable_ttf_with_quads`] refuses
+    /// them, a static instance builds them from their own outline instead ([`QuadMasters::at`] is
+    /// `None`). Errors when the font has no variation data.
+    pub fn convert(font: &Font, tolerance: f64) -> Result<Self> {
+        let tol = if tolerance.is_finite() && tolerance > 0.0 { tolerance.min(50.0) } else { crate::DEFAULT_TOLERANCE };
+        let var = font.variation.as_ref().ok_or_else(|| build_err("font has no variation data"))?;
+        let names: Vec<&str> = std::iter::once("default").chain(var.masters.iter().map(|m| m.name.as_str())).collect();
+        let glyphs = font
+            .glyphs
+            .iter()
+            .enumerate()
+            .map(|(gid, g)| {
+                let paths: Vec<&BezPath> = std::iter::once(&g.outline)
+                    .chain(var.masters.iter().map(|m| m.glyphs.get(gid).map_or(&g.outline, |x| &x.outline)))
+                    .collect();
+                convert_compatible(&paths, &names, tol, &g.name).map_err(|e| e.to_string())
+            })
+            .collect();
+        Ok(Self { glyphs })
+    }
+
+    /// The first glyph that could not be converted compatibly, if any.
+    pub fn first_error(&self) -> Option<&str> {
+        self.glyphs.iter().find_map(|g| g.as_ref().err().map(String::as_str))
+    }
+
+    /// `(usWinAscent, usWinDescent)` of the family: the extent of every master's points, widened to
+    /// the control boxes of the cubic outlines ([`crate::family_win_extent`]) and to the font's
+    /// ascent and descent. The variable font carries it and the static instances must too.
+    pub fn win_extent(&self, font: &Font) -> (i32, i32) {
+        let (mut asc, mut desc) = (0i32, 0i32);
+        for masters in self.glyphs.iter().flatten() {
+            for p in masters.iter().flatten().flatten() {
+                asc = asc.max(p.y);
+                desc = desc.max(-p.y);
+            }
+        }
+        if let Some((a, d)) = crate::common::family_win_extent(font) {
+            asc = asc.max(a);
+            desc = desc.max(d);
+        }
+        (
+            asc.max(i32::from(font.metrics.ascent.unsigned_abs())),
+            desc.max(i32::from(font.metrics.descent.unsigned_abs())),
+        )
+    }
+
+    /// The contours of glyph `gid` evaluated between masters `a` and `b` (indices into the master
+    /// order above) at the share `t` of the way from `a` to `b`: what an engine computes for the
+    /// variable font at that weight, rounded to whole units. `None` when the glyph has no
+    /// compatible conversion.
+    pub(crate) fn at(&self, gid: usize, a: usize, b: usize, t: f64) -> Option<Vec<Vec<Pt>>> {
+        let masters = self.glyphs.get(gid)?.as_ref().ok()?;
+        let (ma, mb) = (masters.get(a)?, masters.get(b)?);
+        if t <= 0.0 || a == b {
+            return Some(ma.clone());
+        }
+        if t >= 1.0 {
+            return Some(mb.clone());
+        }
+        let mix = |x: i32, y: i32| (f64::from(x) + f64::from(y - x) * t + 0.5).floor() as i32;
+        Some(
+            ma.iter()
+                .zip(mb)
+                .map(|(ca, cb)| {
+                    ca.iter().zip(cb).map(|(p, q)| Pt { x: mix(p.x, q.x), y: mix(p.y, q.y), on: p.on }).collect()
+                })
+                .collect(),
+        )
+    }
+}
+
+/// A static TrueType instance of the multi-master `font`: `instance` is the static font (from
+/// `myfonty_import::instance_font`: names, metrics, advances, kerning), its glyph points are the
+/// masters `a` and `b` of `quads` evaluated at the share `t`, so it is the variable font at that
+/// weight, point for point. Glyphs without a compatible conversion are converted from the
+/// instance's own outline. `win_extent` as for [`crate::build_ttf_with_win_extent`].
+pub fn build_ttf_instance(
+    instance: &Font,
+    tolerance: f64,
+    win_extent: Option<(i32, i32)>,
+    quads: &QuadMasters,
+    (a, b, t): (usize, usize, f64),
+) -> Result<Vec<u8>> {
+    crate::truetype::build_ttf_from_contours(instance, tolerance, win_extent, |gid| quads.at(gid, a, b, t))
+}
+
 /// Name-ID allocation: equal strings share one ID.
 struct Names {
     entries: Vec<(u16, String)>,
@@ -570,7 +669,13 @@ pub fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
 /// every master's glyph points. Pass it to the static builders (`build_ttf_with_win_extent`,
 /// `build_otf_with_win_extent`) so every weight and the variable font share one line box.
 pub fn build_variable_ttf_with_extent(font: &Font, tolerance: f64) -> Result<(Vec<u8>, (i32, i32))> {
-    let tol = if tolerance.is_finite() && tolerance > 0.0 { tolerance.min(50.0) } else { crate::DEFAULT_TOLERANCE };
+    let quads = QuadMasters::convert(font, tolerance)?;
+    build_variable_ttf_with_quads(font, &quads)
+}
+
+/// [`build_variable_ttf_with_extent`] from masters already converted ([`QuadMasters::convert`] of the
+/// same `font`), so the static instances built from the same [`QuadMasters`] share the conversion.
+pub fn build_variable_ttf_with_quads(font: &Font, quads: &QuadMasters) -> Result<(Vec<u8>, (i32, i32))> {
     let var = font
         .variation
         .as_ref()
@@ -583,8 +688,9 @@ pub fn build_variable_ttf_with_extent(font: &Font, tolerance: f64) -> Result<(Ve
     if n_glyphs > u16::MAX as usize {
         return Err(build_err(format!("font has {n_glyphs} glyphs; the limit is 65535")));
     }
-    let master_names: Vec<&str> =
-        std::iter::once("default").chain(var.masters.iter().map(|m| m.name.as_str())).collect();
+    if quads.glyphs.len() != n_glyphs {
+        return Err(build_err("the converted masters do not belong to this font"));
+    }
 
     // ---- outlines ---------------------------------------------------------------------------
     let mut glyf_bytes: Vec<u8> = Vec::new();
@@ -593,20 +699,14 @@ pub fn build_variable_ttf_with_extent(font: &Font, tolerance: f64) -> Result<(Ve
     let (mut max_points, mut max_contours) = (0usize, 0usize);
     let mut gvar_in: Vec<GlyphVariations> = Vec::with_capacity(n_glyphs);
     let mut hvar_rows: Vec<Vec<(usize, i32)>> = Vec::with_capacity(n_glyphs);
-    let (mut win_asc, mut win_desc) = (0i32, 0i32);
 
     for (gid, g) in font.glyphs.iter().enumerate() {
-        let paths: Vec<&BezPath> =
-            std::iter::once(&g.outline).chain(var.masters.iter().map(|m| &m.glyphs[gid].outline)).collect();
-        let mut all = convert_compatible(&paths, &master_names, tol, &g.name)?;
+        let mut all = match &quads.glyphs[gid] {
+            Ok(a) => a.clone(),
+            Err(e) => return Err(build_err(e.clone())),
+        };
         let contours = all.remove(0);
         let conv = Converted { masters: all.iter().map(|c| flatten_points(c)).collect(), contours };
-        for m in std::iter::once(&flatten_points(&conv.contours)).chain(conv.masters.iter()) {
-            for p in m {
-                win_asc = win_asc.max(p.1);
-                win_desc = win_desc.max(-p.1);
-            }
-        }
 
         let advs: Vec<u16> = var.masters.iter().map(|m| m.glyphs[gid].advance).collect();
         let diff: Vec<Vec<i32>> = advs.iter().map(|a| vec![*a as i32 - g.advance as i32]).collect();
@@ -798,18 +898,10 @@ pub fn build_variable_ttf_with_extent(font: &Font, tolerance: f64) -> Result<(Ve
     let stat_bytes = dump_table(&stat).map_err(|e| build_err(format!("STAT: {e}")))?;
 
     // ---- shared tables + assembly -------------------------------------------------------------
-    // The family extent (control boxes of every master) is the floor, so the variable font and each
-    // static instance share one line box.
-    if let Some((a, d)) = crate::common::family_win_extent(font) {
-        win_asc = win_asc.max(a);
-        win_desc = win_desc.max(d);
-    }
-    // The static instances carry exactly this (`build_variable_ttf_with_extent`), so the line box
-    // is the same in every weight and in the variable font.
-    let win = (
-        win_asc.max(i32::from(font.metrics.ascent.unsigned_abs())),
-        win_desc.max(i32::from(font.metrics.descent.unsigned_abs())),
-    );
+    // The extent of every master's points, the family's control boxes and the font's own ascent and
+    // descent: the static instances carry exactly this (`QuadMasters::win_extent`), so the line box is
+    // the same in every weight and in the variable font.
+    let win = quads.win_extent(font);
     let extras = Extras { gpos: gpos_bytes, names: names.entries, win_extent: Some(win), style: default_style };
     let mut tables = common_tables_extra(font, Flavor::TrueType, &bounds, &extras)?;
     for (tag, data) in &mut tables {

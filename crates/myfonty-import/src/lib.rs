@@ -19,7 +19,7 @@ pub mod synth;
 pub mod synth_italic;
 pub mod weightcal;
 mod weights;
-pub use instance::instance_font;
+pub use instance::{Bracket, instance_bracket, instance_font};
 use myfonty_model::*;
 pub use plan::{DETECT_THRESHOLD, DroppedWeight, ReachLimits, STANDARD_WEIGHTS, WeightPlan, plan_weights};
 pub use weights::weight_name;

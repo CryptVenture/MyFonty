@@ -65,7 +65,7 @@ Monospaced fonts skip gap and width checks.
 | `squash_wgrow` | ink-width growth per unit of stem growth; a glyph that shrinks is squashed | geometry |
 | `selfx_new` | glyphs whose outline crosses itself and did not in the base | geometry |
 | `advance_ratio` | mean advance of heavier weights vs the base (a family that gets narrower) | spacing |
-| `vf_static` | the variable font pinned at each static weight (fontTools instancer) vs the static file: row-wise edge difference of shapes (second-largest of 40 rows) and advances | VF tables |
+| `vf_static` | the variable font pinned at each static weight (fontTools instancer) vs the static file: row-wise edge difference of shapes (second-largest of 40 rows) and advances; the pinned instance is written and re-read first, so it has whole-unit coordinates like the static files | VF tables |
 | `vf_between` | the VF between the static weights stays inside the neighbours' envelope | VF tables |
 | `ots` | OpenType Sanitizer accepts every TTF, OTF, WOFF and WOFF2 | sfnt writers |
 

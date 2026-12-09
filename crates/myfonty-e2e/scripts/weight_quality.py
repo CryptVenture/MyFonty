@@ -48,6 +48,7 @@ weight, glyph or pair, the value, the limit and the owner; `--json` has everythi
 """
 import argparse
 import glob
+import io
 import json
 import math
 import os
@@ -979,6 +980,12 @@ def vf_checks(vf_path, statics, metrics, base_weight, sample_chars, opts):
     for w in pins + mids:
         try:
             inst = instancer.instantiateVariableFont(TTFont(vf_path), {"wght": w}, inplace=False)
+            # Write and re-read it: a pinned font on disk has whole-unit coordinates, like the static files
+            # (the in-memory instance keeps fractions, which a flat curve turns into a large horizontal offset).
+            buf = io.BytesIO()
+            inst.save(buf)
+            buf.seek(0)
+            inst = TTFont(buf)
         except Exception as e:  # noqa
             checks.append(Check("vf_static", w, "instantiate", 999.0, "VF tables", f"instancer failed: {e}"))
             continue

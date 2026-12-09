@@ -238,7 +238,11 @@ for item in spec.get("variable", []):
         if twin:
             t = load(f"{out}/{twin}")
             if t is not None:
-                compare(inst, t, f"instancer@{w} vs {twin}")
+                # a pinned font on disk has whole-unit coordinates, like the static twin
+                buf = io.BytesIO()
+                inst.save(buf)
+                buf.seek(0)
+                compare(TTFont(buf), t, f"instancer@{w} vs {twin}")
     for fmt in ("woff", "woff2"):
         p = path[:-3] + fmt
         if fmt in spec.get("formats", []):

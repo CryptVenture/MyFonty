@@ -143,6 +143,12 @@ for inst in spec["instances"]:
     if vf is not None and "fvar" in vf and static.get("ttf") is not None:
         try:
             inst_font = instantiateVariableFont(TTFont(f"{out}/{prefix}-VF.ttf"), {"wght": weight}, inplace=False)
+            # a pinned font on disk has whole-unit coordinates, like the static files (the in-memory instance
+            # keeps fractions, which a thin stem turns into a large area difference)
+            buf = io.BytesIO()
+            inst_font.save(buf)
+            buf.seek(0)
+            inst_font = TTFont(buf)
             compare(inst_font, static["ttf"], f"instancer@{weight} vs {stem}.ttf")
         except Exception as e:  # noqa: BLE001
             bad(f"instancer failed at wght={weight}: {type(e).__name__}: {e}")

@@ -330,6 +330,25 @@ for w, (name, st) in sorted(statics.items()):
                     bad(f"{label}: {g}: outline differs by {d:.2f} units (VF pinned vs static)")
     if nadv > 3:
         bad(f"{label}: {nadv} advances differ in total")
+    # The static font is the VF evaluated at its weight: every glyph has the VF's point structure and
+    # its coordinates are the pinned VF's, rounded to whole units (never more than half a unit apart).
+    npts = ncoord = 0
+    for g in st.getGlyphOrder():
+        try:
+            ca, ea, fa = pv["glyf"][g].getCoordinates(pv["glyf"])
+            cb, eb, fb = st["glyf"][g].getCoordinates(st["glyf"])
+        except Exception:
+            continue
+        if len(ca) != len(cb) or list(ea) != list(eb) or [x & 1 for x in fa] != [x & 1 for x in fb]:
+            npts += 1
+            if npts <= 3:
+                bad(f"{label}: {g}: point structure differs (VF {len(ca)} points, static {len(cb)})")
+        elif any(abs(p[0] - q[0]) > 0.501 or abs(p[1] - q[1]) > 0.501 for p, q in zip(ca, cb)):
+            ncoord += 1
+            if ncoord <= 3:
+                bad(f"{label}: {g}: coordinates differ from the pinned VF by more than rounding")
+    if npts > 3 or ncoord > 3:
+        bad(f"{label}: {npts} glyphs differ in point structure, {ncoord} in coordinates (VF pinned vs static)")
     say(f"{label}: outlines within {worst:.2f} units, {nadv} advance mismatches")
     # tables
     o_v, o_s = pv["OS/2"], st["OS/2"]

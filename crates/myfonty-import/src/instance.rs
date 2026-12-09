@@ -34,17 +34,24 @@ pub fn lerp_path(a: &BezPath, b: &BezPath, t: f64) -> BezPath {
 }
 
 /// One sample of the weight axis.
+#[derive(Clone, Copy)]
 struct Source<'a> {
     weight: f32,
+    /// 0 = the default master, `i + 1` = `variation.masters[i]` (the order the variable font converts them in).
+    index: usize,
     master: Option<&'a myfonty_model::Master>,
 }
 
-/// A static font at `weight` (clamped to the axis range), named `name`.
-///
-/// `names.subfamily = name`, `style.weight = weight.round()`; every other field (metrics, glyph
-/// metadata, codepoints, names, timestamp) comes from the default master. Errors only for a font
-/// without `variation` or a non-finite weight.
-pub fn instance_font(font: &Font, name: &str, weight: f32) -> Result<Font> {
+/// Where a weight falls between the masters: the two bracketing masters (0 = the default master,
+/// `i + 1` = `variation.masters[i]`) and the share `t` of the way from `a` to `b`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bracket {
+    pub a: usize,
+    pub b: usize,
+    pub t: f64,
+}
+
+fn bracket_of<'a>(font: &'a Font, weight: f32) -> Result<(Source<'a>, Source<'a>, f64, f32)> {
     let var =
         font.variation.as_ref().ok_or_else(|| Error::Config("font has no weight masters to interpolate".into()))?;
     if !weight.is_finite() {
@@ -52,8 +59,12 @@ pub fn instance_font(font: &Font, name: &str, weight: f32) -> Result<Font> {
     }
     let axis = var.axes.iter().find(|a| a.tag == "wght");
     let default = axis.map_or(font.style.weight as f32, |a| a.default);
-    let mut sources: Vec<Source<'_>> = vec![Source { weight: default, master: None }];
-    sources.extend(var.masters.iter().map(|m| Source { weight: m.location, master: Some(m) }));
+    let mut sources: Vec<Source<'_>> = vec![Source { weight: default, index: 0, master: None }];
+    sources.extend(var.masters.iter().enumerate().map(|(i, m)| Source {
+        weight: m.location,
+        index: i + 1,
+        master: Some(m),
+    }));
     sources.sort_by(|a, b| a.weight.total_cmp(&b.weight));
     let (lo, hi) = (sources[0].weight, sources[sources.len() - 1].weight);
     let w = weight.clamp(lo, hi);
@@ -63,10 +74,30 @@ pub fn instance_font(font: &Font, name: &str, weight: f32) -> Result<Font> {
     while k + 1 < sources.len() - 1 && sources[k + 1].weight <= w {
         k += 1;
     }
-    let (a, b) = if sources.len() == 1 { (&sources[0], &sources[0]) } else { (&sources[k], &sources[k + 1]) };
+    let (ia, ib) = if sources.len() == 1 { (0, 0) } else { (k, k + 1) };
+    let (a, b) = (&sources[ia], &sources[ib]);
     // The share of the way from `a` to `b` is where an engine puts the variable font at this weight:
     // F2Dot14-snapped coordinate through `avar` (`WeightTuning::design_t`).
     let t = if b.weight > a.weight { var.tuning.design_t(w, a.weight, b.weight, lo, default, hi) } else { 0.0 };
+    Ok((*a, *b, t, default))
+}
+
+/// The masters `weight` falls between and the share of the way (what [`instance_font`] interpolates
+/// by), for building the static instance from the variable font's own converted masters.
+pub fn instance_bracket(font: &Font, weight: f32) -> Result<Bracket> {
+    let (a, b, t, _) = bracket_of(font, weight)?;
+    Ok(Bracket { a: a.index, b: b.index, t })
+}
+
+/// A static font at `weight` (clamped to the axis range), named `name`.
+///
+/// `names.subfamily = name`, `style.weight = weight.round()`; every other field (metrics, glyph
+/// metadata, codepoints, names, timestamp) comes from the default master. Errors only for a font
+/// without `variation` or a non-finite weight.
+pub fn instance_font(font: &Font, name: &str, weight: f32) -> Result<Font> {
+    let (a, b, t, default) = bracket_of(font, weight)?;
+    let (a, b) = (&a, &b);
+    let var = font.variation.as_ref().ok_or_else(|| Error::Config("font has no weight masters".into()))?;
 
     let mut out = font.clone();
     out.variation = None;

@@ -48,7 +48,32 @@ pub fn build_ttf_with_tolerance(font: &Font, tolerance: f64) -> Result<Vec<u8>> 
 /// [`crate::family_win_extent`]), so every static instance of a family has the same line box.
 pub fn build_ttf_with_win_extent(font: &Font, tolerance: f64, win_extent: Option<(i32, i32)>) -> Result<Vec<u8>> {
     let tol = if tolerance.is_finite() && tolerance > 0.0 { tolerance.min(50.0) } else { DEFAULT_TOLERANCE };
+    build_ttf_with(font, win_extent, |_, g| convert_glyph(&g.outline, tol, &g.name))
+}
 
+/// Like [`build_ttf_with_win_extent`], but the glyph points come from `contours(glyph index)` where
+/// that returns `Some`: the quadratic contours of a variable font's masters evaluated at the
+/// instance's weight (`QuadMasters::at`), written as they are (no re-conversion, no point dropped), so
+/// the static font is the variable font at that weight. Glyphs it returns `None` for are converted
+/// from their cubic outline as usual.
+pub(crate) fn build_ttf_from_contours(
+    font: &Font,
+    tolerance: f64,
+    win_extent: Option<(i32, i32)>,
+    mut contours: impl FnMut(usize) -> Option<Vec<Vec<Pt>>>,
+) -> Result<Vec<u8>> {
+    let tol = if tolerance.is_finite() && tolerance > 0.0 { tolerance.min(50.0) } else { DEFAULT_TOLERANCE };
+    build_ttf_with(font, win_extent, |i, g| match contours(i) {
+        Some(c) => Ok(glyph_from_contours(c)),
+        None => convert_glyph(&g.outline, tol, &g.name),
+    })
+}
+
+fn build_ttf_with(
+    font: &Font,
+    win_extent: Option<(i32, i32)>,
+    mut convert: impl FnMut(usize, &myfonty_model::Glyph) -> Result<BuiltGlyph>,
+) -> Result<Vec<u8>> {
     // Every glyph record is padded to a 4-byte boundary (what WOFF2 decoders rebuild, and what
     // fontTools writes); empty glyphs stay zero-length.
     let mut glyf_bytes: Vec<u8> = Vec::new();
@@ -56,8 +81,8 @@ pub fn build_ttf_with_win_extent(font: &Font, tolerance: f64, win_extent: Option
     let mut bounds: Vec<Option<GlyphBounds>> = Vec::with_capacity(font.glyphs.len());
     let (mut max_points, mut max_contours) = (0usize, 0usize);
 
-    for g in &font.glyphs {
-        let built = convert_glyph(&g.outline, tol, &g.name)?;
+    for (i, g) in font.glyphs.iter().enumerate() {
+        let built = convert(i, g)?;
         max_points = max_points.max(built.points);
         max_contours = max_contours.max(built.contours);
         bounds.push(built.bounds);
@@ -317,9 +342,13 @@ pub(crate) fn points_to_path(pts: &[Pt]) -> BezPath {
 }
 
 fn convert_glyph(outline: &BezPath, tol: f64, name: &str) -> Result<BuiltGlyph> {
-    let contours = path_to_contours(outline, tol, name)?;
+    Ok(glyph_from_contours(path_to_contours(outline, tol, name)?))
+}
+
+/// A simple glyph from finished contours (empty contours give an empty glyph).
+fn glyph_from_contours(contours: Vec<Vec<Pt>>) -> BuiltGlyph {
     if contours.is_empty() {
-        return Ok(BuiltGlyph { glyph: Glyph::Empty, bounds: None, points: 0, contours: 0 });
+        return BuiltGlyph { glyph: Glyph::Empty, bounds: None, points: 0, contours: 0 };
     }
     let overlaps = has_overlap(&contours);
     let points = contours.iter().map(Vec::len).sum();
@@ -336,7 +365,7 @@ fn convert_glyph(outline: &BezPath, tol: f64, name: &str) -> Result<BuiltGlyph> 
     simple.recompute_bounding_box();
     let b = simple.bbox;
     let bounds = Some(GlyphBounds { x_min: b.x_min, y_min: b.y_min, x_max: b.x_max, y_max: b.y_max });
-    Ok(BuiltGlyph { glyph: Glyph::Simple(simple), bounds, points, contours: n_contours })
+    BuiltGlyph { glyph: Glyph::Simple(simple), bounds, points, contours: n_contours }
 }
 
 // ---------------------------------------------------------------------------------------------

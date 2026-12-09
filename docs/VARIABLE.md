@@ -50,9 +50,27 @@ static instances both read, so they agree:
 
 `instance_font` uses `WeightTuning::design_t`: the user weight is snapped to the `F2Dot14` grid, run through the same
 `avar` points, snapped again and used as the share between the two bracketing masters. A static instance at weight `w`
-is therefore the variable font pinned at `w` (outlines within 1.3 units, advances and kerning equal, underline equal),
-not only at the masters. Advances at the half-unit (a real tie) can differ by one unit between engines because each rounds
-its own way.
+is therefore the variable font pinned at `w`, not only at the masters. Advances at the half-unit (a real tie) can differ
+by one unit between engines because each rounds its own way.
+
+### Static TrueType instances are evaluated from the variable font's masters
+
+The cubic to quadratic conversion is data dependent (piece count, control points, implied on-curve points), so a static
+font converted on its own would not have the variable font's point structure, and on a flat curve half a unit of
+difference becomes a large horizontal offset. The static TrueType (`.ttf`, `.woff`, `.woff2`, `.eot`) of a multi-weight
+family is therefore never converted again: `build_weights` converts every glyph of every master once
+(`QuadMasters::convert`, the conversion below), writes the variable font from it
+(`build_variable_ttf_with_quads`), and `build_ttf_instance` writes each static instance from the same points: master
+`a` plus `t` times (master `b` minus `a`), rounded to whole units, at the share `t` of `instance_bracket`. At a master
+the points are that master's quadratic points; between two masters they are what an engine computes for the variable
+font, to within the half unit of the rounding. No on-curve point is dropped, so the point count, the on/off pattern and
+the contour ends equal the variable font's, for every glyph of every font type. A glyph whose masters cannot be paired
+(different contours or segments: an error for the variable font) is converted from the instance's own outline, only
+when no variable font is built. `usWinAscent/Descent` come from the same points (`QuadMasters::win_extent`).
+
+The static OpenType/CFF files (`.otf`) keep the cubic outlines interpolated at the same share: they stay the true
+design, and differ from the variable font only by its quadratic approximation (at most about 1.1 units measured on the
+corpus, tolerance 0.5 per piece).
 
 ## Compatible quadratic conversion
 
@@ -139,7 +157,8 @@ instancer, HarfBuzz (`hb-shape`) and OTS:
 * the stem of the variable font pinned every 50 weight units follows the calibration curve between the named weights
   (error 0.00% between named weights; 0.3 to 0.7% against the absolute calibration of a synthesized family);
 * every named weight: the pinned variable font and the static file have the same advances, outlines within 1.5 units
-  (Hausdorff over the first glyphs), `OS/2`, `hhea`, `post` underline / strikeout, bold bits and names;
+  (Hausdorff over the first glyphs), the same point structure in every glyph and coordinates equal to the pinned font's
+  within the rounding (half a unit), `OS/2`, `hhea`, `post` underline / strikeout, bold bits and names;
 * `hhea`, `OS/2` typo and win metrics and `sxHeight` / `sCapHeight` are identical in every static font and the variable
   font; `H` and `x` do not change height with the weight;
 * HarfBuzz advances: the variable font at the named weights equals the static font, at in-between weights equals the

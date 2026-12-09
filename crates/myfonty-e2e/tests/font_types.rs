@@ -69,6 +69,20 @@ fn check_fixture(p: &Project, ty: FontType, detect: bool) -> (myfonty_core::Weig
     let cfg = config(p, ty, detect);
     let plan = myfonty_core::plan_weights(&cfg, &NullSink).unwrap();
     let report = build(&cfg);
+    // `MYFONTY_KEEP=/some/dir` keeps a copy of every built fixture for manual inspection
+    if let Some(keep) = std::env::var_os("MYFONTY_KEEP") {
+        let to = Path::new(&keep).join(ty.name());
+        let _ = std::fs::remove_dir_all(&to);
+        std::fs::create_dir_all(&to).unwrap();
+        for e in std::fs::read_dir(&report.output_dir).unwrap().flatten() {
+            let _ = std::fs::copy(e.path(), to.join(e.file_name()));
+        }
+        let svgs = to.join("input");
+        std::fs::create_dir_all(&svgs).unwrap();
+        for e in std::fs::read_dir(&cfg.input.dir).unwrap().flatten() {
+            let _ = std::fs::copy(e.path(), svgs.join(e.file_name()));
+        }
+    }
     all_clean(&report);
     let weights: Vec<(&str, u16)> = report.weights.iter().map(|w| (w.name.as_str(), w.weight)).collect();
     if let Some(py) = require_python() {

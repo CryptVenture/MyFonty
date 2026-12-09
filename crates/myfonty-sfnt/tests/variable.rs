@@ -11,7 +11,10 @@ use myfonty_model::{
     Axis, Font, FontMetrics, FontNames, Glyph, GlyphKind, Instance, KernPair, Master, MasterGlyph, Severity,
     StyleConfig, Variation,
 };
-use myfonty_sfnt::{build_otf, build_ttf, build_variable_ttf, compatible_master_points, validate};
+use myfonty_sfnt::{
+    QuadMasters, build_otf, build_ttf, build_ttf_instance, build_variable_ttf, build_variable_ttf_with_quads,
+    compatible_master_points, validate,
+};
 use read_fonts::{
     FontRef, TableProvider,
     tables::{
@@ -807,6 +810,67 @@ fn point_counts_are_identical_in_every_master() {
             assert_eq!(s.num_points(), masters[0][gid].len(), "{}", g.name);
         } else {
             assert!(masters[0][gid].is_empty(), "{}", g.name);
+        }
+    }
+}
+
+/// The points of every glyph record of a static TrueType font, `(x, y, on_curve)` per glyph.
+fn glyf_points(data: &[u8]) -> Vec<Vec<(i32, i32, bool)>> {
+    let f = FontRef::new(data).unwrap();
+    let glyf = f.glyf().unwrap();
+    let loca = f.loca(f.head().unwrap().index_to_loc_format() == 1).unwrap();
+    (0..f.maxp().unwrap().num_glyphs() as u32)
+        .map(|gid| match loca.get_glyf(GlyphId::new(gid), &glyf).unwrap() {
+            Some(read_fonts::tables::glyf::Glyph::Simple(s)) => {
+                s.points().map(|p| (i32::from(p.x), i32::from(p.y), p.on_curve)).collect()
+            }
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_static_instance_is_the_variable_font_at_that_weight_point_for_point() {
+    let font = three_master();
+    let quads = QuadMasters::convert(&font, 0.5).unwrap();
+    assert!(quads.first_error().is_none());
+    let (vf, _) = build_variable_ttf_with_quads(&font, &quads).unwrap();
+    assert_eq!(vf, build_variable_ttf(&font, 0.5).unwrap(), "both entry points write the same font");
+    let vf_font = FontRef::new(&vf).unwrap();
+    let points = compatible_master_points(&font, 0.5).unwrap();
+    let mut inst = font.clone();
+    inst.variation = None;
+    // master order: default (400) = 0, then 300 = 1, 900 = 2.
+    // At a master the static glyphs are that master's quads, exactly (not a re-conversion).
+    for (m, bracket) in [(0usize, (0usize, 2usize, 0.0)), (1, (1, 0, 0.0)), (2, (0, 2, 1.0))] {
+        let st = build_ttf_instance(&inst, 0.5, None, &quads, bracket).unwrap();
+        let got = glyf_points(&st);
+        for (gid, g) in font.glyphs.iter().enumerate() {
+            assert_eq!(got[gid], points[m][gid], "master {m}, glyph {}", g.name);
+        }
+        assert!(problems(&st).is_empty(), "{:?}", problems(&st));
+    }
+    // Between masters: the variable font's own interpolation, within the rounding of whole units.
+    for (w, bracket) in [(350.0f32, (1usize, 0usize, 0.5)), (650.0, (0, 2, 0.5)), (500.0, (0, 2, 0.2))] {
+        let st = build_ttf_instance(&inst, 0.5, None, &quads, bracket).unwrap();
+        let got = glyf_points(&st);
+        let sf = FontRef::new(&st).unwrap();
+        for (gid, g) in font.glyphs.iter().enumerate() {
+            assert_eq!(got[gid].len(), points[0][gid].len(), "point count of {} at {w}", g.name);
+            let (a, b) = (outline_at(&vf_font, gid as u32, w), outline_at(&sf, gid as u32, 400.0));
+            let (ea, eb) = (a.elements(), b.elements());
+            assert_eq!(ea.len(), eb.len(), "{} at {w}", g.name);
+            let pts = |e: &PathEl| match *e {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => vec![p],
+                PathEl::QuadTo(c, p) => vec![c, p],
+                PathEl::CurveTo(c, d, p) => vec![c, d, p],
+                PathEl::ClosePath => vec![],
+            };
+            for (x, y) in ea.iter().zip(eb) {
+                for (p, q) in pts(x).into_iter().zip(pts(y)) {
+                    assert!((p - q).hypot() <= 0.71, "{} at {w}: {p:?} vs {q:?}", g.name);
+                }
+            }
         }
     }
 }

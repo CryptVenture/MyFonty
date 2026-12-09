@@ -609,10 +609,17 @@ fn build_weights(
     // One line box for the whole family: the variable font's extent when it is built, else the
     // control boxes of every master.
     let mut win: Option<(i32, i32)> = None;
+    // The masters as quadratic contours with one point structure per glyph. The variable font is
+    // made of them and every static TrueType instance is evaluated from them, so a static weight is
+    // the variable font at that weight, point for point. Glyphs whose masters cannot be paired are an
+    // error for the variable font; the static instances convert those from their own outline.
+    let quads = (cfg.variable.enabled || (cfg.variable.static_instances && encode::needs_ttf(formats)))
+        .then(|| weights_api::quad_masters(font, tolerance))
+        .transpose()?;
 
-    if cfg.variable.enabled {
+    if let (true, Some(quads)) = (cfg.variable.enabled, quads.as_ref()) {
         progress(sink, Stage::Build, 0, steps.max(1), "Building the variable font");
-        let (vf, vf_win) = weights_api::build_variable_ttf(font, tolerance)?;
+        let (vf, vf_win) = weights_api::build_variable_ttf(font, quads)?;
         win = Some(vf_win);
         let vf_stem = if italic { format!("{prefix}-Italic-VF") } else { format!("{prefix}-VF") };
         diagnostics.extend(encode::validate_bytes(&vf, Some(&format!("{vf_stem}.ttf"))));
@@ -639,7 +646,8 @@ fn build_weights(
         }
     }
 
-    let win = win.or_else(|| myfonty_sfnt::family_win_extent(font));
+    let win =
+        win.or_else(|| quads.as_ref().map(|q| q.win_extent(font))).or_else(|| myfonty_sfnt::family_win_extent(font));
     if cfg.variable.static_instances {
         let done = std::sync::atomic::AtomicUsize::new(usize::from(cfg.variable.enabled));
         let built: Vec<Result<(Vec<FontFile>, Vec<Diagnostic>)>> = instances
@@ -650,7 +658,11 @@ fn build_weights(
                 let style = if italic { italic_style_name(name) } else { name.clone() };
                 let inst = weights_api::instance_font(font, &style, *weight)?;
                 let stem = font.file_basename(Some(&format!("{prefix}-{style}")));
-                let sfnts = encode::build_sfnts_with_extent(&inst, cfg, win)?;
+                let from = match quads.as_ref() {
+                    Some(q) => Some((q, weights_api::instance_bracket(font, *weight)?)),
+                    None => None,
+                };
+                let sfnts = encode::build_sfnts_with_extent(&inst, cfg, win, from)?;
                 let diags = encode::validate_sfnts(&sfnts, Some(&stem));
                 let w = weight.round().clamp(0.0, f32::from(u16::MAX)) as u16;
                 let out = encode::encode_formats(&inst, formats, &sfnts)?

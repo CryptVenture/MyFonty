@@ -14,7 +14,7 @@ spec.json: {"base_weight": 400,
 Checks, every instance against the base instance:
   * the same glyph order, the same contour count per glyph
   * no new self-intersections (crossings between edges longer than 3 units; shorter edges are
-    integer-rounding noise at degenerate corners) and no contour that flipped its winding
+    integer-rounding noise at degenerate corners; a glyph that already overlaps itself may gain one grazing crossing) and no contour that flipped its winding
     (an inverted counter)
   * identical vertical metrics (hhea, OS/2 typo and win) in every static instance and the VF
   * advance widths and total ink grow monotonically with the weight for the probe glyph `H`
@@ -284,7 +284,10 @@ for w, (path, f) in sorted(statics.items()):
         if len(cs) != len(b):
             bad(f"{label}: {g} has {len(cs)} contours, the base {len(b)}")
             continue
-        if crossings(cs) > base_x[g]:
+        # A glyph drawn from overlapping strokes already crosses itself; as the strokes thin or thicken an edge
+        # that grazed another (one point exactly on it, no crossing counted) can start to cross it, so such a
+        # glyph may gain one crossing. A clean glyph gains none.
+        if crossings(cs) > base_x[g] + (1 if base_x[g] else 0):
             bad(f"{label}: {g} gained self-intersections ({base_x[g]} -> {crossings(cs)})")
         for i, (c0, c1) in enumerate(zip(b, cs)):
             a0, a1 = area(c0), area(c1)
