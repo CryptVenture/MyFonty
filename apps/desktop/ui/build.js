@@ -50,10 +50,23 @@ async function refreshAdvice() {
 const scheduleAdvice = debounce(refreshAdvice, 200);
 const warningCount = () => state.advice.filter((d) => d.severity === 'warning').length;
 
+/** A bare folder project has no output folder anybody chose: ask once, before the first build. */
+async function chooseOutputFolder() {
+  const c = state.cfg;
+  if (state.suggestedOutput == null || c.output.dir !== state.suggestedOutput) { state.suggestedOutput = null; return true; }
+  const dir = await pickFolder('Choose where to save the font files', c.input.dir).catch(() => null);
+  if (!dir) { toast('Pick an output folder to build. Nothing was written.', 'info', 4000); return false; }
+  state.suggestedOutput = null;
+  if (dir !== c.output.dir) { c.output.dir = dir; ctx.edited('config', 'output.dir'); }
+  renderSummary();
+  return true;
+}
+
 export async function runBuild() {
   const b = state.build;
   if (b.running || !state.cfg) return;
   if (!state.cfg.output.formats.length) { toast('Choose at least one output format first.', 'error'); ctx.openSettings('output'); return; }
+  if (!(await chooseOutputFolder())) return;
   const warnings = warningCount();
   if (warnings) toast(`Building with ${warnings} metadata warning${warnings === 1 ? '' : 's'}. See the Metadata review.`, 'warning', 5000);
   ctx.goto('build');

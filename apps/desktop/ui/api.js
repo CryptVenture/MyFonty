@@ -24,7 +24,7 @@ export const updateProjectVersion = (path, version) => call('update_project_vers
 export const validateFont = (path) => call('validate_font', { path });
 export const readFontBytes = (path) => call('read_font_bytes', { path });
 export const reveal = (path) => call('reveal_in_file_manager', { path });
-export const pickFolder = (title) => call('pick_folder', { title: title ?? null });
+export const pickFolder = (title, start) => call('pick_folder', { title: title ?? null, start: start ?? null });
 export const pickProjectFile = () => call('pick_project_file');
 export const pickSaveProject = (directory, fileName) => call('pick_save_project', { directory: directory ?? null, fileName: fileName ?? null });
 export const setDocumentState = (title, dirty) => call('set_document_state', { title, dirty });

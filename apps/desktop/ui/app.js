@@ -97,6 +97,7 @@ function loadInfo(info, kind, rememberPath) {
   state.cfg = info.config;
   state.name = info.name;
   state.projectPath = info.project_path;
+  state.suggestedOutput = info.project_path ? null : info.config.output.dir;
   state.dirty = false;
   state.preview = null; state.previewError = null; state.scan = null; state.scanError = null;
   state.selected = null;

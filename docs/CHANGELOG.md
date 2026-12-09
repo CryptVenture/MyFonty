@@ -14,6 +14,9 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 
 ### Added
 
+- Desktop: the first build of a bare folder project asks for an output folder in a native dialog instead of
+  silently writing `<input>/dist` (saved projects and an already changed output folder are not asked again).
+
 - Spacing and kerning settings (`[spacing]`, `[[kerning]]`, per-glyph `lsb` / `rsb`; see `docs/CONFIG.md` and
   `docs/SPACING.md`): optical side bearings (`mode = "auto"`), looseness, depth and tracking, automatic pair
   kerning with threshold and limit, and manual pairs. `format_version` stays `1` (the keys are optional);

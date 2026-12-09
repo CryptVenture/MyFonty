@@ -168,11 +168,15 @@ fn reveal_in_file_manager(app: AppHandle, state: State<'_, AppState>, path: Stri
 }
 
 #[tauri::command]
-async fn pick_folder(app: AppHandle, title: Option<String>) -> Option<String> {
+async fn pick_folder(app: AppHandle, title: Option<String>, start: Option<String>) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut d = app.dialog().file();
         if let Some(t) = title {
             d = d.set_title(t);
+        }
+        // Only a hint for where the dialog opens; it grants nothing.
+        if let Some(s) = start.map(std::path::PathBuf::from).filter(|p| p.is_dir()) {
+            d = d.set_directory(s);
         }
         let dir = d.blocking_pick_folder().and_then(|p| p.into_path().ok())?;
         // A folder the user picked in the native dialog may be shown in the file manager.

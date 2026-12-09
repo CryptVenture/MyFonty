@@ -48,7 +48,7 @@ apps/desktop/
 | Command | Delegates to |
 |---|---|
 | `get_default_config` | `Config::default()` |
-| `open_folder(dir)` | `myfonty.toml` (else `myfonty.json`) in the folder if present (`core::load_config`), else fresh config (family = folder name, output `<dir>/dist`) |
+| `open_folder(dir)` | `myfonty.toml` (else `myfonty.json`) in the folder if present (`core::load_config`), else fresh config (family = folder name, suggested output `<dir>/dist`). A bare folder has no output folder anyone chose, so the first **Build** opens a native folder dialog (starting in the input folder); cancelling builds nothing. Opened project files, and any output folder changed in the app, are not asked again |
 | `load_config_file(path)` / `save_config_file(path, config)` | `core::load_config` (`.toml`, `.json`, `.myfonty` only) / `core::save_config` (format by extension, in-folder paths relative, atomic); saving is limited to a project file that was opened or chosen in the save dialog |
 | `metadata_advice(config)` | `core::metadata_advice` (`MF050`-`MF059`), called on every edit for the Build view's live chips |
 | `update_project_version(path, version)` | `core::update_project_version`: writes only `names.version` (TOML edited in place); same save restriction |

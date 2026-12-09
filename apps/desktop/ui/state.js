@@ -3,6 +3,7 @@ export const state = {
   defaults: null,        // Config from the backend (used only for "reset to default")
   cfg: null,             // Config exactly as the model defines it (sent back verbatim)
   name: '',
+  suggestedOutput: null, // default output folder nobody chose yet (a bare folder project); null once chosen or saved
   projectPath: null,     // project file (.toml / .json / .myfonty) or null for an unsaved folder project
   dirty: false,
   view: 'welcome',       // welcome | glyphs | settings | build | test
