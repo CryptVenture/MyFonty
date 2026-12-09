@@ -180,3 +180,73 @@ fn builds_are_deterministic() {
         assert!(bytes(ty) == bytes(ty), "{} differs between two builds", ty.name());
     }
 }
+
+/// The full-alphabet sans (WebVentures-like: every letter, digit and mark drawn with plain strokes)
+/// in every automatic weight: tops and bottoms on a height line stay within 2 units of the base,
+/// bar centres within 3, no counter closes, no new self-intersection, and no glyph gets narrower
+/// when it gets heavier. `geometry_check.py` measures all of it on the built statics.
+#[test]
+fn regular_sans_keeps_heights_bars_counters_and_widths_in_every_weight() {
+    let Some(py) = require_python() else { return };
+    let p = Project::empty();
+    typefixtures::write_regular_sans(&p.input);
+    let mut cfg = p.config("dist");
+    cfg.names.family = "TypeFix".into();
+    cfg.output.formats = [Format::Ttf, Format::Otf, Format::Woff, Format::Woff2].into();
+    cfg.synthesis.auto_weights = true;
+    cfg.synthesis.detect_weight = true;
+    let plan = myfonty_core::plan_weights(&cfg, &NullSink).unwrap();
+    let report = build(&cfg);
+    all_clean(&report);
+    assert!(report.weights.len() >= 3, "{:?}", report.weights);
+    let spec = serde_json::json!({
+        "base_weight": plan.base_weight,
+        "height_tolerance": 2.0,
+        "bar_tolerance": 3.0,
+    });
+    run_python(&py, "geometry_check.py", &report.output_dir, &spec);
+}
+
+/// A glyph of overlapping contours (two bowls, a counter and a bar drawn with relative moves) in a
+/// full family: every weight must store it with the same segments or the variable font cannot be
+/// built. The exact regression of a rounded sans `oe` (a closing line 1e-14 short of its start, "master
+/// `Black` does not have the same contours and segments as the default master") is pinned by the unit
+/// test `overlapping_contours_keep_their_structure_when_stored` in `synth.rs`.
+#[test]
+fn overlapping_contours_with_a_closing_gap_build_in_every_weight() {
+    let p = Project::empty();
+    typefixtures::write_regular_sans(&p.input);
+    // two overlapping bowls, a counter and a bar
+    let k = 0.5523;
+    let bowl = |cx: f64, rx: f64| {
+        let (cy, ry) = (50.0, 30.0);
+        format!(
+            "M{x0} {cy}C{x0} {a} {b} {y0} {cx} {y0}C{c} {y0} {x1} {a} {x1} {cy}C{x1} {d} {c} {y1} {cx} {y1}C{b} {y1} {x0} {d} {x0} {cy}Z",
+            x0 = cx - rx,
+            x1 = cx + rx,
+            y0 = cy - ry,
+            y1 = cy + ry,
+            a = cy - k * ry,
+            d = cy + k * ry,
+            b = cx - k * rx,
+            c = cx + k * rx,
+        )
+    };
+    let hole = "M32 50C32 40 38 36 44 36C50 36 56 40 56 50C56 60 50 64 44 64C38 64 32 60 32 50Z";
+    // drawn with relative moves, so that the sums are not exact: the last `v` ends 1.4e-14 off its start
+    let bar = "M10.1 40.2h80.3v10.7h-80.3v-10.7Z";
+    let d = format!("{} {} {hole} {bar}", bowl(36.0, 28.0), bowl(66.0, 28.0));
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path fill=\"#000\" d=\"{d}\"/></svg>\n"
+    );
+    std::fs::write(p.input.join("U+0153.svg"), svg).unwrap();
+    let mut cfg = p.config("dist");
+    cfg.names.family = "TypeFix".into();
+    cfg.output.formats = [Format::Ttf].into();
+    cfg.synthesis.auto_weights = true;
+    cfg.synthesis.detect_weight = true;
+    let report = build(&cfg);
+    assert!(report.weights.len() >= 3, "{:?}", report.weights);
+    assert!(report.artifacts.iter().any(|a| a.variable), "no variable font was built");
+    all_clean(&report);
+}

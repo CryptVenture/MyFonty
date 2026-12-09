@@ -392,10 +392,25 @@ fn proper_cross(p: Point, q: Point, r: Point, s: Point) -> bool {
     d1 * d2 < -1e-9 && d3 * d4 < -1e-9
 }
 
+/// Two crossing segments, each `(contour, segment)`.
+type Crossing = ((usize, usize), (usize, usize));
+
+/// The edges one contour's rays can meet and their indices in the full edge list.
+type Visible = (Vec<(Point, Point)>, Vec<usize>);
+
+/// A crossing between two contours of the same winding that already overlapped in the base is no
+/// damage: under the non-zero rule they are one shape, and growing them moves the junction (a stroke
+/// letter's arch and stem, a plus drawn as two bars). Crossings with a counter, or between pieces
+/// that did not touch (a stencil's bridges, an `i` and its dot) still are.
+fn merges_overlap(k: &Crossing, base: &[Crossing], winding: &[f64]) -> bool {
+    let (a, b) = (k.0.0, k.1.0);
+    a != b && winding[a] == winding[b] && base.iter().any(|c| (c.0.0 == a && c.1.0 == b) || (c.0.0 == b && c.1.0 == a))
+}
+
 /// Pairs of segments `((c1, s1), (c2, s2))` (ordered) whose flattened edges properly cross.
-fn crossings(flat: &Flat) -> Vec<((usize, usize), (usize, usize))> {
+fn crossings(flat: &Flat) -> Vec<Crossing> {
     let n = flat.edges.len();
-    let mut out: Vec<((usize, usize), (usize, usize))> = Vec::new();
+    let mut out: Vec<Crossing> = Vec::new();
     if n > MAX_COLLISION_EDGES {
         return out;
     }
@@ -634,11 +649,38 @@ fn node_limits(work: &[Work<'_>], flat: &Flat, lv: &Levels, s: f64) -> Vec<Vec<(
     // The stretched space is `1/s` times taller than the glyph: look that much further.
     let reach = 2.0 * lv.upem / s.max(0.05);
     let wedge_gap = WEDGE_GAP_EM * lv.upem;
+    // Contours of one winding that overlap (the strokes of a letter built from strokes, a plus drawn
+    // as two bars) are one shape under the non-zero rule: the rays of one of them pass through the
+    // other, which is neither a counter ahead nor a stem wall behind.
+    let owned: Vec<Contour> = work.iter().map(|w| w.c.clone()).collect();
+    let winding: Vec<f64> = owned.iter().map(|c| c.area().signum()).collect();
+    let coarse = crossings(&flatten_all(&owned, 0.4));
+    let partner = |a: usize, b: usize| {
+        a != b
+            && winding[a] == winding[b]
+            && coarse.iter().any(|c| (c.0.0 == a && c.1.0 == b) || (c.0.0 == b && c.1.0 == a))
+    };
+    // Per contour: the edges its rays can meet (`None` = all of them) and their index in `flat`.
+    let visible: Vec<Option<Visible>> = (0..work.len())
+        .map(|ci| {
+            if !(0..work.len()).any(|o| partner(ci, o)) {
+                return None;
+            }
+            let keep: Vec<usize> = (0..flat.edges.len()).filter(|&k| !partner(ci, flat.owner[k].0)).collect();
+            Some((keep.iter().map(|&k| flat.edges[k]).collect(), keep))
+        })
+        .collect();
     // `origin` = (contour, the segments the point sits on).
     let limit_at = |pt: Point, dir_out: Vec2, origin: (usize, [usize; 2], usize)| -> (f64, f64) {
         // dir_out: outward unit direction (towards empty space).
         let real = Vec2::new(dir_out.x, dir_out.y * s).hypot().max(1e-3);
-        let pos = match ray_hit_edge(pt + dir_out * RAY_START, dir_out, &flat.edges, reach) {
+        let (edges, map): (&[(Point, Point)], Option<&[usize]>) = match &visible[origin.0] {
+            Some((e, m)) => (e, Some(m)),
+            None => (&flat.edges, None),
+        };
+        let pos = match ray_hit_edge(pt + dir_out * RAY_START, dir_out, edges, reach)
+            .map(|(g, k)| (g, map.map_or(k, |m| m[k])))
+        {
             // A narrow gap between a segment and its own near neighbours is the notch of a corner
             // (the inside of the vertex of `V`, `w`, `N`), which only moves as the strokes grow: it is
             // not an opening to keep, and the crossing test protects against real collisions.
@@ -663,7 +705,7 @@ fn node_limits(work: &[Work<'_>], flat: &Flat, lv: &Levels, s: f64) -> Vec<Vec<(
             }
             None => f64::INFINITY,
         };
-        let neg = match ray_hit(pt - dir_out * RAY_START, -dir_out, &flat.edges, reach) {
+        let neg = match ray_hit(pt - dir_out * RAY_START, -dir_out, edges, reach) {
             Some(t) => {
                 // Keep at least THIN_FRACTION of the local thickness's complement, and never thin
                 // a stroke below the hairline floor.
@@ -829,10 +871,14 @@ fn grow_once(base: &[Contour], p: &GrowParams, lv: &Levels) -> (Grown, f64) {
             .collect()
     };
     let base_cross = crossings(&flat);
+    let winding: Vec<f64> = tc.iter().map(|c| c.area().signum()).collect();
     let mut grown = build(&factor);
     for pass in 0..MAX_COLLISION_PASSES {
         let gflat = flatten_all(&grown, 0.4);
-        let new: Vec<_> = crossings(&gflat).into_iter().filter(|k| !base_cross.contains(k)).collect();
+        let new: Vec<_> = crossings(&gflat)
+            .into_iter()
+            .filter(|k| !base_cross.contains(k) && !merges_overlap(k, &base_cross, &winding))
+            .collect();
         if new.is_empty() {
             break;
         }
@@ -916,16 +962,17 @@ mod tests {
         cs.iter().map(Contour::bbox).reduce(|a, b| a.union(b)).unwrap()
     }
 
-    /// A glyph made of overlapping drawn contours, as `oe` of a rounded sans is: two ellipses and a
-    /// bar that touch. The last line of the outer contour misses its start by rounding noise in the
-    /// drawing; snapped to the output grid the grown copy must still store with the same number of
-    /// segments as the base, at every growth, or the variable font cannot be built.
+    /// A glyph of overlapping drawn contours (two bowls and a bar) drawn with relative moves, whose
+    /// sums are not exact: the bar's last line ends 1.4e-14 off its start. Snapped to the output grid
+    /// the grown copy must still store with the same number of segments as the base, at every
+    /// growth, or the variable font cannot be built (the failure of a rounded sans `oe`).
     #[test]
     fn overlapping_contours_keep_their_structure_when_stored() {
-        let d = "M106.56,61.78c1.12,7.36,4.13,15.28,10.11,18.96,12.89,7.92,27.83,5.79,39.36-3.19,4.66-3.63,12.46-2.1,15.15,2.17,3.01,4.75,1.62,12.13-3.47,15.88-23.01,16.99-55.84,14.68-75.43-6.84-22.45,25.39-60.66,24.04-81.67-1.7-13.85-19.88-14.17-45.22-.76-65.66,20.75-26.71,60.74-28.41,83.39-3.92,17.84-21.03,50-23.59,69.92-4.92,10.74,10.07,14.27,24.53,14.53,38.73-1.04,6.24-5.42,10.48-11.41,10.48h-59.72ZM151.49,43.72c-.2-6.02-3.15-13.78-7.46-17.44-5.1-4.33-13.33-5.61-19.5-4.05-10.29,2.6-16.39,11-18.18,21.6L151.49,43.72ZM71.84,76.5c10.13-12.18,10.98-29.18,3.51-41.89-5.2-8.84-14.49-12.43-24.26-11.67-7.43.57-15.8,5.87-19.85,14.09-10.11,20.5,1.05,45.34,17.95,47.29C57.56,85.28,66.18,83.3,71.84,76.5Z";
+        let d = "M10.1 40.2h80.3v10.7h-80.3v-10.7ZM20 50a25 25 0 1 0 50 0a25 25 0 1 0-50 0ZM50 50a25 25 0 1 0 50 0a25 25 0 1 0-50 0Z";
         let mut path = BezPath::from_svg(d).unwrap();
         path.apply_affine(kurbo::Affine::new([5.0, 0.0, 0.0, -5.0, 0.0, 535.0]));
         let base = geom::contours_of(&path);
+        assert!(base[0].node(base[0].len() - 1) != base[0].start, "the drawing has a closing gap");
         for keep in [false, true] {
             for g in [-30.0, -15.0, 10.0, 20.0, 30.0, 40.0, 60.0, 80.0] {
                 for contrast in [0.0, 0.1, 0.3] {
@@ -985,6 +1032,21 @@ mod tests {
             assert!(!out.held, "g={g}");
             assert!(same_when_stored(&base, &out.contours), "g={g}");
         }
+    }
+
+    /// A `T` drawn as two overlapping bars (how stroke artwork arrives): both bars grow fully, the
+    /// junction is no counter and no collision.
+    #[test]
+    fn overlapping_strokes_grow_as_one_shape() {
+        let bar = rect(300.0, 0.0, 380.0, 600.0);
+        let top = rect(100.0, 520.0, 580.0, 600.0);
+        let g = grow_glyph(&[bar, top], &params(20.0), &lv());
+        assert!(!g.held && g.coverage > 0.98, "coverage {}", g.coverage);
+        let b = bb(&g.contours);
+        assert!((b.x0 - 80.0).abs() < 0.6 && (b.x1 - 600.0).abs() < 0.6, "{b:?}");
+        let thin =
+            grow_glyph(&[rect(300.0, 0.0, 380.0, 600.0), rect(100.0, 520.0, 580.0, 600.0)], &params(-20.0), &lv());
+        assert!(!thin.held && thin.coverage > 0.98, "thin coverage {}", thin.coverage);
     }
 
     #[test]
