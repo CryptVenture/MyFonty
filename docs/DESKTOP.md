@@ -17,7 +17,8 @@ apps/desktop/
     index.html app.css app.js     shell, routing, project lifecycle
     schema.js                     THE table settings forms are generated from (labels, ranges, help)
     settings.js glyphs.js build.js tester.js welcome.js   views
-    api.js state.js ui.js glyphart.js diagnostics.js      thin helpers
+    api.js state.js ui.js glyphart.js diagnostics.js fontstack.js   thin helpers
+    tests/*.test.mjs              `node --test ui/tests/*.test.mjs` (pure helpers only)
     dev/mock.js                   browser-only fake backend (never used inside the app)
 ```
 
@@ -36,7 +37,10 @@ apps/desktop/
   step list. Only one build runs at a time (`busy` error otherwise).
 * After a build the TTF/OTF/WOFF2/WOFF bytes are read with `read_font_bytes` (extension allow-list,
   64 MiB cap, canonicalised path that must be inside a build output folder) into `new FontFace(...)`
-  for the live tester.
+  for the live tester. The tester sets `font-family` from the name it passed to `new FontFace`
+  (`ui/fontstack.js`), never from `face.family`: WebKit returns that getter already quoted, so quoting it
+  again made the declaration invalid and the sample text silently used the system font. The status line
+  under the sample chips reads `Loaded <file> (<size>)` (or the error).
 
 ## Commands
 

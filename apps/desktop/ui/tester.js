@@ -1,6 +1,7 @@
 // Live tester: loads a freshly built font into a FontFace and renders editable sample text.
 import { state, on } from './state.js';
-import { h, joinPath, toast } from './ui.js';
+import { fontStack } from './fontstack.js';
+import { h, joinPath, toast, fmtBytes } from './ui.js';
 import { SAMPLES } from './schema.js';
 import { readFontBytes, asError } from './api.js';
 
@@ -9,6 +10,7 @@ let root;
 const el = {};
 let seq = 0;
 let face = null;
+let familyName = null; // the name we gave `new FontFace` (the face's own getter comes back quoted from WebKit, so it is never used)
 let loadedPath = null;
 const PREFER = ['ttf', 'otf', 'woff2', 'woff'];
 
@@ -25,7 +27,7 @@ export function mountTester(container, context) {
 export function showTester() { render(); }
 
 function dropFace() {
-  if (face) { document.fonts.delete(face); face = null; }
+  if (face) { document.fonts.delete(face); face = null; familyName = null; }
 }
 
 const fontArtifacts = () => (state.build.report?.artifacts ?? []).filter((a) => a.format && PREFER.includes(a.format)).sort((a, b) => PREFER.indexOf(a.format) - PREFER.indexOf(b.format));
@@ -47,7 +49,7 @@ function render() {
     oninput: (e) => { state.tester.size = Number(e.target.value); applySize(); } });
   el.sizeOut = h('output', { for: 'tester-size', class: 'mono' });
   el.fmt = h('select', { id: 'tester-fmt', 'aria-label': 'Font file', onchange: () => load(arts.find((a) => a.file_name === el.fmt.value)) }, arts.map((a) => h('option', { value: a.file_name, text: `${a.format.toUpperCase()} · ${a.file_name}` })));
-  el.status = h('p', { class: 'help err', role: 'alert' });
+  el.status = h('p', { class: 'help', role: 'status', id: 'tester-status' });
   el.samples = h('div', { class: 'chips', role: 'group', 'aria-label': 'Sample text' });
   el.cmp = h('input', { type: 'checkbox', id: 'tester-cmp', onchange: () => { el.compare.hidden = !el.cmp.checked; applySize(); } });
   root.replaceChildren(h('div', { class: 'tester-layout' }, head,
@@ -79,27 +81,41 @@ function applySize() {
   el.sizeOut.textContent = `${s} px`;
 }
 
+function setStatus(text, bad = false) {
+  el.status.textContent = text;
+  el.status.classList.toggle('err', bad);
+  el.status.setAttribute('role', bad ? 'alert' : 'status');
+}
+
+/** Point the sample text (and nothing else) at the loaded face. */
+function useFace(art, size = art.size) {
+  el.area.style.fontFamily = fontStack(familyName);
+  setStatus(`Loaded ${art.file_name} (${fmtBytes(size)})`);
+}
+
 async function load(art) {
   const r = state.build.report;
   const my = ++seq;
   const path = joinPath(r.output_dir, art.file_name);
-  if (path === loadedPath && face) { el.area.style.fontFamily = `"${face.family}", sans-serif`; return; }
-  el.status.textContent = '';
+  if (path === loadedPath && face) { useFace(art); return; }
+  setStatus(`Loading ${art.file_name}…`);
   try {
     const bytes = await readFontBytes(path);
     if (my !== seq) return;
-    const next = new FontFace(`MyFonty Test ${my}`, bytes);
+    const name = `MyFonty Test ${my}`;
+    const next = new FontFace(name, bytes);
     await next.load();
     if (my !== seq) return;
     dropFace();
     document.fonts.add(next);
     face = next;
+    familyName = name;
     loadedPath = path;
-    el.area.style.fontFamily = `"${next.family}", sans-serif`;
+    useFace(art, bytes.byteLength);
   } catch (e) {
     if (my !== seq) return;
     const err = asError(e);
-    el.status.textContent = `Could not load ${art.file_name}: ${err.message}`;
+    setStatus(`Could not load ${art.file_name}: ${err.message}`, true);
     toast('The font file could not be loaded for testing.', 'error');
   }
 }

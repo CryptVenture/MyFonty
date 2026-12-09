@@ -621,6 +621,18 @@ mod tests {
         assert!(cap.get("remote").is_none(), "no remote origins may use IPC");
     }
 
+    /// Regression: WebKit's `FontFace.family` is already quoted, so wrapping it in quotes again made
+    /// the whole `font-family` declaration invalid and the tester showed the system font. The
+    /// tester must build the stack from the name it registered, through `fontStack`.
+    #[test]
+    fn tester_never_requotes_face_family() {
+        let tester = include_str!("../../ui/tester.js");
+        assert!(!tester.contains(".family"), "tester.js must not read FontFace.family (WebKit quotes it)");
+        assert!(tester.contains("fontStack(familyName)"));
+        let helper = include_str!("../../ui/fontstack.js");
+        assert!(helper.contains("replace(/^\"(.*)\"$/s"), "fontStack must strip an existing pair of quotes");
+    }
+
     #[test]
     fn crate_version_matches_workspace() {
         let root: toml::Table = include_str!("../../../../Cargo.toml").parse().unwrap();
