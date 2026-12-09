@@ -200,6 +200,12 @@ measure, apply, check_sizes}`, `kerning::build`.
 
 `MF154`-`MF159` are reserved for further kerning diagnostics.
 
+## 7a. Synthesized weights
+
+A synthesized weight does not run the optical engine again: its bearings are the base's, moved per side class with
+the stem like real families do (docs/WEIGHTS.md section 4.3), and its pair kerning is recomputed on its own geometry
+(3a, 3b).
+
 ## 7b. Italics
 
 A synthesized italic is spaced again after the slant by the same engine (bearings and kerning of the sheared

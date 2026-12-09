@@ -126,6 +126,8 @@ fn slope(kind: Kind, shape: Shape4, wall: bool) -> f64 {
 const SERIF_SLOPE: f64 = -0.015;
 /// Share of the stem change by which a hyphen-sized dash grows in length (measured median 0.39).
 const BAR_GROWTH: f64 = 0.4;
+/// A bearing this small (share of the em) is a deliberate join, not a gap: it is never opened or closed.
+const JOINED_EM: f64 = 0.003;
 /// Largest bearing change per side, share of the em, in either direction.
 const MAX_SHIFT_EM: f64 = 0.03;
 
@@ -289,6 +291,10 @@ pub(crate) fn synth_bearings(
         let sides = classify_sides(&base.font.glyphs[i].outline, ch, &base.sctx);
         let change = |sb: f64, s: Option<SideClass>, own: bool| -> f64 {
             let Some(s) = s.filter(|_| !own) else { return 0.0 };
+            // glyphs that touch or overlap their neighbours on purpose (connected scripts) stay joined
+            if sb.abs() < JOINED_EM * upem {
+                return 0.0;
+            }
             let want = s.slope * d_stem * rho;
             // floor: never lose more than half of the bearing (and never push a bearing below zero)
             let min_new = if sb > 0.0 { (0.5 * sb).max(0.008 * upem).min(sb) } else { sb };
