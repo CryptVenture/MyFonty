@@ -162,9 +162,15 @@ export function groupArtifacts(report) {
   const instances = [...byInst.values()].sort((a, b) => (a.weight ?? 0) - (b.weight ?? 0) || a.name.localeCompare(b.name));
   const rest = arts.filter((a) => !a.variable && (a.instance == null || !a.format));
   const total = (list) => list.reduce((n, a) => n + a.size, 0);
+  const isItalic = (a) => a.italic === true;
   return {
     multi: variable.length > 0 || instances.length > 0,
-    variable, instances, other: rest,
+    // `variable` and each instance's `files` list the upright and the italic files together (italic ones
+    // flagged `italic: true`, listed after the upright ones), so an italic sits with its weight.
+    variable: [...variable.filter((a) => !isItalic(a)), ...variable.filter(isItalic)],
+    instances: instances.map((i) => ({ ...i, files: [...i.files.filter((a) => !isItalic(a)), ...i.files.filter(isItalic)] })),
+    other: rest,
+    hasItalic: arts.some((a) => isItalic(a) && a.format),
     variableBytes: total(variable),
     instanceBytes: total(instances.flatMap((i) => i.files)),
   };
@@ -177,7 +183,8 @@ export function weightsSummary(report) {
   const parts = [];
   if (g.variable.length) parts.push('variable font');
   if (g.instances.length) parts.push(`${g.instances.length} static style${g.instances.length === 1 ? '' : 's'}`);
-  return parts.join(' and ');
+  const text = parts.join(' and ');
+  return g.hasItalic ? `${text}, each with an italic` : text;
 }
 
 // ---- tester -------------------------------------------------------------------------------------------
@@ -195,17 +202,21 @@ const testable = (list) => list.filter((a) => PREFER.includes(a.format)).sort(by
  */
 export function testerPlan(report) {
   const g = groupArtifacts(report);
+  const up = (list) => testable(list.filter((a) => !a.italic));
+  const it = (list) => testable(list.filter((a) => a.italic));
   if (g.variable.length) {
     const ws = (report.weights ?? []).map((w) => w.weight);
     const fromInst = g.instances.map((i) => i.weight).filter(Number.isFinite);
     const all = ws.length ? ws : fromInst;
     const range = all.length ? [Math.min(...all), Math.max(...all)] : [WEIGHT_MIN, WEIGHT_MAX];
-    return { mode: 'variable', files: testable(g.variable), range, stops: report.weights ?? [] };
+    return { mode: 'variable', files: up(g.variable), italicFiles: it(g.variable), hasItalic: it(g.variable).length > 0, range, stops: report.weights ?? [] };
   }
   if (g.instances.length) {
-    return { mode: 'instances', instances: g.instances.map((i) => ({ ...i, files: testable(i.files) })).filter((i) => i.files.length) };
+    const instances = g.instances.map((i) => ({ ...i, files: up(i.files), italicFiles: it(i.files) })).filter((i) => i.files.length);
+    return { mode: 'instances', instances, hasItalic: instances.some((i) => i.italicFiles.length > 0) };
   }
-  return { mode: 'single', files: testable(report?.artifacts ?? []).filter((a) => a.format) };
+  const all = testable(report?.artifacts ?? []).filter((a) => a.format);
+  return { mode: 'single', files: all.filter((a) => !a.italic), italicFiles: all.filter((a) => a.italic), hasItalic: all.some((a) => a.italic) };
 }
 
 /** `font-variation-settings` value for the weight axis. */

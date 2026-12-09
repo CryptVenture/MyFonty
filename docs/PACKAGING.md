@@ -39,6 +39,9 @@ if `web.css` is off, no copies are made. When `web.url_prefix` is set (for examp
 packaged stylesheet has the prefix removed so its links work inside the zip (diagnostic `MF125`);
 the stylesheet in the output folder is not changed.
 
+With an italic companion ([ITALICS.md](ITALICS.md)) the italic fonts (`<Family>-Italic.ttf`, `<Family>-BoldItalic.ttf`,
+`<Family>-Italic-VF.ttf`, ...) are in `fonts/` and `web/` like the upright ones, and the README lists the italic styles.
+
 Not in the zip: the zip itself, temporary files, your input SVGs, and project files.
 
 ## Licence

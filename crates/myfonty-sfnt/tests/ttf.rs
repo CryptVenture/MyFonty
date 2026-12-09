@@ -537,3 +537,40 @@ fn glyph_records_are_four_byte_aligned() {
     }
     assert_eq!(parsed.glyf().unwrap().offset_data().len() % 4, 0);
 }
+
+/// MF147-MF149: the italic bits, the style name and the caret slope must tell the same story.
+#[test]
+fn italic_consistency_is_checked() {
+    let codes = |bytes: &[u8]| -> Vec<String> { validate(bytes).into_iter().map(|d| d.code).collect() };
+    let mut font = fixture::sample_font();
+    font.style.italic = true;
+    font.style.italic_angle = -12.0;
+    font.names.subfamily = "Italic".into();
+    let good = build_ttf(&font).unwrap();
+    assert!(!codes(&good).iter().any(|c| matches!(c.as_str(), "MF147" | "MF148" | "MF149")), "{:?}", validate(&good));
+
+    // table directory: find a table and patch a big-endian u16 inside it
+    let patch = |bytes: &[u8], tag: &[u8; 4], offset: usize, f: &dyn Fn(u16) -> u16| -> Vec<u8> {
+        let mut b = bytes.to_vec();
+        let n = u16::from_be_bytes([b[4], b[5]]) as usize;
+        for i in 0..n {
+            let e = 12 + i * 16;
+            if &b[e..e + 4] == tag {
+                let off = u32::from_be_bytes([b[e + 8], b[e + 9], b[e + 10], b[e + 11]]) as usize + offset;
+                let v = f(u16::from_be_bytes([b[off], b[off + 1]]));
+                b[off..off + 2].copy_from_slice(&v.to_be_bytes());
+                return b;
+            }
+        }
+        panic!("no {tag:?}");
+    };
+    // OS/2.fsSelection (offset 62): clear the italic bit while head.macStyle keeps it
+    let bad = patch(&good, b"OS/2", 62, &|v| v & !1);
+    assert!(codes(&bad).contains(&"MF147".to_string()), "{:?}", validate(&bad));
+    // ... and ITALIC together with REGULAR (bit 6)
+    let bad = patch(&good, b"OS/2", 62, &|v| v | 64);
+    assert!(codes(&bad).contains(&"MF148".to_string()), "{:?}", validate(&bad));
+    // hhea.caretSlopeRun (offset 20): a caret that does not lean the way the angle does
+    let bad = patch(&good, b"hhea", 20, &|_| 0);
+    assert!(codes(&bad).contains(&"MF149".to_string()), "{:?}", validate(&bad));
+}

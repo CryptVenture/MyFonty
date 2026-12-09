@@ -520,3 +520,20 @@ table.kt tbody td.num { text-align: right; }
 /* Weights: the list of automatically made weights */
 .auto-weights { display: flex; flex-wrap: wrap; gap: .35rem .5rem; list-style: none; margin: .5rem 0; padding: 0; }
 .auto-weights li { border: 1px solid var(--line, #d0d0d0); border-radius: 999px; padding: .1rem .6rem; font-size: .85rem; }
+
+/* ---- italics ------------------------------------------------------------------------------ */
+.italics-editor { display: grid; gap: 16px; margin-top: 16px; }
+.italics-editor:empty { display: none; }
+.italics-editor .banner { margin: 12px 18px 0; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.italic-coverage { display: grid; gap: 8px; margin: 4px 18px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.italic-coverage p { margin: 0; }
+.cov-line { font-size: 14px; }
+.cov-fallbacks { display: grid; gap: 4px; }
+.cov-fallbacks .lbl { font-size: 12.5px; color: var(--ink-2); }
+.italics-editor .help.err:empty { display: none; }
+.style-switch { margin-left: 8px; }
+.style-switch[hidden] { display: none; }
+.badge-drawn { background: var(--ok-soft, var(--accent-soft)); color: var(--ok, var(--accent)); }
+.badge-synth { background: var(--surface-3); color: var(--ink-2); }
+.chip-italic { background: var(--info-soft); color: var(--info); font-style: italic; }
+.art-tag { margin-left: 4px; }

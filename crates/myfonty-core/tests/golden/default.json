@@ -101,6 +101,12 @@
     "respace": true,
     "auto_weights": false
   },
+  "italic": {
+    "enabled": false,
+    "angle": 12.0,
+    "dir": null,
+    "compensate": true
+  },
   "package": {
     "enabled": false,
     "name": null,

@@ -20,44 +20,65 @@ const MAX_EMBED_BYTES: u64 = 6 * 1024 * 1024;
 
 const SAMPLE: &str = "The quick brown fox jumps over the lazy dog 0123456789";
 
+/// The upright files and the files of the italic companion (`Artifact::italic`).
+fn split(artifacts: &[Artifact]) -> (Vec<Artifact>, Vec<Artifact>) {
+    let (italic, upright): (Vec<&Artifact>, Vec<&Artifact>) = artifacts.iter().partition(|a| a.italic);
+    (upright.into_iter().cloned().collect(), italic.into_iter().cloned().collect())
+}
+
 /// Generate the specimen page. The font file chosen for embedding is read from
 /// `cfg.output.dir` (where the build has already written it); see [`specimen_with_font`] and
 /// [`specimen_embedded`] for the I/O-free variants.
 pub fn specimen(font: &Font, cfg: &Config, artifacts: &[Artifact]) -> Result<String> {
-    if !Groups::of(artifacts).is_plain() {
+    let (upright, italic) = split(artifacts);
+    let read = |a: &Artifact| std::fs::read(Path::new(&cfg.output.dir).join(&a.file_name)).ok();
+    if !Groups::of(&upright).is_plain() || !Groups::of(&italic).is_plain() {
         let files: Vec<(String, Vec<u8>)> = artifacts
             .iter()
             .filter(|a| a.format.is_some() && a.size <= MAX_EMBED_BYTES)
-            .filter_map(|a| {
-                Some((a.file_name.clone(), std::fs::read(Path::new(&cfg.output.dir).join(&a.file_name)).ok()?))
-            })
+            .filter_map(|a| Some((a.file_name.clone(), read(a)?)))
             .collect();
         let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
         return specimen_embedded(font, cfg, artifacts, &refs);
     }
-    let embedded = EMBED_ORDER.iter().find_map(|&f| {
-        let a = artifacts.iter().find(|a| a.format == Some(f) && a.size <= MAX_EMBED_BYTES)?;
-        let bytes = std::fs::read(Path::new(&cfg.output.dir).join(&a.file_name)).ok()?;
-        Some((f, bytes))
-    });
-    specimen_with_font(font, cfg, artifacts, embedded.as_ref().map(|(f, b)| (*f, b.as_slice())))
+    let best = |arts: &[Artifact]| {
+        EMBED_ORDER.iter().find_map(|&f| {
+            let a = arts.iter().find(|a| a.format == Some(f) && a.size <= MAX_EMBED_BYTES)?;
+            Some((f, read(a)?))
+        })
+    };
+    let (embedded, italic_embedded) = (best(&upright), best(&italic));
+    let italic_rule = font_face_rule(&italic, italic_embedded.as_ref().map(|(f, b)| (*f, b.as_slice())), true);
+    page(font, cfg, artifacts, Faces::Single(embedded.as_ref().map(|(f, b)| (*f, b.as_slice())), &upright), italic_rule)
 }
 
 /// Like [`specimen`] for a multi-weight family (artifacts carrying `instance` / `variable`), with
 /// the bytes of the font files supplied by the caller as `(artifact file name, bytes)`. The variable
 /// font (or, without one, each static instance) is inlined as a `data:` URI when its bytes are given
 /// and the page stays below the embedding budget; otherwise it is referenced by relative URL.
-/// A single-style build behaves like [`specimen_with_font`] with the best listed file.
+/// A single-style build behaves like [`specimen_with_font`] with the best listed file. The italic
+/// companion (`Artifact::italic`) is added the same way and switched on by an "Italic" checkbox.
 pub fn specimen_embedded(font: &Font, cfg: &Config, artifacts: &[Artifact], files: &[(&str, &[u8])]) -> Result<String> {
-    if Groups::of(artifacts).is_plain() {
-        let embed = EMBED_ORDER.iter().find_map(|&f| {
-            let a = artifacts.iter().find(|a| a.format == Some(f))?;
+    let (upright, italic) = split(artifacts);
+    let find = |arts: &[Artifact]| {
+        EMBED_ORDER.iter().find_map(|&f| {
+            let a = arts.iter().find(|a| a.format == Some(f))?;
             let bytes = files.iter().find(|(n, _)| *n == a.file_name)?.1;
             Some((f, bytes))
-        });
-        return specimen_with_font(font, cfg, artifacts, embed);
+        })
+    };
+    if Groups::of(&upright).is_plain() && Groups::of(&italic).is_plain() {
+        let italic_rule = font_face_rule(&italic, find(&italic), true);
+        return page(font, cfg, artifacts, Faces::Single(find(&upright), &upright), italic_rule);
     }
-    page(font, cfg, artifacts, Faces::Multi(multi_faces(font, artifacts, files)))
+    let mut budget = MAX_EMBED_BYTES as usize;
+    let mut rules = multi_faces(font, &upright, files, false, &mut budget);
+    let italic_rules = multi_faces(font, &italic, files, true, &mut budget);
+    // A plain upright half next to a weighted italic half (or the reverse) still needs its face.
+    if Groups::of(&upright).is_plain() {
+        rules.push_str(&font_face_rule(&upright, find(&upright), false));
+    }
+    page(font, cfg, artifacts, Faces::Multi(rules), italic_rules)
 }
 
 /// Like [`specimen`], with the font bytes to embed supplied by the caller (`None` = reference the
@@ -68,29 +89,39 @@ pub fn specimen_with_font(
     artifacts: &[Artifact],
     embed: Option<(Format, &[u8])>,
 ) -> Result<String> {
-    page(font, cfg, artifacts, Faces::Single(embed))
+    let (upright, italic) = split(artifacts);
+    let italic_rule = font_face_rule(&italic, None, true);
+    page(font, cfg, artifacts, Faces::Single(embed, &upright), italic_rule)
 }
 
 /// How the page's `mf-specimen` font is supplied.
 enum Faces<'a> {
-    /// One face (`embed` = inline bytes of the best artifact, `None` = relative URL).
-    Single(Option<(Format, &'a [u8])>),
+    /// One face (`embed` = inline bytes of the best artifact, `None` = relative URL) from the
+    /// upright artifacts.
+    Single(Option<(Format, &'a [u8])>, &'a [Artifact]),
     /// Multi-weight family: the ready-to-use `@font-face` rules.
     Multi(String),
 }
 
-/// `@font-face` rules of a multi-weight specimen: one range face for the variable font, otherwise
-/// one face per static instance. `files` supplies bytes to inline (within one shared size budget).
-fn multi_faces(font: &Font, artifacts: &[Artifact], files: &[(&str, &[u8])]) -> String {
+/// `@font-face` rules of one half of a multi-weight specimen: one range face for the variable font,
+/// otherwise one face per static instance. `files` supplies bytes to inline (within one shared size
+/// budget). Empty when `artifacts` has no multi-weight files.
+fn multi_faces(
+    font: &Font,
+    artifacts: &[Artifact],
+    files: &[(&str, &[u8])],
+    italic: bool,
+    budget: &mut usize,
+) -> String {
     let groups = Groups::of(artifacts);
-    let mut budget = MAX_EMBED_BYTES as usize;
+    let style = if italic { "italic" } else { "normal" };
     let mut pick = |arts: &[&Artifact]| -> Option<String> {
         let a = EMBED_ORDER.iter().find_map(|&f| arts.iter().find(|a| a.format == Some(f)).copied())?;
         let fmt = a.format?;
-        let bytes = files.iter().find(|(n, _)| *n == a.file_name).map(|(_, b)| *b).filter(|b| b.len() <= budget);
+        let bytes = files.iter().find(|(n, _)| *n == a.file_name).map(|(_, b)| *b).filter(|b| b.len() <= *budget);
         Some(match bytes {
             Some(b) => {
-                budget -= b.len();
+                *budget -= b.len();
                 format!("url(\"data:{};base64,{}\") format(\"{}\")", fmt.mime(), base64(b), fmt.css_format())
             }
             None => format!("url(\"{}\") format(\"{}\")", css_string(&url_path(&a.file_name)), fmt.css_format()),
@@ -103,7 +134,7 @@ fn multi_faces(font: &Font, artifacts: &[Artifact], files: &[(&str, &[u8])]) -> 
         if let Some(src) = pick(&groups.variable) {
             let _ = writeln!(
                 o,
-                "@font-face{{font-family:\"mf-specimen\";src:{src};font-weight:{weight};font-style:normal;font-display:block}}"
+                "@font-face{{font-family:\"mf-specimen\";src:{src};font-weight:{weight};font-style:{style};font-display:block}}"
             );
         }
     } else {
@@ -111,7 +142,7 @@ fn multi_faces(font: &Font, artifacts: &[Artifact], files: &[(&str, &[u8])]) -> 
             if let Some(src) = pick(arts) {
                 let _ = writeln!(
                     o,
-                    "@font-face{{font-family:\"mf-specimen\";src:{src};font-weight:{weight};font-style:normal;font-display:block}}"
+                    "@font-face{{font-family:\"mf-specimen\";src:{src};font-weight:{weight};font-style:{style};font-display:block}}"
                 );
             }
         }
@@ -119,11 +150,12 @@ fn multi_faces(font: &Font, artifacts: &[Artifact], files: &[(&str, &[u8])]) -> 
     o
 }
 
-fn page(font: &Font, cfg: &Config, artifacts: &[Artifact], faces: Faces<'_>) -> Result<String> {
+fn page(font: &Font, cfg: &Config, artifacts: &[Artifact], faces: Faces<'_>, italic_rules: String) -> Result<String> {
     let embed = match &faces {
-        Faces::Single(e) => *e,
+        Faces::Single(e, _) => *e,
         Faces::Multi(_) => None,
     };
+    let has_italic = !italic_rules.is_empty();
     let weights = weight_summaries(font);
     let multi = matches!(faces, Faces::Multi(_));
     let family = html(&font.names.family);
@@ -140,12 +172,16 @@ fn page(font: &Font, cfg: &Config, artifacts: &[Artifact], faces: Faces<'_>) -> 
     }
     o.push_str("<style>\n");
     match &faces {
-        Faces::Single(e) => o.push_str(&font_face_rule(artifacts, *e)),
+        Faces::Single(e, upright) => o.push_str(&font_face_rule(upright, *e, false)),
         Faces::Multi(rules) => o.push_str(rules),
     }
+    o.push_str(&italic_rules);
     o.push_str(&STYLE.replace("/*DARK*/", DARK_VARS));
     if multi {
         o.push_str(WEIGHT_STYLE);
+    }
+    if has_italic {
+        o.push_str(ITALIC_STYLE);
     }
     o.push_str("</style>\n</head>\n<body>\n");
 
@@ -161,8 +197,8 @@ fn page(font: &Font, cfg: &Config, artifacts: &[Artifact], faces: Faces<'_>) -> 
     }
     o.push_str("</div>\n<button type=\"button\" id=\"theme\" class=\"btn\">Theme: auto</button>\n</header>\n<main>\n");
     let any_face = match &faces {
-        Faces::Single(_) => {
-            embed.is_some() || artifacts.iter().any(|a| a.format.is_some_and(|f| EMBED_ORDER.contains(&f)))
+        Faces::Single(_, upright) => {
+            embed.is_some() || upright.iter().any(|a| a.format.is_some_and(|f| EMBED_ORDER.contains(&f)))
         }
         Faces::Multi(rules) => !rules.is_empty(),
     };
@@ -170,10 +206,12 @@ fn page(font: &Font, cfg: &Config, artifacts: &[Artifact], faces: Faces<'_>) -> 
         o.push_str("<p class=\"notice\" role=\"status\">No web font file was produced for this build, so glyphs are shown in a fallback font.</p>\n");
     }
 
+    let (upright, _) = split(artifacts);
     tester(
         &mut o,
         font,
-        multi.then(|| WeightUi { variable: !Groups::of(artifacts).variable.is_empty(), weights: &weights }),
+        multi.then(|| WeightUi { variable: !Groups::of(&upright).variable.is_empty(), weights: &weights }),
+        has_italic,
     );
     metrics(&mut o, font);
     glyph_grid(&mut o, font);
@@ -183,16 +221,21 @@ fn page(font: &Font, cfg: &Config, artifacts: &[Artifact], faces: Faces<'_>) -> 
 
     o.push_str("</main>\n<footer class=\"foot\"><p>Generated by MyFonty.</p></footer>\n");
     o.push_str("<script>\n");
+    let mut script = SCRIPT.to_string();
     if multi {
-        o.push_str(&SCRIPT.replace("})();\n", &format!("{WEIGHT_SCRIPT}}})();\n")));
-    } else {
-        o.push_str(SCRIPT);
+        script = script.replace("})();\n", &format!("{WEIGHT_SCRIPT}}})();\n"));
     }
+    if has_italic {
+        script = script.replace("})();\n", &format!("{ITALIC_SCRIPT}}})();\n"));
+    }
+    o.push_str(&script);
     o.push_str("</script>\n</body>\n</html>\n");
     Ok(o)
 }
 
-fn font_face_rule(artifacts: &[Artifact], embed: Option<(Format, &[u8])>) -> String {
+/// The single `mf-specimen` face of a one-weight family from the best of `artifacts` (empty when there
+/// is none). `italic` marks the italic companion's face.
+fn font_face_rule(artifacts: &[Artifact], embed: Option<(Format, &[u8])>, italic: bool) -> String {
     let src = match embed {
         Some((fmt, bytes)) => {
             Some(format!("url(\"data:{};base64,{}\") format(\"{}\")", fmt.mime(), base64(bytes), fmt.css_format()))
@@ -205,9 +248,10 @@ fn font_face_rule(artifacts: &[Artifact], embed: Option<(Format, &[u8])>) -> Str
             )
         }),
     };
+    let style = if italic { "italic" } else { "normal" };
     match src {
         Some(src) => format!(
-            "@font-face{{font-family:\"mf-specimen\";src:{src};font-weight:normal;font-style:normal;font-display:block}}\n"
+            "@font-face{{font-family:\"mf-specimen\";src:{src};font-weight:normal;font-style:{style};font-display:block}}\n"
         ),
         None => String::new(),
     }
@@ -260,7 +304,7 @@ struct WeightUi<'a> {
     weights: &'a [crate::WeightSummary],
 }
 
-fn tester(o: &mut String, font: &Font, weights: Option<WeightUi<'_>>) {
+fn tester(o: &mut String, font: &Font, weights: Option<WeightUi<'_>>, italic: bool) {
     o.push_str("<section aria-labelledby=\"tester-h\" class=\"card\">\n<h2 id=\"tester-h\">Type tester</h2>\n");
     o.push_str("<div class=\"controls\"><label for=\"size\">Size</label><input type=\"range\" id=\"size\" min=\"8\" max=\"240\" value=\"64\"><output id=\"size-out\" for=\"size\">64 px</output></div>\n");
     if let Some(w) = &weights {
@@ -285,6 +329,9 @@ fn tester(o: &mut String, font: &Font, weights: Option<WeightUi<'_>>) {
             );
         }
         o.push_str("</div>\n");
+    }
+    if italic {
+        o.push_str("<div class=\"controls\"><label><input type=\"checkbox\" id=\"italic\"> Italic</label></div>\n");
     }
     o.push_str("<label for=\"tester\" class=\"sr\">Editable sample text</label>\n");
     let _ = writeln!(
@@ -580,6 +627,14 @@ const WEIGHT_STYLE: &str = r#".family,.tester,.g,.detail .big{font-weight:var(--
 .inst[aria-pressed=true]{border-color:var(--accent);border-width:2px}
 "#;
 
+/// The Italic checkbox switches every sample to the italic faces.
+const ITALIC_STYLE: &str = r#".mf-italic .family,.mf-italic .tester,.mf-italic .g,.mf-italic .detail .big{font-style:italic}
+"#;
+
+const ITALIC_SCRIPT: &str = r#"var it=d.getElementById('italic');
+if(it)it.addEventListener('change',function(){r.classList.toggle('mf-italic',it.checked);});
+"#;
+
 /// Weight controls: slider (variable font) and named-weight buttons. Runs inside the main IIFE.
 const WEIGHT_SCRIPT: &str = r#"var w=d.getElementById('weight'),wo=d.getElementById('weight-out'),insts=d.querySelectorAll('.inst');
 function setw(v){v=String(v);r.style.setProperty('--mf-w',v);
@@ -628,6 +683,21 @@ mod tests {
             embed,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn the_tester_offers_an_italic_toggle_only_when_there_is_an_italic() {
+        let cfg = Config::default();
+        let mut font = testfont::weighted_font();
+        font.style.italic = false;
+        let upright = testfont::weighted_artifacts(&[Format::Woff2, Format::Ttf], true, true);
+        let plain = specimen(&font, &cfg, &upright).unwrap();
+        assert!(!plain.contains("id=\"italic\""), "no toggle without an italic");
+        let both = specimen(&font, &cfg, &testfont::with_italics(upright)).unwrap();
+        assert!(both.contains("id=\"italic\""), "{}", &both[..2000]);
+        assert!(both.contains("font-style:italic") || both.contains("font-style: italic"));
+        assert!(both.contains("TestSans-Italic-VF.woff2") && both.contains("TestSans-VF.woff2"));
+        assert!(!both.contains("src=\"http") && !both.contains("<link"));
     }
 
     #[test]

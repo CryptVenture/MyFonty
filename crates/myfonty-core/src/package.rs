@@ -318,6 +318,7 @@ pub fn load_report(dir: &Path) -> Result<BuildReport> {
         artifacts,
         diagnostics: Vec::new(),
         weights,
+        italic: None,
     })
 }
 
@@ -529,14 +530,26 @@ fn readme(
         o.push_str(&format!("\n{}\n", n.description.trim()));
     }
     o.push_str("\nStyles\n------\n");
+    let italic = r.artifacts.iter().any(|a| a.italic);
     if r.weights.is_empty() {
-        o.push_str(&format!("  {}\n", if r.subfamily.is_empty() { "Regular" } else { &r.subfamily }));
+        let style = if r.subfamily.is_empty() { "Regular" } else { &r.subfamily };
+        o.push_str(&format!("  {style}\n"));
+        if italic {
+            o.push_str(&format!("  {}\n", myfonty_model::italic_style_name(style)));
+        }
     } else {
         if r.artifacts.iter().any(|a| a.variable) {
             o.push_str("  Variable font (every weight in one file)\n");
         }
         for w in &r.weights {
             o.push_str(&format!("  {} ({}){}\n", w.name, w.weight, if w.synthetic { ", synthesized" } else { "" }));
+        }
+        if italic {
+            o.push_str("  An italic of every style above (files ending in Italic");
+            if r.artifacts.iter().any(|a| a.variable && a.italic) {
+                o.push_str(", and a variable italic font named ...-Italic-VF");
+            }
+            o.push_str(")\n");
         }
     }
     o.push_str("\nWhat is in this folder\n----------------------\n");

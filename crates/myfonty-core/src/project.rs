@@ -163,7 +163,7 @@ fn resolve_paths(cfg: &mut Config, base: &Path) {
     for p in [&mut cfg.input.dir, &mut cfg.output.dir] {
         *p = resolve_one(p, base);
     }
-    for dir in cfg.masters.iter_mut().filter_map(|m| m.dir.as_mut()) {
+    for dir in cfg.masters.iter_mut().filter_map(|m| m.dir.as_mut()).chain(cfg.italic.dir.iter_mut()) {
         *dir = resolve_one(dir, base);
     }
     for f in cfg.package.license_file.iter_mut().chain(cfg.package.extra.iter_mut()) {
@@ -239,7 +239,7 @@ pub fn config_for_project_file(cfg: &Config, path: &Path) -> Config {
     c.generator = Some(generator());
     c.input.dir = relativize(&c.input.dir, base);
     c.output.dir = relativize(&c.output.dir, base);
-    for dir in c.masters.iter_mut().filter_map(|m| m.dir.as_mut()) {
+    for dir in c.masters.iter_mut().filter_map(|m| m.dir.as_mut()).chain(c.italic.dir.iter_mut()) {
         *dir = relativize(dir, base);
     }
     for f in c.package.license_file.iter_mut().chain(c.package.extra.iter_mut()) {

@@ -13,3 +13,6 @@ apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/resources/
 packaging/licenses/out/
 /dist-release/
+
+# Local agent worktrees
+.claude/

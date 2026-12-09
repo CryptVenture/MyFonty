@@ -124,6 +124,9 @@ struct ArtifactOut<'a> {
     variable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     weight: Option<u16>,
+    /// True for the files of the italic companion (static italics and the italic variable font).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    italic: bool,
 }
 
 fn kind_and_mime(a: &Artifact) -> (&'static str, &'static str) {
@@ -185,6 +188,7 @@ pub fn manifest(font: &Font, artifacts: &[Artifact]) -> Result<String> {
                 instance: a.instance.as_deref(),
                 variable: a.variable,
                 weight: a.weight,
+                italic: a.italic,
             }
         })
         .collect();
@@ -232,6 +236,23 @@ fn artifact_sha(a: &Artifact) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::testfont;
+
+    #[test]
+    fn italic_artifacts_are_flagged_and_upright_ones_are_not() {
+        let mut font = testfont::weighted_font();
+        font.style.italic = false;
+        let arts = testfont::with_italics(testfont::weighted_artifacts(&[Format::Ttf], true, true));
+        let v: serde_json::Value = serde_json::from_str(&manifest(&font, &arts).unwrap()).unwrap();
+        let list = v["artifacts"].as_array().unwrap();
+        let italic: Vec<&str> =
+            list.iter().filter(|a| a["italic"] == true).map(|a| a["file_name"].as_str().unwrap()).collect();
+        assert!(
+            italic.contains(&"TestSans-Italic-VF.ttf") && italic.contains(&"TestSans-BoldItalic.ttf"),
+            "{italic:?}"
+        );
+        assert!(list.iter().filter(|a| a["italic"] != true).all(|a| a.get("italic").is_none()));
+        assert!(list.iter().any(|a| a["file_name"] == "TestSans-VF.ttf" && a.get("italic").is_none()));
+    }
 
     #[test]
     fn sha256_known_vectors() {

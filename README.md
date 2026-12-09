@@ -22,6 +22,8 @@ thing everywhere.
 * **Multi-weight families and variable fonts:** add weights by drawing them (one folder per weight) or
   by synthesizing them from your base drawings; get a variable TTF/WOFF/WOFF2 plus static fonts per weight.
   [Weights](docs/WEIGHTS.md), [Variable fonts](docs/VARIABLE.md)
+* **Italics:** an optional italic companion of every weight (and of the variable font), synthesized from the
+  upright, drawn by you, or mixed per glyph; works with any kind of font. [Italics](docs/ITALICS.md)
 * **Reproducible:** same input and settings give byte-identical files (`--timestamp` /
   `SOURCE_DATE_EPOCH`).
 * **No network, no unsafe code**, MIT licensed.
@@ -83,7 +85,7 @@ A complete GitHub Actions workflow is in [docs/USAGE.md](docs/USAGE.md#5-headles
 | [CONFIG](docs/CONFIG.md) | Every `myfonty.toml` option with defaults and an annotated example |
 | [CLI](docs/CLI.md) | Commands, flags, exit codes, JSON output |
 | [TROUBLESHOOTING](docs/TROUBLESHOOTING.md) | Collisions, baselines, mislabelled files, installing fonts, web embedding |
-| [GLYPH-NAMING](docs/GLYPH-NAMING.md), [PLACEMENT](docs/PLACEMENT.md), [FORMATS](docs/FORMATS.md), [WEIGHTS](docs/WEIGHTS.md), [VARIABLE](docs/VARIABLE.md) | How it works |
+| [GLYPH-NAMING](docs/GLYPH-NAMING.md), [PLACEMENT](docs/PLACEMENT.md), [FORMATS](docs/FORMATS.md), [WEIGHTS](docs/WEIGHTS.md), [ITALICS](docs/ITALICS.md), [VARIABLE](docs/VARIABLE.md) | How it works |
 | [prompts/](prompts/README.md) | Prompts for an image model and for Illustrator: a contact sheet of every glyph, traced and exported as correctly named SVGs, plus weights, italics, metadata and troubleshooting prompts |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Crates, data flow, design rules |
 | [CONTRIBUTING](docs/CONTRIBUTING.md), [SECURITY](docs/SECURITY.md), [RELEASING](docs/RELEASING.md) | Project |

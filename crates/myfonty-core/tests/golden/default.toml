@@ -99,6 +99,11 @@ keep_heights = true
 respace = true
 auto_weights = false
 
+[italic]
+enabled = false
+angle = 12.0
+compensate = true
+
 [package]
 enabled = false
 license = "auto"

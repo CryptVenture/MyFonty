@@ -173,6 +173,7 @@ mod tests {
                 axes: vec![Axis { tag: "wght".into(), name: "Weight".into(), min: 300.0, default: 400.0, max: 700.0 }],
                 masters: vec![master("Light", 300.0, 80.0, 180, -10), master("Bold", 700.0, 160.0, 280, -60)],
                 instances: vec![],
+                stat_ital: false,
             }),
         }
     }

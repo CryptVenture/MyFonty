@@ -9,6 +9,7 @@ import { safePath } from './ui.js';
 import { spacingPanel } from './kerning.js';
 import { spacingStrip } from './spacing.js';
 import { weightsEditor } from './weightseditor.js';
+import { italicsEditor } from './italicseditor.js';
 
 let ctx; // { edited(kind, path), openSettings }
 let root;
@@ -47,6 +48,7 @@ export function render() {
     panel.append(h('fieldset', { class: 'group' }, h('legend', { text: g.title }), h('div', { class: 'fields' }, g.fields.map(field))));
   }
   if (sec.custom === 'spacing') panel.append(spacingPanel(ctx));
+  if (sec.custom === 'italics') panel.append(italicsEditor(ctx));
   root.replaceChildren(h('div', { class: 'settings-layout' }, nav, panel));
   syncResets();
   refreshDiagram();
@@ -156,10 +158,12 @@ function makeControl(spec, id) {
       return { el: input, input };
     }
     case 'slider': {
+      // The angle's range is the core's (`italic_defaults`); the schema only holds what is used until it answers.
+      const bounds = spec.path === 'italic.angle' && state.italicDefaults ? { min: state.italicDefaults.min_angle, max: state.italicDefaults.max_angle } : spec;
       const out = h('output', { class: 'slider-out', for: id, text: `${cur}${spec.unit ?? ''}` });
-      const input = h('input', { id, type: 'range', min: spec.min, max: spec.max, step: spec.step, value: cur,
+      const input = h('input', { id, type: 'range', min: bounds.min, max: bounds.max, step: spec.step, value: cur,
         oninput: (e) => { const v = Number(e.target.value); out.textContent = `${v}${spec.unit ?? ''}`; write(path, v); } });
-      return { el: h('div', { class: 'slider-row' }, h('span', { class: 'slider-end', 'aria-hidden': 'true', text: spec.min }), input, h('span', { class: 'slider-end', 'aria-hidden': 'true', text: spec.max }), out), input };
+      return { el: h('div', { class: 'slider-row' }, h('span', { class: 'slider-end', 'aria-hidden': 'true', text: bounds.min }), input, h('span', { class: 'slider-end', 'aria-hidden': 'true', text: bounds.max }), out), input };
     }
     case 'cards': {
       const name = `r-${id}`;

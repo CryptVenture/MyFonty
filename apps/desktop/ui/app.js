@@ -9,6 +9,7 @@ import { mountTester, showTester } from './tester.js';
 import { renderWelcome, remember, forget } from './welcome.js';
 import { allDiagnostics, countBySeverity } from './diagnostics.js';
 import { previewConfig, hasMasters, weightRange, wantsAuto, autoFamilyKnown, setAutoFamily } from './weights.js';
+import { italicPreviewConfig, showingItalic } from './italics.js';
 
 // In a plain browser (no Tauri) a mock backend makes the UI inspectable.
 const MOCK = !window.__TAURI__;
@@ -34,8 +35,8 @@ for (const id of ['welcome', ...VIEWS.map((v) => v.id)]) {
 let previewSeq = 0;
 let lastKey = '';
 const previewKey = () => {
-  const { input, style, metrics, features, glyphs, spacing, kerning, masters, instances, synthesis } = state.cfg;
-  return JSON.stringify({ input, style, metrics, features, glyphs, spacing, kerning, masters, instances, synthesis });
+  const { input, style, metrics, features, glyphs, spacing, kerning, masters, instances, synthesis, italic } = state.cfg;
+  return JSON.stringify({ input, style, metrics, features, glyphs, spacing, kerning, masters, instances, synthesis, italic });
 };
 
 /** Ask the backend which weights `auto_weights` makes (its rule, not a copy of it), then tell the views. */
@@ -56,13 +57,16 @@ async function runPreview({ scan = true } = {}) {
   const my = ++previewSeq;
   state.previewBusy = true;
   emit('preview-busy');
-  // Weight rows that are still incomplete are left out, so the glyphs stay visible while editing.
-  const cfg = previewConfig(state.cfg);
+  // Weight rows that are still incomplete are left out, so the glyphs stay visible while editing; the
+  // same goes for italic settings that cannot be used yet (a blank folder, an italic base font).
+  const cfg = italicPreviewConfig(previewConfig(state.cfg), state.italicDefaults ?? undefined);
+  if (state.previewItalic && !cfg.italic.enabled) { state.previewItalic = false; emit('italic-preview'); }
+  const italic = showingItalic(cfg, state.previewItalic);
   const range = hasMasters(cfg) ? weightRange(cfg, null) : null;
   if (!range || (state.weight != null && (state.weight < range[0] || state.weight > range[1]))) state.weight = null;
   const wanted = state.weight != null && state.weight !== cfg.style.weight ? state.weight : null;
   const [p, s] = await Promise.allSettled([
-    wanted == null ? api.previewFolder(cfg) : api.previewWeight(cfg, wanted),
+    italic ? api.previewItalic(cfg, wanted) : wanted == null ? api.previewFolder(cfg) : api.previewWeight(cfg, wanted),
     scan || !state.scan ? api.scanFolder(cfg) : Promise.resolve(state.scan),
   ]);
   if (my !== previewSeq) return;
@@ -98,6 +102,14 @@ const ctx = {
     if (previewKey() !== lastKey) schedulePreview();
   },
   refreshNow: () => runPreview(),
+  /** Show the italic half of the family in the Glyphs view (or the upright one). */
+  setItalicPreview(on) {
+    const want = !!on && !!state.cfg?.italic?.enabled;
+    if (state.previewItalic === want) return;
+    state.previewItalic = want;
+    emit('italic-preview');
+    runPreview();
+  },
   /** Show the glyphs at `weight` (null = the base master); synthesized weights are computed by the backend. */
   setWeight(weight) { state.weight = weight; emit('weight'); schedulePreviewWeight(); },
   openSettings(id) { state.settingsSection = id; emit('settings-section'); setView('settings'); },
@@ -127,6 +139,7 @@ function loadInfo(info, kind, rememberPath) {
   state.preview = null; state.previewError = null; state.scan = null; state.scanError = null;
   state.selected = null;
   state.weight = null;
+  state.previewItalic = false;
   state.settingsSection = 'names';
   remember(rememberPath, kind, info.name);
   emit('project');
@@ -272,6 +285,7 @@ mountTester(views.test, ctx);
 on('build', () => { updateRail(); renderTopbar(); });
 
 try { state.defaults = await api.defaultConfig(); } catch (e) { toast(api.asError(e).message, 'error'); }
+try { state.italicDefaults = await api.italicDefaults(); } catch { /* the schema's numbers (the core's) are used */ }
 
 api.onMenu(onMenu);
 api.onCloseRequested(async () => { if (await guardUnsaved()) api.quitApp(); });

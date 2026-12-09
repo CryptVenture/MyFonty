@@ -25,7 +25,7 @@ Rules that apply to the whole file:
   baseline at 0). "SVG units" are the user units of each file's `viewBox`.
 
 Contents: [top level](#top-level) · [`[input]`](#input) · [`[input.limits]`](#inputlimits) · [`[names]`](#names) · [`[style]`](#style) ·
-[`[metrics]`](#metrics) · [`[spacing]`](#spacing) · [`[[kerning]]`](#kerning-manual-pairs) · [`[features]`](#features) · [`[[masters]]`](#masters-extra-weights) · [`[[instances]]`](#instances-named-weights) · [`[variable]`](#variable) · [`[synthesis]`](#synthesis) · [`[output]`](#output) · [`[web]`](#web) ·
+[`[metrics]`](#metrics) · [`[spacing]`](#spacing) · [`[[kerning]]`](#kerning-manual-pairs) · [`[features]`](#features) · [`[[masters]]`](#masters-extra-weights) · [`[[instances]]`](#instances-named-weights) · [`[variable]`](#variable) · [`[synthesis]`](#synthesis) · [`[italic]`](#italic) · [`[output]`](#output) · [`[web]`](#web) ·
 [`[glyphs]`](#glyphs-per-glyph-overrides) · [full example](#full-annotated-example)
 
 ## Top level
@@ -368,6 +368,28 @@ corners = "round"      # friendly shapes
 # contrast = 0.4
 ```
 
+## `[italic]`
+
+An optional **italic companion** of the family: every style you build also gets an italic. It is synthesized from
+the upright glyphs, drawn by you, or both (per glyph). Off by default. See [ITALICS.md](ITALICS.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Build the italic companion: `<Family>-Italic`, `<Family>-BoldItalic`, ... and, with weights, `<Family>-Italic-VF`. CLI: `--make-italic` / `--no-make-italic`. |
+| `angle` | float | `12.0` | Lean in degrees to the right, -30 to 30. `0` adds no slant (for fonts that already lean); negative leans left. CLI: `--slant`. |
+| `dir` | path, optional | none | Folder of drawn italic glyphs (same file names as `input.dir`); glyphs it lacks are synthesized. Resolved relative to the project file. Must not be `input.dir` or a `masters[].dir`. CLI: `--italic-dir` (implies `--make-italic`). |
+| `compensate` | bool | `true` | Widen the strokes of synthesized italics so the slant does not thin them. CLI: `--no-italic-compensate`. |
+
+```toml
+[italic]
+enabled = true
+angle = 12.0
+# dir = "Italic"
+```
+
+`style.italic` is a different setting: it marks the **base font itself** as italic (nothing is added). The two
+cannot be combined: `italic.enabled = true` together with `style.italic = true` is an error.
+
 ## `[output]`
 
 | Key | Type | Default | Meaning |
@@ -575,6 +597,12 @@ unicode_range = false
 # [variable]
 # enabled = true           # <Family>-VF.ttf / .woff / .woff2
 # static_instances = true  # <Family>-<Instance>.<format> for every master and instance
+# An italic companion of every weight (see docs/ITALICS.md)
+# [italic]
+# enabled = true
+# angle = 12.0             # -30 .. 30, 0 = no slant
+# dir = "Italic"           # optional folder of drawn italic glyphs; the rest is synthesized
+# compensate = true
 # [synthesis]
 # strength = 1.0           # 0.1 .. 4
 # contrast = 0.4           # 0 .. 1, omit to measure the base
@@ -610,5 +638,5 @@ rsb = 20
 * [USAGE.md](USAGE.md) - quick start and CI examples
 * [CLI.md](CLI.md) - every command-line flag
 * [GLYPH-NAMING.md](GLYPH-NAMING.md), [PLACEMENT.md](PLACEMENT.md), [SPACING.md](SPACING.md) - what the settings act on
-* [WEIGHTS.md](WEIGHTS.md), [VARIABLE.md](VARIABLE.md) - drawn and synthesized weights, the variable font
+* [ITALICS.md](ITALICS.md), [WEIGHTS.md](WEIGHTS.md), [VARIABLE.md](VARIABLE.md) - drawn and synthesized weights, the variable font
 * [TROUBLESHOOTING.md](TROUBLESHOOTING.md) - when the result is not what you expected

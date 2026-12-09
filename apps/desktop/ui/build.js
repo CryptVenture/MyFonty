@@ -9,6 +9,7 @@ import { mergePackaged, zipArtifacts } from './package.js';
 import { installSection } from './installview.js';
 import { selectGlyph, glyphItems } from './glyphs.js';
 import { groupArtifacts, weightsSummary, validateWeights, hasMasters, weightStops } from './weights.js';
+import { italicOn, italicBuildLine, validateItalic, firstProblem } from './italics.js';
 
 let ctx; // { goto(view), openSettings(id), edited() }
 let root;
@@ -71,6 +72,8 @@ export async function runBuild() {
   if (!state.cfg.output.formats.length) { toast('Choose at least one output format first.', 'error'); ctx.openSettings('output'); return; }
   const wv = validateWeights(state.cfg);
   if (!wv.ok) { toast([...wv.general, ...wv.masters, ...wv.instances].find(Boolean) ?? 'Check the Weights settings.', 'error', 6000); ctx.openSettings('weights'); return; }
+  const iv = validateItalic(state.cfg, state.italicDefaults ?? undefined);
+  if (!iv.ok) { toast(firstProblem(iv) ?? 'Check the Italics settings.', 'error', 6000); ctx.openSettings('italics'); return; }
   if (!(await chooseOutputFolder())) return;
   const warnings = warningCount();
   if (warnings) toast(`Building with ${warnings} metadata warning${warnings === 1 ? '' : 's'}. See the Metadata review.`, 'warning', 5000);
@@ -189,6 +192,7 @@ function renderSummary() {
     h('dl', { class: 'facts facts-wide' },
       row('Font', `${names.family || 'Untitled'} ${names.subfamily || ''}`.trim(), () => ctx.openSettings('names')),
       ...(hasMasters(c) ? [row('Weights', weightLine(c), () => ctx.openSettings('weights'))] : []),
+      ...(italicOn(c) ? [row('Italic', italicLine(c), () => ctx.openSettings('italics'))] : []),
       row('Formats', c.output.formats.length ? c.output.formats.map((f) => f.toUpperCase()).join(', ') : 'None selected', () => ctx.openSettings('output')),
       h('div', { class: 'fact' }, h('dt', { text: 'Output folder' }), h('dd', {}, h('span', { class: 'src' }, h('span', { class: 'src-name', title: c.output.dir, text: c.output.dir }),
         h('button', { class: 'btn btn-quiet btn-sm', type: 'button', text: 'Change…', onclick: async () => { const d = await pickFolder('Output folder').catch(() => null); if (d) { c.output.dir = d; ctx.edited('config', 'output.dir'); renderSummary(); } } })))),
@@ -200,6 +204,12 @@ function weightLine(c) {
   const stops = weightStops(c);
   const what = [c.variable.enabled ? 'a variable font' : null, c.variable.static_instances ? 'one file per style' : null].filter(Boolean).join(' and ');
   return `${stops.length} weights (${stops[0].weight} to ${stops.at(-1).weight}): ${what || 'nothing selected'}`;
+}
+
+/** "an italic of every style, leaning 12°, drawn where Italic/ has the glyph". */
+function italicLine(c) {
+  const how = c.italic.dir ? `drawn where ${basename(c.italic.dir) || c.italic.dir} has the glyph, slanted elsewhere` : 'slanted from the upright glyphs';
+  return `an italic of ${hasMasters(c) ? 'every style' : 'the font'}, leaning ${c.italic.angle}°, ${how}`;
 }
 
 const row = (k, v, change) => h('div', { class: 'fact' }, h('dt', { text: k }), h('dd', {}, h('span', { class: 'src' }, h('span', { text: v }), h('button', { class: 'btn btn-quiet btn-sm', type: 'button', onclick: change, text: 'Change' }))));
@@ -247,6 +257,7 @@ function bumpNote(r, bump) {
 
 const artifactRow = (r, a) => h('li', { class: 'artifact' },
   h('span', { class: 'art-name', text: a.file_name }),
+  a.italic ? chip('Italic', 'italic') : null,
   a.format ? chip(a.format.toUpperCase(), 'format') : null,
   h('span', { class: 'art-size', text: fmtBytes(a.size) }),
   h('button', { type: 'button', class: 'btn btn-quiet btn-sm', 'aria-label': `Show ${a.file_name} in ${platformFileManager()}`, onclick: () => reveal(joinPath(r.output_dir, a.file_name)).catch((e) => toast(asError(e).message, 'error')), text: `Show in ${platformFileManager()}` }));
@@ -260,10 +271,10 @@ function artifactLists(r) {
     h('h4', { class: 'art-group-h' }, title, size != null ? h('span', { class: 'art-group-size', text: fmtBytes(size) }) : null),
     h('ul', { class: 'artifacts' }, list.map((a) => artifactRow(r, a))));
   const out = [];
-  if (g.variable.length) out.push(group('Variable font (all weights in one file)', g.variableBytes, g.variable));
+  if (g.variable.length) out.push(group(g.hasItalic ? 'Variable fonts (all weights in one file, upright and italic)' : 'Variable font (all weights in one file)', g.variableBytes, g.variable));
   if (g.instances.length) {
     out.push(h('h4', { class: 'art-group-h art-group-top' }, 'Static styles', h('span', { class: 'art-group-size', text: fmtBytes(g.instanceBytes) })));
-    for (const i of g.instances) out.push(group(`${i.name} · ${i.weight}`, i.files.reduce((n, a) => n + a.size, 0), i.files));
+    for (const i of g.instances) out.push(group(`${i.name} · ${i.weight}${i.files.some((a) => a.italic) ? ' (with its italic)' : ''}`, i.files.reduce((n, a) => n + a.size, 0), i.files));
   }
   if (g.other.length) out.push(group('Web files and manifest', null, g.other));
   return out;
@@ -296,6 +307,7 @@ function renderDynamic() {
       bumpNote(r, b.bump),
       h('h3', { text: 'Files' }),
       h('p', { class: 'hint', text: `${r.glyph_count} glyphs${r.kerning_pairs != null ? ` and ${r.kerning_pairs} kerning pairs` : ''} written to ${r.output_dir}` }),
+      ...(italicBuildLine(r) ? [h('p', { class: 'hint', role: 'status', text: italicBuildLine(r) })] : []),
       ...artifactLists(r),
       ...zipArtifacts(r).map((z) => h('p', { class: 'hint', role: 'status' }, 'Distribution package: ', h('strong', { text: z.file_name }), ` (${fmtBytes(z.size)}). Hand this one file out; it holds the fonts, web files, license, README and checksums.`)),
       h('div', { class: 'build-action' }, h('button', { type: 'button', class: 'btn', onclick: () => reveal(r.output_dir).catch((e) => toast(asError(e).message, 'error')), text: `Open output folder` })));

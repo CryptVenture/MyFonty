@@ -78,7 +78,39 @@ pub(crate) fn run(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportRes
     if !cfg.masters.is_empty() {
         weights::attach(cfg, &mut out, progress)?;
     }
-    Ok(ImportResult { font: out.font, diagnostics: out.diags, spacing: out.spacing })
+    let italic = if cfg.italic.enabled {
+        let it = crate::italic::build(cfg, &out, progress)?;
+        out.diags.extend(it.diags);
+        // The two halves of the pair describe each other in STAT.
+        if let Some(v) = out.font.variation.as_mut() {
+            v.stat_ital = true;
+        }
+        Some(it.import)
+    } else {
+        None
+    };
+    Ok(ImportResult { font: out.font, diagnostics: out.diags, spacing: out.spacing, italic })
+}
+
+/// Import the folder `dir` the way a weight master or the italic folder is imported: with the base's
+/// scale, default metrics and placement modes, and none of the family settings (no masters, no
+/// italic) so the folder is read as one plain set of glyphs.
+pub(crate) fn stage_like_base(
+    cfg: &Config,
+    base: &StageOut,
+    dir: &std::path::Path,
+    progress: &dyn ProgressSink,
+    label: &str,
+) -> Result<StageOut> {
+    let mut mcfg = cfg.clone();
+    mcfg.masters.clear();
+    mcfg.instances.clear();
+    mcfg.italic = myfonty_model::ItalicConfig::default();
+    mcfg.input.dir = dir.to_path_buf();
+    mcfg.metrics = base.metrics.clone();
+    mcfg.metrics.vertical = base.plan.vertical;
+    mcfg.metrics.horizontal = base.plan.horizontal;
+    stage(&mcfg, Some(base.scale), progress, label)
 }
 
 /// Import one folder (`cfg.input.dir`). `forced_scale` is set for weight masters: they use the

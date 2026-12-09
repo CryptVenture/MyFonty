@@ -10,6 +10,7 @@
 
 mod encode;
 mod install;
+mod italic;
 mod licenses;
 mod metadata;
 mod output;
@@ -32,6 +33,10 @@ pub use install::{
     Candidate, Conflict, Dirs, Existing, Flavor, FontInfo, InstallOptions, InstallOutcome, InstallRecord,
     InstallReport, InstallSource, InstallStatus, InstalledFile, Platform, PlatformKind, RecordedFile, Registration,
     SystemPlatform, UninstallEntry, UninstallReport, install, install_status, source_families, uninstall,
+};
+pub use italic::{
+    ITALIC_ANGLE_RANGE, ItalicDefaults, ItalicScan, LeanDetection, detect_italic_lean, italic_defaults, scan_italic,
+    validate_italic,
 };
 pub use licenses::{LicenseOption, license_option, license_options, recognize_license};
 pub use metadata::{MF050, MF051, MF052, MF053, MF054, MF055, MF056, MF057, MF058, MF059, metadata_advice};
@@ -131,6 +136,22 @@ pub struct Preview {
     /// Multi-weight projects: `[min, max]` of the weight axis.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weight_range: Option<[f32; 2]>,
+    /// The glyphs shown are the italic companion's (see [`preview_italic`]).
+    pub italic: bool,
+    /// Present when the project makes an italic companion: its angle and which glyphs are drawn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic_info: Option<ItalicPreviewInfo>,
+}
+
+/// The italic companion of a previewed project.
+#[derive(Debug, Clone, Serialize)]
+pub struct ItalicPreviewInfo {
+    /// The font's italic angle (lean in degrees, positive = to the right).
+    pub angle: f32,
+    /// Glyph names taken from the drawn italic folder.
+    pub drawn: Vec<String>,
+    /// Glyph names synthesized from the upright.
+    pub synthesized: Vec<String>,
 }
 
 /// `(lsb, rsb)` of a glyph in font units, derived from its outline bounds and advance.
@@ -151,17 +172,40 @@ pub fn preview(cfg: &Config) -> Result<Preview> {
 /// weight before building. `None` (or a project without masters) shows the base master. Nothing is
 /// cached: every call imports again.
 pub fn preview_weight(cfg: &Config, weight: Option<f32>) -> Result<Preview> {
+    preview_style(cfg, weight, false)
+}
+
+/// [`preview_weight`] for the italic companion: the glyphs exactly as a build makes them (drawn where
+/// the italic folder has them, slanted elsewhere), at `weight`. An error when `italic.enabled` is off.
+pub fn preview_italic(cfg: &Config, weight: Option<f32>) -> Result<Preview> {
+    preview_style(cfg, weight, true)
+}
+
+/// [`preview_weight`] / [`preview_italic`] in one: `italic` picks the half of the family.
+pub fn preview_style(cfg: &Config, weight: Option<f32>, italic: bool) -> Result<Preview> {
     let cfg = &*weights::with_auto_weights(cfg);
     validate_spacing(cfg)?;
     validate_ignore(cfg)?;
     validate_weights(cfg)?;
+    validate_italic(cfg)?;
     let r = myfonty_import::import(cfg, &NullSink)?;
     let mut diagnostics = r.diagnostics;
-    let weights = weights::weight_summaries(&r.font);
-    let range = weights::weight_range(&r.font).map(|(lo, hi)| [lo, hi]);
-    let default = r.font.variation.as_ref().and_then(|v| v.axes.first().map(|a| a.default));
+    let italic_info = r.italic.as_ref().map(|i| ItalicPreviewInfo {
+        angle: -i.font.style.italic_angle,
+        drawn: i.drawn.clone(),
+        synthesized: i.synthesized.clone(),
+    });
+    // Everything below works on the half of the family being shown.
+    let shown_font = if italic {
+        r.italic.ok_or_else(|| Error::Config("italic.enabled is off: there is no italic to preview".into()))?.font
+    } else {
+        r.font
+    };
+    let weights = weights::weight_summaries(&shown_font);
+    let range = weights::weight_range(&shown_font).map(|(lo, hi)| [lo, hi]);
+    let default = shown_font.variation.as_ref().and_then(|v| v.axes.first().map(|a| a.default));
     let mut shown = None;
-    let at = match (weight, &r.font.variation) {
+    let at = match (weight, &shown_font.variation) {
         (Some(w), Some(v)) => {
             let (lo, hi) = range.map_or((w, w), |r| (r[0], r[1]));
             if !(w.is_finite() && (lo..=hi).contains(&w)) {
@@ -176,12 +220,12 @@ pub fn preview_weight(cfg: &Config, weight: Option<f32>) -> Result<Preview> {
                     .iter()
                     .find(|i| (i.weight - w).abs() < f32::EPSILON)
                     .map_or("Preview", |i| i.name.as_str());
-                Some(weights_api::instance_font(&r.font, name, w)?)
+                Some(weights_api::instance_font(&shown_font, name, w)?)
             }
         }
         _ => None,
     };
-    let f = at.as_ref().unwrap_or(&r.font);
+    let f = at.as_ref().unwrap_or(&shown_font);
     let flip = kurbo::Affine::FLIP_Y;
     let glyphs = f
         .glyphs
@@ -219,6 +263,8 @@ pub fn preview_weight(cfg: &Config, weight: Option<f32>) -> Result<Preview> {
         weights,
         weight: shown.or(default),
         weight_range: range,
+        italic,
+        italic_info,
     })
 }
 
@@ -240,6 +286,19 @@ pub struct BuildReport {
     /// Multi-weight projects: every named weight that was built (variable font axis stops and static
     /// instances), sorted by weight. Empty for a single-style project.
     pub weights: Vec<WeightSummary>,
+    /// Set when an italic companion was built (its files carry `Artifact::italic`).
+    pub italic: Option<ItalicBuild>,
+}
+
+/// What the italic companion of a build is made of.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ItalicBuild {
+    /// The font's italic angle: lean in degrees, positive = to the right.
+    pub angle: f32,
+    /// Glyphs taken from the drawn italic folder.
+    pub drawn: usize,
+    /// Glyphs synthesized from the upright.
+    pub synthesized: usize,
 }
 
 fn fail_on_errors(cfg: &Config, diags: &[Diagnostic]) -> Result<()> {
@@ -325,11 +384,12 @@ struct FontFile {
     instance: Option<String>,
     variable: bool,
     weight: Option<u16>,
+    italic: bool,
 }
 
 impl FontFile {
     fn plain(name: String, format: Format, bytes: Vec<u8>) -> Self {
-        Self { name, format, bytes, instance: None, variable: false, weight: None }
+        Self { name, format, bytes, instance: None, variable: false, weight: None, italic: false }
     }
 }
 
@@ -345,6 +405,7 @@ pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
     validate_spacing(cfg)?;
     validate_ignore(cfg)?;
     validate_weights(cfg)?;
+    validate_italic(cfg)?;
     progress(sink, Stage::Import, 0, 1, "Importing SVG glyphs");
     let imported = myfonty_import::import(cfg, sink)?;
     let mut diagnostics = suppress(cfg, imported.diagnostics);
@@ -359,6 +420,7 @@ pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
     };
     fail_on_errors(cfg, &diagnostics)?;
     let font = imported.font;
+    let italic = imported.italic;
     if !cfg.masters.is_empty() && font.variation.is_none() {
         return Err(Error::Build("the importer produced no weight data although [[masters]] are configured".into()));
     }
@@ -375,10 +437,25 @@ pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
     }
 
     let multi = font.variation.is_some();
-    let (fonts, base) = if multi {
-        build_weights(cfg, &font, sink, &mut diagnostics)?
+    let (mut fonts, base) = if multi {
+        build_weights(cfg, &font, false, sink, &mut diagnostics)?
     } else {
-        build_single(cfg, &font, sink, &mut diagnostics)?
+        build_single(cfg, &font, false, sink, &mut diagnostics)?
+    };
+    let italic_build = match &italic {
+        Some(it) => {
+            if multi {
+                fonts.extend(build_weights(cfg, &it.font, true, sink, &mut diagnostics)?.0);
+            } else {
+                fonts.extend(build_single(cfg, &it.font, true, sink, &mut diagnostics)?.0);
+            }
+            Some(ItalicBuild {
+                angle: -it.font.style.italic_angle,
+                drawn: it.drawn.len(),
+                synthesized: it.synthesized.len(),
+            })
+        }
+        None => None,
     };
 
     // Everything is produced in memory first; nothing touches the disk until it all succeeded.
@@ -393,10 +470,11 @@ pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
             instance: f.instance.clone(),
             variable: f.variable,
             weight: f.weight,
+            italic: f.italic,
         });
     }
     if !multi {
-        artifacts.sort_by_key(|a| a.format);
+        artifacts.sort_by_key(|a| (a.italic, a.format));
     }
     let fonts_only = artifacts.clone();
     let mut companions: Vec<(String, String)> = Vec::new();
@@ -448,6 +526,7 @@ pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
         artifacts,
         diagnostics,
         weights: weights::weight_summaries(&font),
+        italic: italic_build,
     };
     if let Some(prep) = &packaging {
         let done = package::write(cfg, &report, prep)?;
@@ -475,10 +554,16 @@ fn check_unique_names(names: &[String]) -> Result<()> {
 fn build_single(
     cfg: &Config,
     font: &Font,
+    italic: bool,
     sink: &dyn ProgressSink,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(Vec<FontFile>, String)> {
-    let base = font.file_basename(cfg.output.basename.as_deref());
+    // The italic's name: `<family>-Italic` by default, `<basename>-Italic` when `output.basename` is set.
+    let given = cfg.output.basename.as_deref().filter(|n| !n.is_empty());
+    let base = match (italic, given) {
+        (true, Some(b)) => font.file_basename(Some(&format!("{b}-{}", italic_style_name(&font.subfamily())))),
+        _ => font.file_basename(cfg.output.basename.as_deref()),
+    };
     progress(sink, Stage::Build, 0, 2, "Building font tables");
     let sfnts = encode::build_sfnts(font, cfg)?;
 
@@ -490,7 +575,7 @@ fn build_single(
     progress(sink, Stage::Encode, 0, cfg.output.formats.len(), "Encoding formats");
     let files = encode::encode_formats(font, &cfg.output.formats, &sfnts)?
         .into_iter()
-        .map(|(fmt, bytes)| FontFile::plain(format!("{base}.{}", fmt.extension()), fmt, bytes))
+        .map(|(fmt, bytes)| FontFile { italic, ..FontFile::plain(format!("{base}.{}", fmt.extension()), fmt, bytes) })
         .collect();
     Ok((files, base))
 }
@@ -506,6 +591,7 @@ fn weights_prefix(cfg: &Config, font: &Font) -> String {
 fn build_weights(
     cfg: &Config,
     font: &Font,
+    italic: bool,
     sink: &dyn ProgressSink,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(Vec<FontFile>, String)> {
@@ -520,12 +606,13 @@ fn build_weights(
     if cfg.variable.enabled {
         progress(sink, Stage::Build, 0, steps.max(1), "Building the variable font");
         let vf = weights_api::build_variable_ttf(font, tolerance)?;
-        diagnostics.extend(encode::validate_bytes(&vf, Some(&format!("{prefix}-VF.ttf"))));
+        let vf_stem = if italic { format!("{prefix}-Italic-VF") } else { format!("{prefix}-VF") };
+        diagnostics.extend(encode::validate_bytes(&vf, Some(&format!("{vf_stem}.ttf"))));
         *diagnostics = suppress(cfg, std::mem::take(diagnostics));
         fail_on_errors(cfg, diagnostics)?;
         for (fmt, bytes) in encode::encode_variable(&vf, formats)? {
-            let name = format!("{prefix}-VF.{}", fmt.extension());
-            files.push(FontFile { variable: true, ..FontFile::plain(name, fmt, bytes) });
+            let name = format!("{vf_stem}.{}", fmt.extension());
+            files.push(FontFile { variable: true, italic, ..FontFile::plain(name, fmt, bytes) });
         }
         for (fmt, code, why) in [
             (Format::Eot, "MF080", "EOT cannot hold a variable font (the format predates variable fonts)"),
@@ -549,8 +636,11 @@ fn build_weights(
         let built: Vec<Result<(Vec<FontFile>, Vec<Diagnostic>)>> = instances
             .par_iter()
             .map(|(name, weight)| {
-                let inst = weights_api::instance_font(font, name, *weight)?;
-                let stem = font.file_basename(Some(&format!("{prefix}-{name}")));
+                // The italic of "Bold" is "Bold Italic" (file `<prefix>-BoldItalic`); the artifact keeps the
+                // upright name so front ends can pair the two.
+                let style = if italic { italic_style_name(name) } else { name.clone() };
+                let inst = weights_api::instance_font(font, &style, *weight)?;
+                let stem = font.file_basename(Some(&format!("{prefix}-{style}")));
                 let sfnts = encode::build_sfnts(&inst, cfg)?;
                 let diags = encode::validate_sfnts(&sfnts, Some(&stem));
                 let w = weight.round().clamp(0.0, f32::from(u16::MAX)) as u16;
@@ -559,6 +649,7 @@ fn build_weights(
                     .map(|(fmt, bytes)| FontFile {
                         instance: Some(name.clone()),
                         weight: Some(w),
+                        italic,
                         ..FontFile::plain(format!("{stem}.{}", fmt.extension()), fmt, bytes)
                     })
                     .collect();

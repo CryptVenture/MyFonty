@@ -18,7 +18,7 @@ export function mountTester(container, context) {
   ctx = context;
   root = container;
   on('project', () => { dropFace(); loadedPath = null; render(); });
-  on('tester-font', () => { loadedPath = null; });
+  on('tester-font', () => { loadedPath = null; italic = false; });
   on('preview', () => { if (el.samples?.isConnected) renderSamples(); });
   render();
 }
@@ -32,7 +32,16 @@ function dropFace() {
 
 let plan = null;
 let weight = null; // variable font: current wght
+let italic = false; // the italic half of the family is being tried (only when the build has one)
 const fontArtifacts = () => (plan = testerPlan(state.build.report ?? { artifacts: [] }), plan.mode === 'single' ? plan.files : plan.mode === 'variable' ? plan.files : plan.instances.flatMap((i) => i.files));
+/** The files of the style being tried: upright or italic, of the chosen instance for a set of static styles. */
+const filesNow = () => {
+  if (plan.mode === 'instances') {
+    const i = plan.instances.find((x) => x.name === el.inst?.value) ?? plan.instances[0];
+    return italic && i.italicFiles.length ? i.italicFiles : i.files;
+  }
+  return italic && plan.italicFiles.length ? plan.italicFiles : plan.files;
+};
 
 function render() {
   const arts = fontArtifacts();
@@ -51,7 +60,8 @@ function render() {
     oninput: (e) => { state.tester.size = Number(e.target.value); applySize(); } });
   el.sizeOut = h('output', { for: 'tester-size', class: 'mono' });
   const fileOptions = (list) => list.map((a) => h('option', { value: a.file_name, text: `${a.format.toUpperCase()} · ${a.file_name}` }));
-  el.fmt = h('select', { id: 'tester-fmt', 'aria-label': 'Font file', onchange: () => load(arts.find((a) => a.file_name === el.fmt.value)) }, fileOptions(plan.mode === 'instances' ? plan.instances[0].files : arts));
+  if (!plan.hasItalic) italic = false;
+  el.fmt = h('select', { id: 'tester-fmt', 'aria-label': 'Font file', onchange: () => load(filesNow().find((a) => a.file_name === el.fmt.value)) }, fileOptions(plan.mode === 'instances' ? plan.instances[0].files : filesNow()));
   el.weightRow = null;
   if (plan.mode === 'variable') {
     const [lo, hi] = plan.range;
@@ -63,18 +73,28 @@ function render() {
   } else if (plan.mode === 'instances') {
     el.inst = h('select', { id: 'tester-inst', 'aria-label': 'Style',
       onchange: () => {
-        const i = plan.instances.find((x) => x.name === el.inst.value);
-        el.fmt.replaceChildren(...fileOptions(i.files));
-        load(i.files[0]);
+        const list = filesNow();
+        el.fmt.replaceChildren(...fileOptions(list));
+        load(list[0]);
       } }, plan.instances.map((i) => h('option', { value: i.name, text: `${i.name} · ${i.weight}` })));
     el.weightRow = h('label', { class: 'inline', for: 'tester-inst' }, 'Style', el.inst);
   }
   el.status = h('p', { class: 'help', role: 'status', id: 'tester-status' });
   el.samples = h('div', { class: 'chips', role: 'group', 'aria-label': 'Sample text' });
+  el.italic = plan.hasItalic
+    ? h('label', { class: 'check', for: 'tester-italic' },
+      h('input', { type: 'checkbox', id: 'tester-italic', checked: italic, onchange: (e) => {
+        italic = e.target.checked;
+        const list = filesNow();
+        el.fmt.replaceChildren(...fileOptions(list));
+        load(list[0]);
+      } }), h('span', { text: 'Italic' }))
+    : null;
   el.cmp = h('input', { type: 'checkbox', id: 'tester-cmp', onchange: () => { el.compare.hidden = !el.cmp.checked; applySize(); } });
   root.replaceChildren(h('div', { class: 'tester-layout' }, head,
     h('div', { class: 'tester-controls' },
       el.weightRow,
+      el.italic,
       h('label', { class: 'inline', for: 'tester-fmt' }, 'Font', el.fmt),
       h('label', { class: 'inline', for: 'tester-size' }, 'Size', el.size, el.sizeOut),
       h('label', { class: 'check', for: 'tester-cmp' }, el.cmp, h('span', { text: 'Compare with a system font' }))),
@@ -82,7 +102,7 @@ function render() {
     h('div', { class: 'tester-stage' }, el.area, el.compare)));
   renderSamples();
   applySize();
-  load(plan.mode === 'instances' ? plan.instances[0].files[0] : arts[0]);
+  load(filesNow()[0]);
 }
 
 /** Variable font: the slider sets the `wght` axis on the sample text (and the system-font comparison stays untouched). */
@@ -119,6 +139,7 @@ function setStatus(text, bad = false) {
 /** Point the sample text (and nothing else) at the loaded face. */
 function useFace(art, size = art.size) {
   el.area.style.fontFamily = fontStack(familyName);
+  el.area.style.fontStyle = italic ? 'italic' : 'normal';
   applyWeight();
   setStatus(`Loaded ${art.file_name} (${fmtBytes(size)})`);
 }
@@ -134,7 +155,9 @@ async function load(art) {
     if (my !== seq) return;
     const name = `MyFonty Test ${my}`;
     // A variable file gets the whole axis as its weight range, so `font-weight` agrees with the slider.
-    const next = plan?.mode === 'variable' ? new FontFace(name, bytes, { weight: faceWeight(plan.range) }) : new FontFace(name, bytes);
+    // The face says it is the italic (or upright) one, so the browser uses the real drawings and never slants them again.
+    const style = art.italic ? 'italic' : 'normal';
+    const next = plan?.mode === 'variable' ? new FontFace(name, bytes, { weight: faceWeight(plan.range), style }) : new FontFace(name, bytes, { style });
     await next.load();
     if (my !== seq) return;
     dropFace();

@@ -100,10 +100,19 @@ leave it off, or the page will use the fallback font for characters outside the 
 
 Without masters a build describes exactly one style (`style.weight`, `style.italic`, `style.width`); for
 several weights of one family use the multi-weight build described in
-[Variable fonts and weights](#variable-fonts-and-weights). Build other styles (italics, widths) as separate runs with the same `names.family` and different
+[Variable fonts and weights](#variable-fonts-and-weights). With `[italic]` enabled the italic companion is built in the same run, and the stylesheet gets `font-style: italic`
+rules for it ([ITALICS.md](ITALICS.md)). Build other styles (widths) as separate runs with the same `names.family` and different
 weight/italic settings, then include all the generated stylesheets: the browser matches
 `font-weight` / `font-style` / `font-stretch` to the right file. `font-stretch` is only written
 when the width class is not 5 (normal).
+
+## Italics
+
+With `[italic] enabled = true` the build also writes `<Family>-Italic.<ext>`, `<Family>-BoldItalic.<ext>`, ... and, for
+a multi-weight family, `<Family>-Italic-VF.<ext>`. The stylesheet lists them with `font-style: italic` next to
+the upright `font-style: normal` faces, so `font-style: italic` in your CSS selects the drawn or synthesized
+italic instead of the browser's fake slant. The specimen page has an **Italic** toggle and the tester previews
+the italic of every weight; `myfonty.json` marks the italic files with `"italic": true`.
 
 ## Variable fonts and weights
 

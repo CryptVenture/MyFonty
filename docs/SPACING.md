@@ -131,6 +131,12 @@ measure, apply, check_sizes}`, `kerning::build`.
 | `MF063` | warning | glyph looks mis-sized or mislabeled |
 | `MF064` | info | more kerning pairs than the legacy `kern` table holds; TrueType keeps GPOS only |
 
+## 7b. Italics
+
+A synthesized italic is spaced again after the slant by the same engine (bearings and kerning of the sheared
+shapes) for letters, digits and symbols of standalone scripts; marks, joined and Indic scripts, CJK and icons
+keep their advance. See [ITALICS.md](ITALICS.md).
+
 ## 8. Limitations
 
 * Profiles use the outer silhouette; scripts with marks above/below that matter (Arabic, Indic) and

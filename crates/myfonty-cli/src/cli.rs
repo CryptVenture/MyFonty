@@ -490,6 +490,26 @@ pub struct ConfigArgs {
     #[arg(long, hide = true, overrides_with = "auto_weights")]
     pub no_auto_weights: bool,
 
+    // ---- italics --------------------------------------------------------------------------
+    /// Also build an italic companion of every weight: synthesized from the upright, or drawn where
+    /// `--italic-dir` has the glyph. (`--italic` is different: it marks the base font itself as italic.)
+    #[arg(long, help_heading = "Italics", overrides_with = "no_make_italic")]
+    pub make_italic: bool,
+    #[arg(long, hide = true, overrides_with = "make_italic")]
+    pub no_make_italic: bool,
+    /// Lean of the italic in degrees to the right, -30..=30 (12 is usual; 0 adds no slant, for fonts that already lean).
+    #[arg(long, value_name = "DEG", help_heading = "Italics", allow_negative_numbers = true, value_parser = parse_slant)]
+    pub slant: Option<f32>,
+    /// Folder of drawn italic glyphs (same file names as the input folder); glyphs it lacks are
+    /// synthesized. Implies `--make-italic`.
+    #[arg(long, value_name = "DIR", help_heading = "Italics")]
+    pub italic_dir: Option<PathBuf>,
+    /// Do not widen the vertical strokes of synthesized italics to keep their thickness after the slant.
+    #[arg(long, help_heading = "Italics", overrides_with = "italic_compensate")]
+    pub no_italic_compensate: bool,
+    #[arg(long, hide = true, overrides_with = "no_italic_compensate")]
+    pub italic_compensate: bool,
+
     // ---- features -------------------------------------------------------------------------
     /// Build `liga` from ligature files such as f_i.svg (default on).
     #[arg(long, help_heading = "Features", overrides_with = "no_ligatures")]
@@ -657,6 +677,19 @@ fn ranged(s: &str, range: &std::ops::RangeInclusive<f32>) -> Result<f32, String>
     match s.parse::<f32>() {
         Ok(v) if v.is_finite() && range.contains(&v) => Ok(v),
         _ => Err(format!("`{s}` is not a number between {} and {}", range.start(), range.end())),
+    }
+}
+
+fn parse_slant(s: &str) -> Result<f32, String> {
+    let v: f32 = s.trim().parse().map_err(|_| format!("`{s}` is not a number"))?;
+    if v.is_finite() && myfonty_core::ITALIC_ANGLE_RANGE.contains(&v) {
+        Ok(v)
+    } else {
+        Err(format!(
+            "the slant must be between {} and {} degrees",
+            myfonty_core::ITALIC_ANGLE_RANGE.start(),
+            myfonty_core::ITALIC_ANGLE_RANGE.end()
+        ))
     }
 }
 

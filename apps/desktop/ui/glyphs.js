@@ -6,6 +6,7 @@ import { glyphSvg, metricsOf, GUIDES } from './glyphart.js';
 import { GLYPH_FIELDS, ALIGN_CLASSES } from './schema.js';
 import { allDiagnostics, countBySeverity, targetKey, diagList } from './diagnostics.js';
 import { reveal } from './api.js';
+import { italicOn, italicOrigin } from './italics.js';
 import { hasMasters, weightStops, weightRange, tickPercent, describeWeight, coverageMap, coverageOf, drawnMasters, COVERAGE } from './weights.js';
 
 let ctx; // { edited(kind), refreshNow(), openSettings(sectionId) }
@@ -52,6 +53,7 @@ export function mountGlyphs(container, context) {
   el.search = h('input', { type: 'search', id: 'glyph-search', placeholder: 'Search by character, U+code, name or file', autocomplete: 'off', spellcheck: false,
     oninput: (e) => { state.filter.query = e.target.value; renderGrid(); } });
   el.kinds = h('div', { class: 'kinds' });
+  el.style = h('div', { class: 'style-switch', hidden: true });
   el.zoom = h('input', { type: 'range', id: 'glyph-zoom', min: 96, max: 240, step: 8, value: 140, 'aria-label': 'Tile size',
     oninput: (e) => el.grid.style.setProperty('--cell', `${e.target.value}px`) });
   el.busy = h('span', { class: 'busy', role: 'status', 'aria-live': 'polite' });
@@ -65,6 +67,7 @@ export function mountGlyphs(container, context) {
   const toolbar = h('div', { class: 'toolbar' },
     h('label', { class: 'search', for: 'glyph-search' }, icon('search'), h('span', { class: 'sr-only', text: 'Search glyphs' }), el.search),
     el.kinds,
+    el.style,
     h('span', { class: 'toolbar-spacer' }),
     el.busy,
     h('label', { class: 'zoom' }, h('span', { class: 'sr-only', text: 'Tile size' }), h('span', { class: 'zoom-small', 'aria-hidden': 'true', text: 'A' }), el.zoom, h('span', { class: 'zoom-big', 'aria-hidden': 'true', text: 'A' })),
@@ -79,9 +82,11 @@ export function mountGlyphs(container, context) {
   on('preview-busy', renderBusy);
   on('cfg-changed', renderWeightBar);
   on('weight', syncWeightBar);
+  on('italic-preview', renderStyleSwitch);
+  on('cfg-changed', renderStyleSwitch);
   on('selection', () => { markSelected(); renderDetail(true); });
   on('diag-toggle', renderDiagPanel);
-  on('project', () => { items = []; state.filter = { query: '', kind: 'all' }; el.search.value = ''; weightSig = ''; renderWeightBar(); });
+  on('project', () => { items = []; state.filter = { query: '', kind: 'all' }; el.search.value = ''; weightSig = ''; delete el.style.dataset.cur; renderStyleSwitch(); renderWeightBar(); });
   renderDiagPanel();
   renderDetail(true);
 }
@@ -129,7 +134,20 @@ function syncWeightBar() {
   el.wReset.hidden = base;
 }
 
+/** Upright | Italic, only for a project that makes an italic companion. What it shows is what a build writes. */
+function renderStyleSwitch() {
+  const cfg = state.cfg;
+  const on_ = cfg && italicOn(cfg);
+  el.style.hidden = !on_;
+  if (!on_) { el.style.replaceChildren(); return; }
+  const cur = state.previewItalic ? 'italic' : 'upright';
+  if (el.style.dataset.cur === cur && el.style.firstChild) return;
+  el.style.dataset.cur = cur;
+  el.style.replaceChildren(toggles([{ value: 'upright', label: 'Upright' }, { value: 'italic', label: 'Italic' }], cur, (v) => ctx.setItalicPreview(v === 'italic'), 'Style shown'));
+}
+
 function onPreview() {
+  renderStyleSwitch();
   renderWeightBar();
   items = glyphItems();
   renderKinds();
@@ -210,8 +228,11 @@ function renderGrid() {
   const focusKey = sel && vis.some((i) => i.key === sel) ? sel : vis[0]?.key;
   el.grid.innerHTML = vis.map((i) => {
     const s = sev.get(i.key);
+    const origin = i.generated || i.stub ? null : italicOrigin(pv, i.g.name);
     const badges = [
       i.generated ? '<span class="badge badge-gen">generated</span>' : '',
+      origin === 'drawn' ? '<span class="badge badge-drawn" title="You drew this italic glyph">drawn</span>' : '',
+      origin === 'synthesized' ? '<span class="badge badge-synth" title="Slanted from the upright glyph">slanted</span>' : '',
       i.ignored ? '<span class="badge badge-off">left out</span>' : '',
       s ? `<span class="dot dot-${s}" title="${esc(severityLabel[s])}"><span class="sr-only">${esc(severityLabel[s])} on this glyph</span></span>` : '',
     ].join('');
@@ -319,6 +340,8 @@ function updateDetail(it) {
   fact('Advance', it.stub ? null : `${g.advance} units`);
   if (!it.stub && g.path_d && g.lsb != null) { fact('Left bearing', `${g.lsb} units`); fact('Right bearing', `${g.rsb} units`); }
   if (entry) fact('Mapping', mappingLabel(entry.mapping));
+  const origin = it.stub || it.generated ? null : italicOrigin(pv, g.name);
+  if (origin) fact('Italic', origin === 'drawn' ? 'Drawn by you (italic folder)' : `Slanted from the upright by ${pv.italic_info?.angle ?? ''}°`);
   const drawn = drawnMasters(state.scan?.masters);
   if (drawn.length && !it.stub) {
     const cov = coverageOf(coverageMap(allDiagnostics(), state.scan.masters), it.stem, g.name);

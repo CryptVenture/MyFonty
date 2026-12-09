@@ -123,6 +123,18 @@ pub fn apply_overrides(cfg: &mut Config, a: &ConfigArgs) {
     set_flag(&mut sy.respace, a.respace, a.no_respace);
     set_flag(&mut sy.auto_weights, a.auto_weights, a.no_auto_weights);
 
+    // italic companion (`--italic` / `--italic-angle` above are about the base font itself)
+    let it = &mut cfg.italic;
+    set_flag(&mut it.enabled, a.make_italic, a.no_make_italic);
+    if a.italic_dir.is_some() && !a.no_make_italic {
+        it.enabled = true;
+    }
+    if let Some(d) = &a.italic_dir {
+        it.dir = Some(d.clone());
+    }
+    set(&mut it.angle, &a.slant);
+    set_flag(&mut it.compensate, a.italic_compensate, a.no_italic_compensate);
+
     // features
     set_flag(&mut cfg.features.ligatures, a.ligatures, a.no_ligatures);
     set_flag(&mut cfg.features.alternates, a.alternates, a.no_alternates);
@@ -244,11 +256,17 @@ pub fn check(cfg: &Config) -> Result<(), CliError> {
     }
     myfonty_core::validate_spacing(cfg)?;
     myfonty_core::validate_weights(cfg)?;
+    myfonty_core::validate_italic(cfg)?;
     check_input_dir(&cfg.input.dir)?;
     for m in &cfg.masters {
         if let Some(d) = &m.dir {
             check_folder(d, &format!("folder of master `{}`", m.name), "`dir` of that [[masters]] entry")?;
         }
+    }
+    if cfg.italic.enabled
+        && let Some(d) = &cfg.italic.dir
+    {
+        check_folder(d, "italic folder", "`dir` under [italic] or --italic-dir")?;
     }
     Ok(())
 }
@@ -603,6 +621,57 @@ mod tests {
         assert_eq!(discover_config(Some(t.path()), None), Some(t.path().join("myfonty.toml")));
         let explicit = t.path().join("x.json");
         assert_eq!(discover_config(Some(t.path()), Some(&explicit)), Some(explicit));
+    }
+
+    #[test]
+    fn italic_flags_do_not_collide_with_the_base_font_italic_flags() {
+        // --italic / --italic-angle still mean "the base font itself is italic"
+        let mut cfg = Config::default();
+        apply_overrides(&mut cfg, &parse(&["--italic", "--italic-angle", "-9"]));
+        assert!(cfg.style.italic && cfg.style.italic_angle == -9.0 && !cfg.italic.enabled);
+
+        // the companion is asked for with --make-italic / --slant / --italic-dir
+        let mut cfg = Config::default();
+        apply_overrides(&mut cfg, &parse(&["--make-italic", "--slant", "-6.5"]));
+        assert!(cfg.italic.enabled && cfg.italic.angle == -6.5 && !cfg.style.italic);
+        assert!(cfg.italic.dir.is_none() && cfg.italic.compensate);
+
+        // a drawn folder implies the companion; --no-make-italic wins over it
+        let mut cfg = Config::default();
+        apply_overrides(&mut cfg, &parse(&["--italic-dir", "it", "--no-italic-compensate"]));
+        assert!(cfg.italic.enabled && !cfg.italic.compensate);
+        assert_eq!(cfg.italic.dir, Some(PathBuf::from("it")));
+        apply_overrides(&mut cfg, &parse(&["--make-italic", "--no-make-italic", "--italic-dir", "it"]));
+        assert!(!cfg.italic.enabled);
+
+        // no flag: the project file's section is left alone
+        let mut cfg = Config::default();
+        cfg.italic.enabled = true;
+        cfg.italic.angle = 8.0;
+        let before = cfg.clone();
+        apply_overrides(&mut cfg, &parse(&[]));
+        assert_eq!(cfg, before);
+    }
+
+    #[test]
+    fn slant_is_range_checked_and_italic_settings_are_validated() {
+        for bad in ["31", "-30.5", "x", "nan"] {
+            assert!(Cli::try_parse_from(["myfonty", "build", "svg", "--slant", bad]).is_err(), "{bad}");
+        }
+        for ok in ["30", "-30", "0", "12.5"] {
+            assert!(Cli::try_parse_from(["myfonty", "build", "svg", "--slant", ok]).is_ok(), "{ok}");
+        }
+        let t = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.input.dir = t.path().to_path_buf();
+        cfg.italic.enabled = true;
+        cfg.style.italic = true;
+        assert_eq!(check(&cfg).unwrap_err().exit_code(), 2, "style.italic together with the companion");
+        cfg.style.italic = false;
+        cfg.italic.dir = Some(t.path().join("nope"));
+        let e = check(&cfg).unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        assert!(e.message().contains("italic"), "{}", e.message());
     }
 
     #[test]

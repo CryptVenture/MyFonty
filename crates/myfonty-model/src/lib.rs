@@ -137,6 +137,11 @@ pub struct Artifact {
     /// ordinary single-weight builds).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<u16>,
+    /// True for the files of the italic companion (static italic instances and the italic variable
+    /// font). Their `instance` is still the upright style name (`"Bold"`), so a front end can pair
+    /// each italic with its upright weight.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub italic: bool,
 }
 
 fn is_false(b: &bool) -> bool {

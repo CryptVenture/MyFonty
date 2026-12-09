@@ -45,6 +45,8 @@ pub struct Config {
     pub variable: VariableConfig,
     /// How weights without drawings are synthesized from the base master.
     pub synthesis: SynthConfig,
+    /// An optional italic companion (drawn, synthesized or mixed) for every weight. See docs/ITALICS.md.
+    pub italic: ItalicConfig,
     /// Distribution package (a zip of the build with licence and readme). See docs/PACKAGING.md.
     pub package: PackageConfig,
     /// Per-glyph overrides keyed by the SVG file stem (e.g. `"U+0067"`, `"g"`).
@@ -74,6 +76,7 @@ impl Default for Config {
             instances: Vec::new(),
             variable: VariableConfig::default(),
             synthesis: SynthConfig::default(),
+            italic: ItalicConfig::default(),
             package: PackageConfig::default(),
             glyphs: BTreeMap::new(),
             strict: false,
@@ -235,6 +238,8 @@ pub struct StyleConfig {
     pub weight: u16,
     /// OS/2 width class 1..=9 (5 = normal).
     pub width: u16,
+    /// Mark the base font ITSELF as italic (your drawings already are italic). This is not the
+    /// switch for an italic companion; see `[italic]`.
     pub italic: bool,
     pub italic_angle: f32,
 }
@@ -580,6 +585,70 @@ impl Default for SynthConfig {
     }
 }
 
+/// Accepted `italic.angle` range, degrees of lean to the right (negative = backslant, 0 = no slant added).
+pub const ITALIC_ANGLE_RANGE: std::ops::RangeInclusive<f32> = -30.0..=30.0;
+/// Default `italic.angle`: the usual slant of an oblique roman.
+pub const DEFAULT_ITALIC_ANGLE: f32 = 12.0;
+
+/// The italic companion of the family: an italic (or oblique) version of every weight, made from
+/// the upright outlines, from a folder of drawn italic glyphs, or both (per glyph: drawn where the
+/// folder has the glyph, synthesized where it does not). Off by default. Not to be confused with
+/// `style.italic`, which only marks the base font itself as italic.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ItalicConfig {
+    /// Build the italic companion: `<Family>-Italic`, `<Family>-BoldItalic`, ... and a variable
+    /// italic font when the family has weights.
+    pub enabled: bool,
+    /// Lean in degrees, positive = to the right (`post.italicAngle` becomes the negative). It is the
+    /// slant ADDED to the synthesized glyphs (0 adds none: right for fonts that already lean, such
+    /// as scripts) and the lean that describes the drawn ones. Range -30..=30.
+    pub angle: f32,
+    /// Folder of drawn italic glyphs (same file naming as the upright folder); relative paths
+    /// resolve against the project file. Glyphs it lacks are synthesized from the upright ones.
+    pub dir: Option<PathBuf>,
+    /// Synthesized glyphs only: widen vertical strokes slightly so the slanted stems keep the
+    /// upright stems' perpendicular thickness (a shear thins them by `cos(angle)`).
+    pub compensate: bool,
+}
+
+impl Default for ItalicConfig {
+    fn default() -> Self {
+        Self { enabled: false, angle: DEFAULT_ITALIC_ANGLE, dir: None, compensate: true }
+    }
+}
+
+impl ItalicConfig {
+    /// Value checks that need no file system (the folder is checked where it is read).
+    /// `style_italic` is `style.italic`: a base font already marked italic cannot get a companion.
+    pub fn check(&self, style_italic: bool) -> crate::Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if !(self.angle.is_finite() && ITALIC_ANGLE_RANGE.contains(&self.angle)) {
+            return Err(crate::Error::Config(format!(
+                "italic.angle must be between {} and {} degrees (got {})",
+                ITALIC_ANGLE_RANGE.start(),
+                ITALIC_ANGLE_RANGE.end(),
+                self.angle
+            )));
+        }
+        if style_italic {
+            return Err(crate::Error::Config(
+                "italic.enabled makes an italic companion of an upright family, but style.italic marks the base \
+                 font itself as italic; turn one of them off"
+                    .into(),
+            ));
+        }
+        if self.dir.as_ref().is_some_and(|d| d.as_os_str().is_empty()) {
+            return Err(crate::Error::Config(
+                "italic.dir must not be empty (omit it to synthesize every glyph)".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// How side bearings (the space either side of each glyph) and kerning pairs are produced.
 /// Defaults give optically even spacing; see docs/SPACING.md.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -677,5 +746,43 @@ mod limits_tests {
             f(&mut l);
             assert!(matches!(l.check(), Err(crate::Error::Config(_))), "{l:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod italic_tests {
+    use super::*;
+
+    #[test]
+    fn italic_is_off_by_default_and_the_section_is_optional() {
+        let cfg = Config::default();
+        assert!(!cfg.italic.enabled && cfg.italic.dir.is_none() && cfg.italic.compensate);
+        assert_eq!(cfg.italic.angle, DEFAULT_ITALIC_ANGLE);
+        let cfg: Config = toml::from_str("[input]\ndir = \"x\"\n").unwrap();
+        assert!(!cfg.italic.enabled);
+        let cfg: Config = toml::from_str("[italic]\nenabled = true\nangle = -6.5\ndir = \"it\"\n").unwrap();
+        assert_eq!((cfg.italic.enabled, cfg.italic.angle), (true, -6.5));
+        assert_eq!(cfg.italic.dir.as_deref(), Some(std::path::Path::new("it")));
+        assert!(toml::from_str::<Config>("[italic]\nangel = 3\n").is_err(), "unknown keys are errors");
+        let json = serde_json::to_string(&Config::default()).unwrap();
+        assert_eq!(serde_json::from_str::<Config>(&json).unwrap().italic, ItalicConfig::default());
+    }
+
+    #[test]
+    fn italic_settings_are_checked_only_when_enabled() {
+        let on = ItalicConfig { enabled: true, ..Default::default() };
+        assert!(on.check(false).is_ok());
+        for angle in [0.0, -30.0, 30.0, 12.5, -0.1] {
+            assert!(ItalicConfig { angle, ..on.clone() }.check(false).is_ok(), "{angle}");
+        }
+        for angle in [30.1, -31.0, f32::NAN, f32::INFINITY] {
+            assert!(ItalicConfig { angle, ..on.clone() }.check(false).is_err(), "{angle}");
+        }
+        let e = on.check(true).unwrap_err().to_string();
+        assert!(e.contains("style.italic") && e.contains("italic.enabled"), "{e}");
+        assert!(ItalicConfig { dir: Some("".into()), ..on.clone() }.check(false).is_err());
+        // an off section is never an error, whatever it holds
+        let off = ItalicConfig { enabled: false, angle: 99.0, ..Default::default() };
+        assert!(off.check(true).is_ok());
     }
 }

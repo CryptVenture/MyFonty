@@ -105,7 +105,10 @@ fn path_kind(path: String) -> &'static str {
 async fn scan_folder(config: Config) -> UiResult<ScanView> {
     blocking(move || {
         let view = ScanView::from(myfonty_core::scan(&config)?);
-        Ok(view.with_masters(myfonty_core::scan_weights(&config)?))
+        let italic = (config.italic.enabled || config.italic.dir.is_some())
+            .then(|| myfonty_core::scan_italic(&config))
+            .transpose()?;
+        Ok(view.with_masters(myfonty_core::scan_weights(&config)?).with_italic(italic))
     })
     .await
 }
@@ -128,6 +131,25 @@ async fn preview_folder(config: Config) -> UiResult<Preview> {
 #[tauri::command]
 async fn preview_weight(config: Config, weight: Option<f32>) -> UiResult<Preview> {
     blocking(move || myfonty_core::preview_weight(&config, weight)).await
+}
+
+/// The glyphs of the italic companion at `weight` (`None` = the base weight): drawn where the italic
+/// folder has them, slanted elsewhere, exactly as a build makes them. Errors when `italic.enabled` is off.
+#[tauri::command]
+async fn preview_italic(config: Config, weight: Option<f32>) -> UiResult<Preview> {
+    blocking(move || myfonty_core::preview_italic(&config, weight)).await
+}
+
+/// The italic settings' rules (default angle, range): the core's numbers, so the UI never guesses.
+#[tauri::command]
+fn italic_defaults() -> myfonty_core::ItalicDefaults {
+    myfonty_core::italic_defaults()
+}
+
+/// Measures the lean of the upright glyphs and of the drawn italic folder and suggests `italic.angle`.
+#[tauri::command]
+async fn detect_italic_lean(config: Config) -> UiResult<myfonty_core::LeanDetection> {
+    blocking(move || myfonty_core::detect_italic_lean(&config)).await
 }
 
 #[tauri::command]
@@ -336,6 +358,9 @@ pub fn run() {
             scan_folder,
             preview_folder,
             preview_weight,
+            preview_italic,
+            italic_defaults,
+            detect_italic_lean,
             standard_weights,
             build_font,
             package_build,

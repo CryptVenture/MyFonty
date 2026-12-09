@@ -18,6 +18,9 @@ myfonty uninstall dist                        # or: myfonty uninstall --family "
 * **One file per style**: the TTF by default (`--format otf` installs the OTF instead; a style that only has an
   OTF falls back to it). TTF and OTF of the same style are never installed together: two entries for one font
   confuse every operating system.
+* **Italic styles** ([ITALICS.md](ITALICS.md)) are styles of their own: `<Family>-Italic.ttf` and `<Family>-BoldItalic.ttf`
+  are installed with the upright fonts (one file per style, the same rules), and `--variable` installs both
+  `<Family>-VF.ttf` and `<Family>-Italic-VF.ttf`. Uninstalling removes them together.
 * **Multi-weight families**: the **static instances** (`<Family>-Light.ttf`, ...) by default, because every app
   handles them, including Office and older software. `--variable` installs the variable font
   (`<Family>-VF.ttf`) **instead** (not in addition, to avoid duplicates). Switching between the two later

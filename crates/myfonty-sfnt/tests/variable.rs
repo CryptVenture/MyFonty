@@ -283,6 +283,7 @@ fn var_font(default: f64, others: &[f64], kind: Kern, instances: &[(&str, f32)])
         axes: vec![Axis { tag: "wght".into(), name: "Weight".into(), min, default: default as f32, max }],
         masters,
         instances: instances.iter().map(|(n, w)| Instance { name: n.to_string(), weight: *w }).collect(),
+        stat_ital: false,
     });
     font
 }
@@ -907,6 +908,7 @@ fn big_pair_set_uses_extension_and_stays_exact() {
             })
             .collect(),
         instances: vec![Instance { name: "Regular".into(), weight: 400.0 }],
+        stat_ital: false,
     });
     font.variation.as_mut().unwrap().masters.sort_by(|a, b| a.location.total_cmp(&b.location));
     let data = build_variable_ttf(&font, 0.5).unwrap();
@@ -1261,4 +1263,72 @@ fn external_tools_accept_default_in_the_middle_of_100_and_700() {
 #[test]
 fn external_tools_accept_default_at_the_light_end() {
     external_check(&var_font(100.0, &[500.0, 900.0], Kern::Few, &[("Thin", 100.0), ("Heavy", 900.0)]), "light.ttf");
+}
+
+/// The italic companion of a variable family: the same fvar (no `ital` axis), instance names that
+/// say Italic, `STAT` with an `ital` axis whose value is 1 ("Italic"); the upright one is "Roman" 0
+/// linked to 1.
+#[test]
+fn italic_variable_font_names_its_instances_and_pairs_with_the_upright_in_stat() {
+    use read_fonts::tables::stat::AxisValue;
+    let name_of = |f: &FontRef, id: u16| -> String {
+        let name = f.name().unwrap();
+        name.name_record()
+            .iter()
+            .find(|r| r.platform_id() == 3 && r.name_id().to_u16() == id)
+            .map(|r| r.string(name.string_data()).unwrap().to_string())
+            .unwrap_or_default()
+    };
+    let ital_values = |f: &FontRef| -> Vec<(String, f64, Option<f64>)> {
+        let stat = f.stat().unwrap();
+        let axes = stat.design_axes().unwrap();
+        let ital = axes.iter().position(|a| a.axis_tag() == read_fonts::types::Tag::new(b"ital")).expect("ital axis");
+        let mut out = Vec::new();
+        for v in stat.offset_to_axis_values().unwrap().unwrap().axis_values().iter().flatten() {
+            match v {
+                AxisValue::Format1(a) if a.axis_index() as usize == ital => {
+                    out.push((name_of(f, a.value_name_id().to_u16()), a.value().to_f64(), None));
+                }
+                AxisValue::Format3(a) if a.axis_index() as usize == ital => {
+                    out.push((
+                        name_of(f, a.value_name_id().to_u16()),
+                        a.value().to_f64(),
+                        Some(a.linked_value().to_f64()),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        out
+    };
+
+    let mut upright = three_master();
+    upright.variation.as_mut().unwrap().stat_ital = true;
+    let up = build_variable_ttf(&upright, 0.5).unwrap();
+    let uf = FontRef::new(&up).unwrap();
+    assert_eq!(ital_values(&uf), [("Roman".to_string(), 0.0, Some(1.0))]);
+
+    let mut italic = three_master();
+    italic.style.italic = true;
+    italic.style.italic_angle = -12.0;
+    italic.names.subfamily = "Italic".into();
+    italic.variation.as_mut().unwrap().stat_ital = true;
+    let it = build_variable_ttf(&italic, 0.5).unwrap();
+    assert!(problems(&it).is_empty(), "{:?}", problems(&it));
+    let f = FontRef::new(&it).unwrap();
+    assert_eq!(ital_values(&f), [("Italic".to_string(), 1.0, None)]);
+    let fvar = f.fvar().unwrap();
+    assert_eq!(fvar.axes().unwrap().len(), 1, "the italic is a separate font, not an fvar axis");
+    let instance_names: Vec<String> =
+        fvar.instances().unwrap().iter().map(|i| name_of(&f, i.unwrap().subfamily_name_id.to_u16())).collect();
+    assert!(!instance_names.is_empty() && instance_names.iter().all(|n| n.contains("Italic")), "{instance_names:?}");
+    assert_eq!(f.post().unwrap().italic_angle().to_f64(), -12.0);
+    assert!(f.os2().unwrap().fs_selection().contains(read_fonts::tables::os2::SelectionFlags::ITALIC));
+
+    // without `stat_ital` there is no ital axis at all
+    let plain = build_variable_ttf(&three_master(), 0.5).unwrap();
+    let pf = FontRef::new(&plain).unwrap();
+    assert!(
+        !pf.stat().unwrap().design_axes().unwrap().iter().any(|a| a.axis_tag() == read_fonts::types::Tag::new(b"ital"))
+    );
 }

@@ -123,6 +123,9 @@ pub fn report(outcome: Result<BuildReport, Error>, cfg: &Config, json: bool, ui:
 fn summarize(rep: &BuildReport, ui: &Ui) {
     let (_, warnings, _) = ui::counts(&rep.diagnostics);
     let weights = if rep.weights.is_empty() { String::new() } else { format!(", {} weights", rep.weights.len()) };
+    if let Some(it) = &rep.italic {
+        ui.log(format!("Italic: {}\u{b0} lean, {} glyph(s) drawn, {} synthesized", it.angle, it.drawn, it.synthesized));
+    }
     ui.success(format!(
         "Built {} {}: {} glyphs{weights}, {} files in {}",
         rep.family,
@@ -190,6 +193,7 @@ mod tests {
             artifacts: vec![],
             diagnostics: diags,
             weights: vec![],
+            italic: None,
         }
     }
 
@@ -252,6 +256,23 @@ mod tests {
         assert!(pos("Variable font") < pos("F-VF.ttf") && pos("F-VF.ttf") < pos("Light (300, synthesized)"));
         assert!(pos("F-Light.ttf") < pos("Regular (400)") && pos("F-Regular.ttf") < pos("Other files"));
         assert!(pos("F.css") > pos("Other files"));
+        // italics sit with their weight; the italic variable font next to the upright one
+        r.artifacts.push(Artifact {
+            instance: Some("Light".into()),
+            weight: Some(300),
+            italic: true,
+            ..art("F-LightItalic.ttf", Format::Ttf, Some("Light"), Some(300), false)
+        });
+        r.artifacts.push(Artifact { italic: true, ..art("F-Italic-VF.ttf", Format::Ttf, None, None, true) });
+        let lines = file_lines(&r);
+        let pos = |needle: &str| {
+            lines.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle}: {lines:?}"))
+        };
+        assert!(pos("F-VF.ttf") < pos("F-Italic-VF.ttf") && pos("F-Italic-VF.ttf") < pos("Light (300, synthesized)"));
+        assert!(
+            pos("Light (300, synthesized)") < pos("F-LightItalic.ttf")
+                && pos("F-LightItalic.ttf") < pos("Regular (400)")
+        );
         // single-style builds stay flat
         let mut flat = rep(vec![]);
         flat.artifacts = vec![art("F.ttf", Format::Ttf, None, None, false)];

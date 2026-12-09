@@ -137,7 +137,7 @@ fn validate<'a>(cfg: &'a Config, base_name: &str) -> Result<Vec<Plan<'a>>> {
     Ok(plans)
 }
 
-fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+pub(crate) fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
@@ -413,6 +413,7 @@ pub(crate) fn attach(cfg: &Config, base: &mut StageOut, progress: &dyn ProgressS
         }],
         masters,
         instances,
+        stat_ital: false,
     });
     base.diags.extend(diags);
     Ok(())
@@ -423,7 +424,7 @@ fn stem_ratio(base: u16, w: u16) -> f64 {
 }
 
 /// Keep the base's pair list; values come from the master (missing = 0 = dropped).
-fn restrict_kerning(master: &[KernPair], base_pairs: &[(String, String)]) -> Vec<KernPair> {
+pub(crate) fn restrict_kerning(master: &[KernPair], base_pairs: &[(String, String)]) -> Vec<KernPair> {
     let table: HashMap<(&str, &str), i16> =
         master.iter().map(|k| ((k.left.as_str(), k.right.as_str()), k.value)).collect();
     base_pairs

@@ -68,7 +68,7 @@ pub fn open_project(path: &Path) -> Result<ProjectInfo> {
     let mut config = myfonty_core::load_config(path)?;
     config.input.dir = tidy(&config.input.dir);
     config.output.dir = tidy(&config.output.dir);
-    for dir in config.masters.iter_mut().filter_map(|m| m.dir.as_mut()) {
+    for dir in config.masters.iter_mut().filter_map(|m| m.dir.as_mut()).chain(config.italic.dir.iter_mut()) {
         *dir = tidy(dir);
     }
     let name = if config.names.family.is_empty() {
@@ -255,7 +255,9 @@ impl Trust {
         self.trust_output_dir(&info.config.output.dir);
         self.trust_reveal_dir(&info.config.input.dir);
         // Weight folders of a multi-weight project are project folders too.
-        for dir in info.config.masters.iter().filter_map(|m| m.dir.as_deref()) {
+        // So is the folder of drawn italic glyphs.
+        for dir in info.config.masters.iter().filter_map(|m| m.dir.as_deref()).chain(info.config.italic.dir.as_deref())
+        {
             self.trust_reveal_dir(dir);
         }
         if let Some(p) = &info.project_path {
@@ -384,6 +386,32 @@ mod tests {
         let mut t = Trust::default();
         t.trust_project(&back);
         assert!(t.authorize_reveal(&bold).is_ok(), "master folders are project folders");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn italic_folder_roundtrips_relative_and_is_trusted_with_the_project() {
+        let dir = scratch("italic");
+        let (svgs, italic) = (dir.join("Upright"), dir.join("Italic"));
+        std::fs::create_dir_all(&svgs).unwrap();
+        std::fs::create_dir_all(&italic).unwrap();
+        let mut cfg = config_for_folder(&svgs);
+        cfg.output.dir = dir.join("out");
+        cfg.italic.enabled = true;
+        cfg.italic.angle = 9.5;
+        cfg.italic.dir = Some(italic.clone());
+        let file = dir.join(PROJECT_FILE);
+        save_project(&cfg, &file).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[italic]") && text.contains("dir = \"Italic\""), "{text}");
+        let back = open_project(&file).unwrap();
+        assert_eq!(back.config, cfg);
+        let mut t = Trust::default();
+        t.trust_project(&back);
+        assert!(t.authorize_reveal(&italic).is_ok(), "the italic folder is a project folder");
+        // a folder only a project file names, outside the project, is not trusted before the project is opened
+        let other = Trust::default();
+        assert!(other.authorize_reveal(&italic).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

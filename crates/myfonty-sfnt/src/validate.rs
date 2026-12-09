@@ -29,6 +29,9 @@
 //! | MF117 | `GDEF` `ItemVariationStore` malformed |
 //! | MF118 | a `GPOS` `VariationIndex` device table references a missing delta set / `GDEF` store |
 //! | MF119 | variable font consistency (outlines that cannot vary, `OS/2` weight vs `fvar` default) |
+//! | MF147 | the italic bit of `OS/2.fsSelection` and `head.macStyle` disagree |
+//! | MF148 | the style name (IDs 2 / 17) disagrees with the italic bit, or `REGULAR` is set together with `ITALIC` |
+//! | MF149 | `hhea` caret slope does not match `post.italicAngle` |
 
 use kurbo::{BezPath, Shape};
 use myfonty_model::Diagnostic;
@@ -123,6 +126,7 @@ pub fn validate(sfnt: &[u8]) -> Vec<Diagnostic> {
     }
     check_name(&font, &mut r);
     check_os2(&font, &mut r);
+    check_italic(&font, &mut r);
     r.0
 }
 
@@ -373,6 +377,66 @@ fn check_name(font: &FontRef, r: &mut Report) {
                 }
                 Some(_) => {}
             }
+        }
+    }
+}
+
+/// Italic consistency (`MF147`-`MF149`): the angle, the style bits, the caret and the style name all
+/// have to tell the same story, or Windows / macOS / Word pair the family wrongly.
+fn check_italic(font: &FontRef, r: &mut Report) {
+    use read_fonts::tables::head::MacStyle;
+    let (Ok(os2), Ok(head), Ok(post)) = (font.os2(), font.head(), font.post()) else { return };
+    let sel = os2.fs_selection();
+    let sel_italic = sel.contains(SelectionFlags::ITALIC) || sel.contains(SelectionFlags::OBLIQUE);
+    let mac_italic = head.mac_style().contains(MacStyle::ITALIC);
+    let angle = post.italic_angle().to_f64();
+    if sel_italic != mac_italic {
+        r.warn(
+            "MF147",
+            format!(
+                "the italic bit is {} in OS/2.fsSelection but {} in head.macStyle (post.italicAngle is {angle})",
+                if sel_italic { "set" } else { "clear" },
+                if mac_italic { "set" } else { "clear" }
+            ),
+        );
+    }
+    if sel.contains(SelectionFlags::ITALIC) && sel.contains(SelectionFlags::REGULAR) {
+        r.warn("MF148", "OS/2.fsSelection has both ITALIC and REGULAR set");
+    }
+    if let Ok(name) = font.name() {
+        let text = |id: u16| {
+            name.name_record()
+                .iter()
+                .find(|rec| rec.platform_id() == 3 && rec.name_id().to_u16() == id)
+                .and_then(|rec| rec.string(name.string_data()).ok())
+                .map(|s| s.to_string())
+        };
+        let style = text(17).or_else(|| text(2));
+        if let Some(style) = style {
+            let says =
+                style.split_whitespace().any(|t| t.eq_ignore_ascii_case("italic") || t.eq_ignore_ascii_case("oblique"));
+            if says != sel_italic {
+                r.warn(
+                    "MF148",
+                    format!(
+                        "the style name `{style}` {} italic but the OS/2.fsSelection italic bit is {}",
+                        if says { "says" } else { "does not say" },
+                        if sel_italic { "set" } else { "clear" }
+                    ),
+                );
+            }
+        }
+    }
+    if let Ok(hhea) = font.hhea() {
+        let (rise, run) = (f64::from(hhea.caret_slope_rise()), f64::from(hhea.caret_slope_run()));
+        let caret = if rise == 0.0 { 0.0 } else { -(run / rise).atan().to_degrees() };
+        if (caret - angle).abs() > 1.0 {
+            r.warn(
+                "MF149",
+                format!(
+                    "hhea caret slope ({rise}/{run}, about {caret:.1} degrees) does not match post.italicAngle {angle}"
+                ),
+            );
         }
     }
 }

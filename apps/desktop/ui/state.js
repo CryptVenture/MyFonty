@@ -10,6 +10,8 @@ export const state = {
   settingsSection: 'names',
 
   weight: null,          // weight shown by the scrubber (null = the base master); only used with extra weights
+  previewItalic: false,  // the Glyphs view shows the italic half of the family (only with italic.enabled)
+  italicDefaults: null,  // { angle, min_angle, max_angle } from the backend (core)
   preview: null,         // Preview from core::preview
   previewError: null,
   previewBusy: false,

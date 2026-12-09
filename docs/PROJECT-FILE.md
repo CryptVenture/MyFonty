@@ -155,6 +155,9 @@ enabled = true
 static_instances = true
 ```
 
+An italic companion adds the optional `[italic]` table (`enabled`, `angle`, `dir`, `compensate`, see
+[CONFIG.md](CONFIG.md#italic) and [ITALICS.md](ITALICS.md)). It is optional too, and `format_version` stays `1`.
+
 These keys are optional and **`format_version` stays `1`**: a project without masters is read and built as
 before. Because they are new keys, an older MyFonty (which rejects unknown keys) cannot open a project that
 uses them. A saved file always contains the whole configuration, so even a single-style project written by
@@ -167,7 +170,7 @@ The full key list is in [CONFIG.md](CONFIG.md). `tests/fixtures/mini/` contains 
 
 * On **load**, a relative `input.dir` / `output.dir` / `masters[].dir` is resolved against the folder that contains the
   project file (not the working directory). Command-line paths are relative to the working directory.
-* On **save**, `input.dir`, `output.dir` and every `masters[].dir` that live **inside** the project's folder are written
+* On **save**, `input.dir`, `output.dir` and every `masters[].dir` and `italic.dir` that live **inside** the project's folder are written
   relative (`"svgs"`, `"out/fonts"`, `"."` for the folder itself) with `/` separators, so the whole
   folder can be moved, zipped or committed. Paths outside the folder stay absolute.
 * **Windows-style paths** are accepted everywhere: `dir = "..\\glyphs\\caps"` (TOML) or

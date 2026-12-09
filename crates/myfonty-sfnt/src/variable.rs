@@ -16,7 +16,7 @@
 //! structure, which is what `gvar` needs.
 
 use kurbo::{BezPath, CubicBez, ParamCurve, PathEl, Point, Vec2};
-use myfonty_model::{Error, Font, Result, Variation};
+use myfonty_model::{Error, Font, Result, Variation, italic_style_name};
 use read_fonts::tables::glyf::CurvePoint;
 use write_fonts::{
     dump_table,
@@ -652,9 +652,14 @@ pub fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
     let mut records: Vec<InstanceRecord> = Vec::new();
     let mut stat_values: Vec<(f32, u16)> = Vec::new();
     let mut used_ps: Vec<String> = Vec::new();
+    // The italic font's named instances say "Bold Italic"; its STAT weight values stay "Bold" (the
+    // italic is a separate `ital` value).
+    let italic = font.style.italic;
     for (w, label) in &instances {
-        let sub_id = names.id(label);
-        let mut ps = sanitize_ps_name(&format!("{ps_family}-{}", label.split_whitespace().collect::<String>()));
+        let stat_id = names.id(label);
+        let full = if italic { italic_style_name(label) } else { label.clone() };
+        let sub_id = names.id(&full);
+        let mut ps = sanitize_ps_name(&format!("{ps_family}-{}", full.split_whitespace().collect::<String>()));
         while used_ps.contains(&ps) {
             ps.push('_');
         }
@@ -666,7 +671,7 @@ pub fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
             coordinates: vec![Fixed::from_f64(*w as f64)],
             post_script_name_id: Some(NameId::new(ps_id)),
         });
-        stat_values.push((*w, sub_id));
+        stat_values.push((*w, stat_id));
     }
     let fvar = Fvar::new(AxisInstanceArrays::new(
         vec![VariationAxisRecord::new(
@@ -699,11 +704,27 @@ pub fn build_variable_ttf(font: &Font, tolerance: f64) -> Result<Vec<u8>> {
             AxisValue::format_1(0, flags, NameId::new(*id), Fixed::from_f64(*w as f64))
         })
         .collect();
-    let stat = Stat::new(
-        vec![AxisRecord::new(Tag::new(b"wght"), NameId::new(axis_name_id), 0)],
-        axis_values,
-        NameId::new(fallback_id),
-    );
+    let mut stat_axes = vec![AxisRecord::new(Tag::new(b"wght"), NameId::new(axis_name_id), 0)];
+    let mut axis_values = axis_values;
+    if var.stat_ital {
+        // The upright / italic pair: `ital` 0 ("Roman", elidable) is linked to 1 ("Italic"); the italic
+        // font carries value 1. There is no `ital` axis in fvar (two fonts, not one variable font).
+        let ital_axis_id = names.id("Italic");
+        stat_axes.push(AxisRecord::new(Tag::new(b"ital"), NameId::new(ital_axis_id), 1));
+        axis_values.push(if italic {
+            AxisValue::format_1(1, AxisValueTableFlags::empty(), NameId::new(ital_axis_id), Fixed::from_f64(1.0))
+        } else {
+            let roman = names.id("Roman");
+            AxisValue::format_3(
+                1,
+                AxisValueTableFlags::ELIDABLE_AXIS_VALUE_NAME,
+                NameId::new(roman),
+                Fixed::from_f64(0.0),
+                Fixed::from_f64(1.0),
+            )
+        });
+    }
+    let stat = Stat::new(stat_axes, axis_values, NameId::new(fallback_id));
     let stat_bytes = dump_table(&stat).map_err(|e| build_err(format!("STAT: {e}")))?;
 
     // ---- shared tables + assembly -------------------------------------------------------------

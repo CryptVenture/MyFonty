@@ -55,8 +55,8 @@ export const SECTIONS = [
     groups: [{ title: 'Classification', fields: [
       { path: 'style.weight', label: 'Weight', type: 'number', int: true, min: 1, max: 1000, step: 100, help: '400 is Regular, 700 is Bold.' },
       { path: 'style.width', label: 'Width class', type: 'number', int: true, min: 1, max: 9, help: '5 is normal; 1 is ultra-condensed, 9 ultra-expanded.' },
-      { path: 'style.italic', label: 'Italic', type: 'bool', help: 'Marks the font as italic.' },
-      { path: 'style.italic_angle', label: 'Italic angle', type: 'number', min: -45, max: 45, step: 0.5, unit: '°', help: 'Negative leans right.' },
+      { path: 'style.italic', label: 'This font is itself italic', type: 'bool', help: 'Marks the whole font as italic, for a family that is italic from end to end. To add an italic next to an upright family, use the Italics section instead.' },
+      { path: 'style.italic_angle', label: 'Italic angle', type: 'number', min: -45, max: 45, step: 0.5, unit: '°', help: 'Only for a font marked italic above. Negative leans right.' },
     ] }],
   },
   {
@@ -80,6 +80,18 @@ export const SECTIONS = [
         { path: 'synthesis.miter_limit', label: 'Sharp corner limit', type: 'number', min: 1, max: 20, step: 0.5, help: 'Very acute corners would turn into long spikes; beyond this ratio they are cut instead. Only used for sharp corners.' },
         { path: 'synthesis.keep_heights', label: 'Keep baseline and heights', type: 'bool', help: 'Heavier weights do not grow taller: x-height, cap height and baseline stay where they are.' },
         { path: 'synthesis.respace', label: 'Space each weight again', type: 'bool', help: 'Recompute side bearings and kerning for every synthesized weight, so bold text is not cramped.' },
+      ] },
+    ],
+  },
+  {
+    id: 'italics', title: 'Italics',
+    blurb: 'Add an italic to the family: slanted from your upright glyphs, drawn by you, or a mix (drawn where you have a glyph, slanted where you do not). It follows every weight, including the variable font.',
+    custom: 'italics',
+    groups: [
+      { title: 'What to build', fields: [
+        { path: 'italic.enabled', label: 'Make an italic of the family', type: 'bool', help: 'Writes Family-Italic, Family-BoldItalic and so on next to the upright files, plus a variable italic font when there are weights. Off by default.' },
+        { path: 'italic.angle', label: 'Angle', type: 'slider', min: -30, max: 30, step: 0.5, unit: '°', help: 'How far the italic leans to the right. 12° is the usual slant; 0 adds no slant, which suits a font that already leans (a script or brush face); a negative angle leans to the left.' },
+        { path: 'italic.compensate', label: 'Keep stem thickness', type: 'bool', help: 'A slanted stem looks thinner than an upright one. Widen the vertical strokes of synthesized glyphs slightly so they keep their weight.' },
       ] },
     ],
   },
@@ -181,7 +193,7 @@ export const SECTIONS = [
       ] },
       { title: 'Version', fields: [BUMP_FIELD] },
       { title: 'Distribution package', fields: [
-        { path: 'package.enabled', label: 'Also write a distribution package (.zip)', type: 'bool', wide: true, help: 'One zip in the output folder with every font and web file, the license, a README and checksums, ready to hand out. The same build always gives the same zip.' },
+        { path: 'package.enabled', label: 'Also write a distribution package (.zip)', type: 'bool', wide: true, help: 'One zip in the output folder with every font (italics included) and web file, the license, a README and checksums, ready to hand out. The same build always gives the same zip.' },
         { path: 'package.name', label: 'Package name', type: 'opt-text', placeholder: 'Family-Version', help: 'Name of the zip and of the folder inside it, without extension.' },
         { path: 'package.license', label: 'License in the package', type: 'select', wide: true, options: PACKAGE_LICENSES,
           help: 'MyFonty includes the standard text; you are responsible for choosing the license and for the copyright line (Names & license). It does not give legal advice.' },

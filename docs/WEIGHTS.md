@@ -233,6 +233,12 @@ weight ~600), rendered with `hb-view` from static instances:
 `ignore = ["MF074"]` silences codes as usual. Drawn-master diagnostics from the normal import stages (`MF024`,
 `MF063`, ...) are repeated with the prefix `master `Name`:`; their info lines are dropped.
 
+## 5b. Italics
+
+Every weight, drawn or synthesized, can have an italic companion (`[italic] enabled = true`): the weights are
+built first and the italic of each is derived from it, so the italic follows every weight and the variable
+font. See [ITALICS.md](ITALICS.md).
+
 ## 6. Limitations
 
 * One axis (`wght`); no width, slant or optical size.

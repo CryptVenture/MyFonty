@@ -103,6 +103,29 @@ pub fn artifacts(formats: &[Format]) -> Vec<Artifact> {
         .collect()
 }
 
+/// `arts` plus their italic companions: the same files with `Italic` in the style part of the name.
+pub fn with_italics(arts: Vec<Artifact>) -> Vec<Artifact> {
+    let italics: Vec<Artifact> = arts
+        .iter()
+        .filter(|a| a.format.is_some())
+        .map(|a| {
+            let name = a.file_name.replace("-VF.", "-Italic-VF.");
+            let name = if name == a.file_name {
+                let (stem, ext) = a.file_name.rsplit_once('.').unwrap();
+                let style = stem.rsplit_once('-').map_or(stem, |s| s.1);
+                format!(
+                    "{}.{ext}",
+                    stem.replace(&format!("-{style}"), &format!("-{}", italic_style_name(style).replace(' ', "")))
+                )
+            } else {
+                name
+            };
+            Artifact { file_name: name, italic: true, ..a.clone() }
+        })
+        .collect();
+    arts.into_iter().chain(italics).collect()
+}
+
 /// `font()` made multi-weight: base Regular 400 (drawn), Light 300 (synthetic), Bold 700 (drawn) and
 /// a `Medium` 500 instance.
 pub fn weighted_font() -> Font {
@@ -125,6 +148,7 @@ pub fn weighted_font() -> Font {
             Instance { name: "Light".into(), weight: 300.0 },
             Instance { name: "Medium".into(), weight: 500.0 },
         ],
+        stat_ital: false,
     });
     f
 }

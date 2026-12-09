@@ -174,6 +174,7 @@ mod tests {
                 .collect(),
             diagnostics: Vec::new(),
             weights: Vec::new(),
+            italic: None,
         }
     }
 

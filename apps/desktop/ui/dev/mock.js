@@ -18,7 +18,8 @@ const DEFAULTS = {
   masters: [],
   instances: [],
   variable: { enabled: true, static_instances: true },
-  synthesis: { strength: 1.0, contrast: null, corners: 'miter', miter_limit: 4.0, keep_heights: true, respace: true },
+  synthesis: { strength: 1.0, contrast: null, corners: 'miter', miter_limit: 4.0, keep_heights: true, respace: true, auto_weights: false },
+  italic: { enabled: false, angle: 12, dir: null, compensate: true },
   package: { enabled: false, name: null, license: 'auto', license_file: null, readme: true, checksums: true, extra: [] },
   glyphs: {},
   strict: false,
@@ -42,8 +43,18 @@ for (const d of '0123456789') stems.push(d);
 stems.push('f_i', 'g.alt', 'logo');
 
 const cpOf = (stem) => (stem.startsWith('U+') ? parseInt(stem.slice(2), 16) : stem.length === 1 ? stem.codePointAt(0) : null);
-const rect = (x, y, w, h) => `M${x} ${y}h${w}v${h}h${-w}Z`;
-const oval = (cx, cy, rx, ry, rev) => `M${cx - rx} ${cy}a${rx} ${ry} 0 1 ${rev ? 1 : 0} ${2 * rx} 0a${rx} ${ry} 0 1 ${rev ? 1 : 0} ${-2 * rx} 0Z`;
+// `SHEAR` (tan of the italic angle) is set while an italic preview is drawn: shapes become polygons leaning right.
+let SHEAR = 0;
+const lean = (x, y) => Math.round((x + (-y - 250) * SHEAR) * 10) / 10;
+const poly = (pts) => `M${pts.map(([x, y]) => `${lean(x, y)} ${y}`).join('L')}Z`;
+const rect = (x, y, w, h) => (SHEAR ? poly([[x, y], [x + w, y], [x + w, y + h], [x, y + h]]) : `M${x} ${y}h${w}v${h}h${-w}Z`);
+const oval = (cx, cy, rx, ry, rev) => {
+  if (SHEAR) {
+    const pts = Array.from({ length: 28 }, (_, i) => { const t = ((rev ? -1 : 1) * i * 2 * Math.PI) / 28; return [cx + rx * Math.cos(t), cy + ry * Math.sin(t)]; });
+    return poly(pts);
+  }
+  return `M${cx - rx} ${cy}a${rx} ${ry} 0 1 ${rev ? 1 : 0} ${2 * rx} 0a${rx} ${ry} 0 1 ${rev ? 1 : 0} ${-2 * rx} 0Z`;
+};
 
 function shape(cp, bottomShift = 0, x = 60, st = 80) {
   const ch = String.fromCodePoint(cp);
@@ -99,7 +110,21 @@ function mockWeights(cfg) {
 }
 const rangeOf = (cfg) => { const w = [cfg.style.weight, ...(cfg.masters ?? []).map((m) => m.weight)]; return [Math.min(...w), Math.max(...w)]; };
 
-function makePreview(cfg, weight = null) {
+// Browser-only coverage rule: with an italic folder every fourth glyph has no drawing (it is slanted instead).
+const mockDrawn = (cfg, stem) => !!cfg.italic?.dir && stems.indexOf(stem) % 4 !== 0;
+function makePreview(cfg, weight = null, italic = false) {
+  SHEAR = italic ? Math.tan(((cfg.italic?.angle ?? 12) * Math.PI) / 180) : 0;
+  const pv = makePreviewInner(cfg, weight);
+  SHEAR = 0;
+  pv.italic = italic;
+  if (cfg.italic?.enabled) {
+    const named = pv.glyphs.filter((g) => !g.generated);
+    const drawnNames = named.filter((g) => mockDrawn(cfg, stems.find((s) => g.source?.endsWith(`/${s}.svg`)) ?? '')).map((g) => g.name);
+    pv.italic_info = { angle: cfg.italic.angle, drawn: drawnNames, synthesized: named.map((g) => g.name).filter((n) => !drawnNames.includes(n)) };
+  }
+  return pv;
+}
+function makePreviewInner(cfg, weight = null) {
   const wt = weight ?? cfg.style.weight;
   const pv = { family: cfg.names.family, units_per_em: 1000, ascent: cfg.metrics.ascent, descent: cfg.metrics.descent, cap_height: cfg.metrics.cap_height, x_height: 500, glyphs: [], diagnostics: [] };
   pv.glyphs.push({ name: '.notdef', codepoints: [], generated: true, advance: 600, lsb: 60, rsb: 60, path_d: rect(60, -700, 480, 700) + rect(120, -640, 360, 580), source: null });
@@ -178,7 +203,12 @@ function makeScan(cfg) {
     { name: baseNameOf(cfg), weight: cfg.style.weight, base: true, dir: cfg.input.dir, synthetic: false, files: stems.length, missing: [], extra: [], diagnostics: [] },
     ...cfg.masters.map((m) => ({ name: m.name, weight: m.weight, base: false, dir: m.dir ?? null, synthetic: !m.dir, files: m.dir ? stems.length - 2 : 0, missing: m.dir ? ['g', 'U+0067'].slice(0, 1) : [], extra: [], diagnostics: [] })),
   ].sort((a, b) => a.weight - b.weight) : [];
-  return { entries: stems.map((stem) => ({ file: `${cfg.input.dir}/${stem}.svg`, stem, glyph_name: stem, mapping: mapOf(stem) })), diagnostics: [], masters };
+  const out = { entries: stems.map((stem) => ({ file: `${cfg.input.dir}/${stem}.svg`, stem, glyph_name: stem, mapping: mapOf(stem) })), diagnostics: [], masters };
+  if (cfg.italic?.enabled || cfg.italic?.dir) {
+    const fallback = stems.filter((s) => !mockDrawn(cfg, s));
+    out.italic = { enabled: !!cfg.italic.enabled, angle: cfg.italic.angle, dir: cfg.italic.dir, files: cfg.italic.dir ? stems.length - fallback.length + 1 : 0, drawn: stems.length - fallback.length, synthesized: fallback.length, total: stems.length, fallback, extra: cfg.italic.dir ? ['U+00E9'] : [], diagnostics: [] };
+  }
+  return out;
 }
 
 const handlers = {
@@ -204,6 +234,18 @@ const handlers = {
     return { masters, instances };
   },
   preview_weight: async ({ config, weight }) => { await sleep(150); return makePreview(config, weight); },
+  preview_italic: async ({ config, weight }) => {
+    await sleep(200);
+    if (!config.italic?.enabled) throw { kind: 'config', message: 'italic.enabled is off: there is no italic to preview', diagnostics: [] };
+    return makePreview(config, weight, true);
+  },
+  // Browser-only copies of the core's `italic_defaults` and `detect_italic_lean`.
+  italic_defaults: () => ({ angle: 12, min_angle: -30, max_angle: 30 }),
+  detect_italic_lean: async ({ config }) => {
+    await sleep(200);
+    const drawn = config.italic?.dir ? 9.5 : null;
+    return { upright: 0.4, drawn, suggested: drawn != null ? Math.round(drawn) : 12, note: drawn != null ? `the drawn italic glyphs lean about ${drawn.toFixed(1)} degrees` : 'no lean found to measure; 12 degrees is the usual slant' };
+  },
   build_font: async ({ config }) => {
     const steps = [['import', 'Importing SVG glyphs'], ['build', 'Building font tables'], ['validate', 'Validating'], ['encode', 'Encoding formats'], ['write', 'Writing files'], ['done', 'Done']];
     for (const [stage, message] of steps) { emit('progress', { stage, current: 0, total: 1, message }); await sleep(450); emit('progress', { stage, current: 1, total: 1, message }); }
@@ -211,15 +253,23 @@ const handlers = {
     const sizes = { ttf: 18432, otf: 15200, woff: 8800, woff2: 6400, eot: 18700, svg: 52000 };
     const weights = mockWeights(config);
     const artifacts = [];
+    const withItalic = !!config.italic?.enabled;
+    const italicName = (n) => (n === 'Regular' ? 'Italic' : `${n}Italic`);
     if (weights.length) {
       const fam = config.names.family.replace(/\s+/g, '');
-      if (config.variable.enabled) for (const f of ['ttf', 'woff', 'woff2'].filter((x) => config.output.formats.includes(x))) artifacts.push({ file_name: `${fam}-VF.${f}`, format: f, size: Math.round(sizes[f] * 1.8), variable: true });
-      if (config.variable.static_instances) for (const w of weights) for (const f of config.output.formats) artifacts.push({ file_name: `${fam}-${w.name}.${f}`, format: f, size: sizes[f], instance: w.name, weight: w.weight });
-    } else for (const f of config.output.formats) artifacts.push({ file_name: `${base_}.${f}`, format: f, size: sizes[f] });
+      for (const italic of withItalic ? [false, true] : [false]) {
+        const flag = italic ? { italic: true } : {};
+        if (config.variable.enabled) for (const f of ['ttf', 'woff', 'woff2'].filter((x) => config.output.formats.includes(x))) artifacts.push({ file_name: `${fam}-${italic ? 'Italic-' : ''}VF.${f}`, format: f, size: Math.round(sizes[f] * 1.8), variable: true, ...flag });
+        if (config.variable.static_instances) for (const w of weights) for (const f of config.output.formats) artifacts.push({ file_name: `${fam}-${italic ? italicName(w.name) : w.name}.${f}`, format: f, size: sizes[f], instance: w.name, weight: w.weight, ...flag });
+      }
+    } else {
+      for (const f of config.output.formats) artifacts.push({ file_name: `${base_}.${f}`, format: f, size: sizes[f] });
+      if (withItalic) for (const f of config.output.formats) artifacts.push({ file_name: `${config.names.family.replace(/\s+/g, '')}-Italic.${f}`, format: f, size: sizes[f], italic: true });
+    }
     artifacts.push({ file_name: `${base_}.css`, format: null, size: 512 }, { file_name: `${base_}-specimen.html`, format: null, size: 9420 }, { file_name: 'myfonty.json', format: null, size: 700 });
     if (config.package?.enabled) artifacts.push({ file_name: `${config.package.name || config.names.family.replace(/\s+/g, '') + '-' + config.names.version}.zip`, format: null, size: 23456 });
     const new_version = mockBump(config.names.version, config.output.bump_version);
-    return { family: config.names.family, subfamily: 'Regular', version: config.names.version, new_version, glyph_count: 91, kerning_pairs: 118, output_dir: config.output.dir, artifacts, weights, diagnostics: [...mockAdvice(config), { severity: 'info', code: 'MF100', message: 'OS/2 xAvgCharWidth computed from 90 glyphs', file: null, glyph: null }] };
+    return { family: config.names.family, subfamily: 'Regular', version: config.names.version, new_version, glyph_count: 91, kerning_pairs: 118, output_dir: config.output.dir, artifacts, weights, ...(withItalic ? { italic: { angle: config.italic.angle, drawn: config.italic.dir ? Math.round(stems.length * 0.75) : 0, synthesized: config.italic.dir ? Math.ceil(stems.length / 4) : stems.length } } : {}), diagnostics: [...mockAdvice(config), { severity: 'info', code: 'MF100', message: 'OS/2 xAvgCharWidth computed from 90 glyphs', file: null, glyph: null }] };
   },
   // Browser-only copy of the core catalog and its recognition (the real ones are in myfonty-core).
   license_options: () => MOCK_LICENSES,
@@ -277,7 +327,7 @@ const buildOnce = handlers.build_font;
 handlers.build_font = async (a) => (mockInstall.last = await buildOnce(a));
 const mockFiles = (report, { format, variable }) => report.artifacts
   .filter((a) => (format ? a.format === format : a.format === 'ttf') && !!a.variable === !!variable && (a.format === 'ttf' || a.format === 'otf'))
-  .map((a) => ({ file_name: a.file_name, path: `${MOCK_PLATFORM.dir}/${a.file_name}`, family: report.family, style: a.instance ?? report.subfamily, version: report.version, variable: !!a.variable, format: a.format, size: a.size, replaced: false, unchanged: false }));
+  .map((a) => ({ file_name: a.file_name, path: `${MOCK_PLATFORM.dir}/${a.file_name}`, family: report.family, style: `${a.instance ?? report.subfamily}${a.italic ? ' Italic' : ''}`, version: report.version, variable: !!a.variable, format: a.format, size: a.size, replaced: false, unchanged: false }));
 Object.assign(handlers, {
   platform_info: () => { const { dir: _dir, ...info } = MOCK_PLATFORM; return info; },
   install_fonts: async ({ format, variable, overwrite }) => {

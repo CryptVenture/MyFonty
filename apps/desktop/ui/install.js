@@ -30,6 +30,31 @@ export function defaultFormat(available, remembered) {
   return available[0] ?? null;
 }
 
+/**
+ * What installing `report` puts on the computer, as the Install block describes it: one font per
+ * style (TTF preferred), the italic styles counted apart. `format` is the chosen format or null, and
+ * `variable` the "variable font instead" choice. The real selection is core's; this only words it.
+ */
+export function installContents(report, format, variable) {
+  const arts = (report?.artifacts ?? []).filter((a) => INSTALLABLE.includes(a.format) && !!a.variable === !!variable && (!format || a.format === format));
+  const styles = new Map();
+  for (const a of arts) {
+    const key = `${a.italic ? 1 : 0}|${a.instance ?? ''}|${a.weight ?? ''}`;
+    const cur = styles.get(key);
+    if (!cur || (a.format === 'ttf' && cur.format !== 'ttf')) styles.set(key, a);
+  }
+  const list = [...styles.values()];
+  const italic = list.filter((a) => a.italic).length;
+  return { total: list.length, italic, upright: list.length - italic };
+}
+
+/** "6 fonts: 3 upright and 3 italic", or '' when the build has no italic (nothing to point out). */
+export function installContentsText(c) {
+  if (!c?.italic) return '';
+  const what = c.total === 1 ? 'font' : 'fonts';
+  return `${c.total} ${what}: ${c.upright} upright and ${c.italic} italic`;
+}
+
 /** The "install the variable font" choice exists only when the build wrote a variable ttf. */
 export function hasVariableFont(report) {
   return (report?.artifacts ?? []).some((a) => a.variable === true && a.format === 'ttf');

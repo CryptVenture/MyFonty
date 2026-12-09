@@ -15,6 +15,7 @@ All project documentation lives in this folder. Keep it current with the code.
 | [PLACEMENT.md](PLACEMENT.md) | How tight-viewBox SVGs are scaled, placed on the baseline and spaced |
 | [SPACING.md](SPACING.md) | Optical side bearings, automatic kerning, GPOS output and the size sanity check |
 | [WEIGHTS.md](WEIGHTS.md) | Multi-weight families: drawn and synthesized masters, instances, interpolation rules |
+| [ITALICS.md](ITALICS.md) | Synthesized and drawn italics: config, naming, output, diagnostics MF140 to MF149, supported font types, limits |
 | [VARIABLE.md](VARIABLE.md) | The variable font (`fvar`, `gvar`, `avar`, `STAT`, `HVAR`, `MVAR`) and how it is built |
 | [PACKAGING.md](PACKAGING.md) | The distribution zip: layout, licences (catalog, `auto`), reproducibility, `myfonty package` |
 | [INSTALL.md](INSTALL.md) | Install the built fonts for the current user (macOS, Windows, Linux), uninstall, `myfonty install` |

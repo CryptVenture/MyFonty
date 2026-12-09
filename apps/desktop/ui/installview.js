@@ -6,7 +6,7 @@ import { installFonts, uninstallFonts, installStatus, platformInfo, reveal, asEr
 import { diagList } from './diagnostics.js';
 import {
   installLabel, showLabel, formatsAvailable, defaultFormat, hasVariableFont, loadFormat, saveFormat, formatArg,
-  installPrompt, installResultText, uninstallResultText, statusText, buildKey,
+  installPrompt, installResultText, uninstallResultText, statusText, buildKey, installContents, installContentsText,
 } from './install.js';
 
 const FALLBACK_INFO = { platform: 'other', label: 'this system', computer: 'computer', file_manager: 'file manager', hint: '' };
@@ -121,6 +121,7 @@ function paint() {
   const installed = statusText(S.status);
   const r = S.result;
   const dir = r?.destination ?? S.status?.destination ?? null;
+  const contents = installContentsText(installContents(S.report, formatArg(S.format, avail), S.variable && hasVariableFont(S.report)));
   const notes = (r?.diagnostics ?? []).filter((d) => !['MF130', 'MF131', 'MF137'].includes(d.code)); // those only repeat the headline
 
   box.replaceChildren(
@@ -133,6 +134,7 @@ function paint() {
         h('input', { type: 'checkbox', checked: S.variable, disabled: off, onchange: (e) => { S.variable = e.target.checked; } }),
         ' Install the variable font (all weights in one file) instead of the separate styles')
       : null,
+    contents ? h('p', { class: 'hint', text: `This installs ${contents}. The italic styles are separate styles of the family.` }) : null,
     h('p', { class: 'hint', text: 'Just for me (no administrator rights needed)' }),
     avail.length ? null : h('p', { class: 'hint hint-warn', role: 'status', text: 'Only TTF and OTF fonts can be installed. Add one of them under Output formats and build again.' }),
     S.error

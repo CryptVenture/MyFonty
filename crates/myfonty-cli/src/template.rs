@@ -176,6 +176,26 @@ const DOCS: &[(&str, &str)] = &[
         "With no [[masters]], synthesize the standard weights Light (300) to Black (900) around style.weight.",
     ),
     ("synthesis.respace", "Recompute side bearings and kerning for each synthesized weight."),
+    (
+        "italic",
+        "An italic companion of every weight (see docs/ITALICS.md). Not the same as style.italic, which only marks the base font itself as italic.",
+    ),
+    (
+        "italic.enabled",
+        "Build the italic companion: <family>-Italic, <family>-BoldItalic, ... (+ a variable italic font with weights).",
+    ),
+    (
+        "italic.angle",
+        "Lean in degrees to the right, -30..=30 (12 is usual). The slant ADDED to synthesized glyphs and the lean of your drawn ones; 0 adds no slant (fonts that already lean).",
+    ),
+    (
+        "italic.dir",
+        "Folder of drawn italic glyphs (same file names as the base folder, relative to this file); glyphs it lacks are synthesized.",
+    ),
+    (
+        "italic.compensate",
+        "Synthesized glyphs: widen vertical strokes slightly so slanted stems keep their upright thickness.",
+    ),
 ];
 
 /// Keys that `Config` skips when `None`; shown commented-out so they stay discoverable.
@@ -184,6 +204,7 @@ const OPTIONAL: &[(&str, &str, &str)] = &[
     ("names", "postscript_name", "\"MyFont-Regular\""),
     ("metrics", "space_width", "250"),
     ("synthesis", "contrast", "0.4"),
+    ("italic", "dir", "\"italic\""),
     ("output", "basename", "\"MyFont\""),
     ("output", "timestamp", "1700000000"),
 ];

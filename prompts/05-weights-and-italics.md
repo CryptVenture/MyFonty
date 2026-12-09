@@ -71,7 +71,7 @@ file names (`U+0041.svg` ...) in a separate folder, for example `MyFont/Italic/`
   when you want true italic letter shapes.
 * **Using a drawn italic folder:** the italic feature of MyFonty (synthesized italics, and an optional folder of drawn italic
   glyphs that it uses where they exist and fills the rest by slanting the upright) is described in
-  `docs/ITALICS.md` when your version includes it. Until then, build the italic folder on its own as a
+  [docs/ITALICS.md](../docs/ITALICS.md) when your version includes it. Until then, build the italic folder on its own as a
   separate font with `--italic` and a style name such as "Italic".
 
 ## 5c. Decide what to draw and what to synthesize

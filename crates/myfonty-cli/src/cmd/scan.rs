@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use myfonty_core::{Diagnostic, Mapping, MasterScan, ScanEntry, ScanResult};
+use myfonty_core::{Diagnostic, ItalicScan, Mapping, MasterScan, ScanEntry, ScanResult};
 use serde::Serialize;
 
 use super::{print_json, print_out};
@@ -54,6 +54,9 @@ pub struct ScanJson<'a> {
     /// The weight folders of a multi-weight project (absent for single-style projects).
     #[serde(skip_serializing_if = "<[MasterScan]>::is_empty")]
     pub weights: &'a [MasterScan],
+    /// Italic coverage (only when the project makes an italic companion).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<&'a ItalicScan>,
 }
 
 fn entry_json(e: &ScanEntry) -> EntryJson {
@@ -65,8 +68,27 @@ fn entry_json(e: &ScanEntry) -> EntryJson {
     }
 }
 
-pub fn to_json<'a>(r: &'a ScanResult, weights: &'a [MasterScan]) -> ScanJson<'a> {
-    ScanJson { entries: r.entries.iter().map(entry_json).collect(), diagnostics: &r.diagnostics, weights }
+pub fn to_json<'a>(r: &'a ScanResult, weights: &'a [MasterScan], italic: Option<&'a ItalicScan>) -> ScanJson<'a> {
+    ScanJson { entries: r.entries.iter().map(entry_json).collect(), diagnostics: &r.diagnostics, weights, italic }
+}
+
+/// How much of the italic is drawn and which glyphs are synthesized.
+pub fn italic_summary(s: &ItalicScan) -> String {
+    let mut o = format!("italic: {} of {} glyph(s) drawn, {} synthesized", s.drawn, s.total, s.synthesized);
+    if s.dir.is_none() {
+        o.push_str(" (no italic folder: every glyph is slanted from the upright)");
+    } else if !s.fallback.is_empty() {
+        let shown: Vec<&str> = s.fallback.iter().take(12).map(String::as_str).collect();
+        o.push_str(&format!(
+            "\n  synthesized: {}{}",
+            shown.join(", "),
+            if s.fallback.len() > shown.len() { ", ..." } else { "" }
+        ));
+    }
+    if !s.extra.is_empty() {
+        o.push_str(&format!("\n  ignored (not in the upright folder): {}", s.extra.join(", ")));
+    }
+    o
 }
 
 /// Table of the weight folders: how many glyph files each has and which base glyphs it lacks.
@@ -154,8 +176,11 @@ pub fn run(args: ScanArgs, ui: &Ui) -> Result<(), CliError> {
     let Resolved { config, .. } = overrides::resolve(args.dir.as_deref(), args.config.as_deref(), &args.cfg)?;
     let result = myfonty_core::scan(&config)?;
     let weights = myfonty_core::scan_weights(&config)?;
+    let italic = (config.italic.enabled || config.italic.dir.is_some())
+        .then(|| myfonty_core::scan_italic(&config))
+        .transpose()?;
     if args.json {
-        print_json(&to_json(&result, &weights))?;
+        print_json(&to_json(&result, &weights, italic.as_ref()))?;
     } else {
         print_out(&table(&result, &config.input.dir))?;
         if !weights.is_empty() {
@@ -165,6 +190,10 @@ pub fn run(args: ScanArgs, ui: &Ui) -> Result<(), CliError> {
     ui.diagnostics_strict(&result.diagnostics, config.strict);
     for m in &weights {
         ui.diagnostics_strict(&m.diagnostics, config.strict);
+    }
+    if let Some(s) = &italic {
+        ui.diagnostics_strict(&s.diagnostics, config.strict);
+        ui.log(italic_summary(s));
     }
     let unmapped = result.entries.iter().filter(|e| is_unmapped(&e.mapping)).count();
     let ligatures = result.entries.iter().filter(|e| matches!(e.mapping, Mapping::Ligature(_))).count();
@@ -231,7 +260,7 @@ mod tests {
     #[test]
     fn json_schema() {
         let r = sample();
-        let v = serde_json::to_value(to_json(&r, &[])).unwrap();
+        let v = serde_json::to_value(to_json(&r, &[], None)).unwrap();
         assert!(v.get("weights").is_none());
         assert_eq!(v["entries"][0]["mapping"], serde_json::json!({"kind":"codepoint","codepoint":65,"text":"A"}));
         assert_eq!(v["entries"][1]["mapping"]["kind"], "ligature");
@@ -283,7 +312,7 @@ mod tests {
         assert!(t.contains("synthesized from the base"));
         assert!(t.contains("2 file(s), missing 1: B, 1 not in the base (ignored)"), "{t}");
         let r = sample();
-        let v = serde_json::to_value(to_json(&r, &ms)).unwrap();
+        let v = serde_json::to_value(to_json(&r, &ms, None)).unwrap();
         assert_eq!(v["weights"][2]["missing"], serde_json::json!(["B"]));
         assert_eq!(v["weights"][0]["synthetic"], true);
     }

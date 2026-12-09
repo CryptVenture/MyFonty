@@ -136,6 +136,17 @@ builds a variable font and one static font per weight. The base master is the fo
 * `--synth-strength N` (0.1 to 4), `--synth-contrast N` (0 to 1), `--synth-corners miter|round|bevel`,
   `--synth-miter-limit N` (1 to 20), `--no-keep-heights`, `--no-respace` tune synthesized weights.
 
+### Italics
+
+* `--make-italic` also builds an italic of every style (synthesized, or drawn where `--italic-dir` has the glyph);
+  `--no-make-italic` turns off what the project file enabled. Config: `italic.enabled`.
+* `--slant DEG` sets the lean (-30 to 30; default 12; `0` adds no slant, for fonts that already lean). Config: `italic.angle`.
+* `--italic-dir DIR` is a folder of drawn italic glyphs (same file names as the input folder). It implies `--make-italic`. Config: `italic.dir`.
+* `--no-italic-compensate` skips the stroke compensation of synthesized italics. Config: `italic.compensate`.
+
+`--italic` (and `--italic-angle`) are different: they mark the base font itself as italic. Combining them with
+`--make-italic` is a usage error. See [ITALICS.md](ITALICS.md).
+
 An invalid value (`--master Bold` without a weight, weight 0 or 1001, a duplicate weight or name, an
 instance outside the masters, a missing master folder, `--synth-contrast 2`) is a usage error, exit 2, and
 nothing is built.
@@ -161,7 +172,7 @@ other flags are never saved into the file. If no project file was loaded, nothin
 version is printed. The build itself uses the version before the bump.
 
 **`--json`.** On success stdout is exactly the serde form of `BuildReport`
-(`family`, `subfamily`, `version`, `new_version`, `glyph_count`, `kerning_pairs`, `output_dir`, `artifacts[]`, `diagnostics[]`, `weights[]`; `new_version` is `null` unless a bump was applied). With extra weights, `weights` is `[{name, weight, synthetic}]` sorted by weight (empty otherwise) and font artifacts carry `variable: true` (the variable font and its WOFF/WOFF2) or `instance` and `weight` (static fonts); those keys are absent for ordinary builds. On failure
+(`family`, `subfamily`, `version`, `new_version`, `glyph_count`, `kerning_pairs`, `output_dir`, `artifacts[]`, `diagnostics[]`, `weights[]`; `new_version` is `null` unless a bump was applied). With extra weights, `weights` is `[{name, weight, synthetic}]` sorted by weight (empty otherwise) and font artifacts carry `variable: true` (the variable font and its WOFF/WOFF2) or `instance` and `weight` (static fonts); those keys are absent for ordinary builds. With an italic companion the italic files carry `italic: true` and the report has `italic: {angle, drawn, synthesized}` (absent otherwise). On failure
 stdout is `{"error": "<message>", "diagnostics": [Diagnostic...]}` and the exit code is non-zero.
 `Diagnostic` is `{severity: "info"|"warning"|"error", code, message, file, glyph}`.
 
@@ -173,7 +184,8 @@ build. Stop with Ctrl-C.
 
 **Output listing.** After a successful build the files are listed on stderr, grouped: the variable font
 first, then the static fonts by weight, then the CSS, specimen and manifest. The summary line mentions the
-number of weights for a multi-weight family.
+number of weights for a multi-weight family. With `--make-italic` the italic files are listed with their upright
+weight and a line says how many glyphs were drawn and how many synthesized.
 
 ## `myfonty scan [DIR] [-c FILE] [config flags] [--json]`
 
@@ -197,6 +209,11 @@ With extra weights (`--master` or `[[masters]]`) the summary also lists the weig
 its name, weight, folder (or `synthesized`), file count and which glyphs of the base folder it lacks. A
 missing glyph is held flat or repaired from the base when building (diagnostics `MF070`-`MF079`, see
 [WEIGHTS.md](WEIGHTS.md)).
+
+With an italic companion (`--make-italic` or `--italic-dir`) the summary also reports the **italic coverage**:
+how many glyphs are drawn, which ones will be synthesized, and files in the italic folder that are not used
+(`MF141`, `MF142`). `--json` adds an `italic` object (`enabled`, `angle`, `dir`, `files`, `drawn`, `synthesized`,
+`total`, `fallback[]`, `extra[]`, `diagnostics[]`).
 
 `mapping.kind` is one of `notdef`, `codepoint` (`codepoint`, `text`), `ligature`
 (`codepoints[]`, `text`), `alternate` (`base` = another mapping, `tag`), `unmapped`.

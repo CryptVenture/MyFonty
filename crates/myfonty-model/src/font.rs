@@ -82,6 +82,9 @@ pub struct Variation {
     pub masters: Vec<Master>,
     /// Named instances (every master incl. the default, plus `[[instances]]`), sorted by weight.
     pub instances: Vec<Instance>,
+    /// The font is one half of an upright / italic pair: the STAT table gets an `ital` axis (value 0
+    /// "Roman" linked to 1 in the upright font, value 1 "Italic" in the italic one).
+    pub stat_ital: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -127,6 +130,21 @@ pub struct KernPair {
     pub value: i16,
 }
 
+/// Style name of the italic companion of `style`: `Regular` -> `Italic`, `Bold` -> `Bold Italic`,
+/// `Light` -> `Light Italic`. A name that already says italic or oblique is kept.
+pub fn italic_style_name(style: &str) -> String {
+    let style = style.trim();
+    let lower = style.to_ascii_lowercase();
+    if lower.split_whitespace().any(|t| t == "italic" || t == "oblique") {
+        return style.to_string();
+    }
+    if style.is_empty() || ["regular", "normal", "roman", "book"].contains(&lower.as_str()) {
+        "Italic".to_string()
+    } else {
+        format!("{style} Italic")
+    }
+}
+
 impl Font {
     pub fn glyph_by_name(&self, name: &str) -> Option<(u16, &Glyph)> {
         self.glyphs.iter().enumerate().find(|(_, g)| g.name == name).map(|(i, g)| (i as u16, g))
@@ -169,5 +187,30 @@ impl Font {
             .filter(|c| !c.is_whitespace())
             .map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod italic_name_tests {
+    use super::italic_style_name;
+
+    #[test]
+    fn italic_styles_are_named_like_every_family_does() {
+        for (style, want) in [
+            ("Regular", "Italic"),
+            ("", "Italic"),
+            ("Normal", "Italic"),
+            ("Roman", "Italic"),
+            ("Book", "Italic"),
+            ("Bold", "Bold Italic"),
+            ("Light", "Light Italic"),
+            ("Extra Bold", "Extra Bold Italic"),
+            ("  Medium ", "Medium Italic"),
+            ("Italic", "Italic"),
+            ("Bold Italic", "Bold Italic"),
+            ("Light Oblique", "Light Oblique"),
+        ] {
+            assert_eq!(italic_style_name(style), want, "{style:?}");
+        }
     }
 }

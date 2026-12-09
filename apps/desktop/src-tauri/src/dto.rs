@@ -1,7 +1,7 @@
 //! Wire types that exist only because a core type is not `Serialize`
 //! (`ScanResult`, `Error`). Everything else crosses the boundary as the model type.
 
-use myfonty_core::{Diagnostic, Error, Mapping, MasterScan, ScanEntry, ScanResult};
+use myfonty_core::{Diagnostic, Error, ItalicScan, Mapping, MasterScan, ScanEntry, ScanResult};
 use serde::Serialize;
 
 /// Flattened [`Mapping`] so the UI never has to understand a recursive enum.
@@ -97,17 +97,31 @@ pub struct ScanView {
     pub diagnostics: Vec<Diagnostic>,
     /// Weight folders sorted by weight (base included); empty for a single-style project.
     pub masters: Vec<MasterView>,
+    /// Which glyphs the italic folder draws and which are synthesized (absent unless the project
+    /// has an italic companion or an italic folder).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<ItalicScan>,
 }
 
 impl From<ScanResult> for ScanView {
     fn from(r: ScanResult) -> Self {
-        Self { entries: r.entries.iter().map(Into::into).collect(), diagnostics: r.diagnostics, masters: Vec::new() }
+        Self {
+            entries: r.entries.iter().map(Into::into).collect(),
+            diagnostics: r.diagnostics,
+            masters: Vec::new(),
+            italic: None,
+        }
     }
 }
 
 impl ScanView {
     pub fn with_masters(mut self, masters: Vec<MasterScan>) -> Self {
         self.masters = masters.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn with_italic(mut self, italic: Option<ItalicScan>) -> Self {
+        self.italic = italic;
         self
     }
 }
@@ -182,6 +196,27 @@ mod tests {
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["masters"][0]["missing"][0], "B");
         assert_eq!(json["masters"][0]["dir"], "/x/Bold");
+    }
+
+    #[test]
+    fn scan_view_carries_italic_coverage_only_when_there_is_one() {
+        let none = serde_json::to_value(ScanView::from(ScanResult::default())).unwrap();
+        assert!(none.get("italic").is_none());
+        let s = ItalicScan {
+            enabled: true,
+            angle: 12.0,
+            dir: Some("/x/Italic".into()),
+            files: 2,
+            drawn: 1,
+            synthesized: 1,
+            total: 2,
+            fallback: vec!["B".into()],
+            extra: vec![],
+            diagnostics: vec![],
+        };
+        let json = serde_json::to_value(ScanView::from(ScanResult::default()).with_italic(Some(s))).unwrap();
+        assert_eq!(json["italic"]["drawn"], 1);
+        assert_eq!(json["italic"]["fallback"][0], "B");
     }
 
     #[test]

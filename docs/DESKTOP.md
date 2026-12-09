@@ -18,6 +18,7 @@ apps/desktop/
     schema.js                     THE table settings forms are generated from (labels, ranges, help)
     settings.js glyphs.js build.js tester.js welcome.js   views
     weights.js weightseditor.js   multi-weight helpers (pure, tested) and the Weights settings editor
+    italics.js italicseditor.js   italic helpers (pure, tested) and the Italics settings editor
     spacing.js kerning.js spacinglayout.js   spacing strip, kerning table/editor, pure layout (tested)
     api.js state.js ui.js glyphart.js diagnostics.js fontstack.js   thin helpers
     tests/*.test.mjs              `node --test ui/tests/*.test.mjs` (pure helpers only)
@@ -53,9 +54,12 @@ apps/desktop/
 | `load_config_file(path)` / `save_config_file(path, config)` | `core::load_config` (`.toml`, `.json`, `.myfonty` only) / `core::save_config` (format by extension, in-folder paths relative, atomic); saving is limited to a project file that was opened or chosen in the save dialog |
 | `metadata_advice(config)` | `core::metadata_advice` (`MF050`-`MF059`), called on every edit for the Build view's live chips |
 | `update_project_version(path, version)` | `core::update_project_version`: writes only `names.version` (TOML edited in place); same save restriction |
-| `scan_folder(config)` | `core::scan` plus `core::scan_weights` (as `ScanView`; `masters[]` lists every weight folder with its file count and the stems missing from it, empty without extra weights) |
+| `scan_folder(config)` | `core::scan` plus `core::scan_weights` and, with an italic companion, `core::scan_italic` (as `ScanView`, `italic` = coverage; `masters[]` lists every weight folder with its file count and the stems missing from it, empty without extra weights) |
 | `preview_folder(config)` | `core::preview`, on a blocking thread |
 | `preview_weight(config, weight)` | `core::preview_weight`: the glyph outlines at `weight` (`null` = base master), interpolated or synthesized exactly as a build makes them. Used by the weight scrubber; nothing is cached |
+| `preview_italic(config, weight)` | `core::preview_italic`: the glyph outlines of the italic at `weight` (`null` = base), with `italic_info` listing which glyphs are drawn and which synthesized. Errors when `italic.enabled` is off |
+| `italic_defaults()` | `core::italic_defaults`: the default angle and the allowed range (the Italics slider gets its bounds here) |
+| `detect_italic_lean(config)` | `core::detect_italic_lean`: the lean of the upright glyphs and of the drawn italic ones, with a suggested angle |
 | `build_font(config)` | `core::build` with a `ProgressSink` that emits `progress`; after success also `core::apply_version_bump`, returned as `report.new_version` (the UI applies it) |
 | `validate_font(path)` | `core::validate_file`, only for fonts inside a known build output folder |
 | `read_font_bytes(path)` | raw bytes (`ArrayBuffer`), same restriction |
@@ -69,7 +73,8 @@ apps/desktop/
 
 **Trust.** Fonts are readable only inside build output folders; project and folder paths only after the user
 opened or picked them. Weight folders count as project folders: a master folder in an opened project, or one
-chosen with `pick_folder`, may be revealed in the file manager. `preview_weight` and `scan_folder` only read the
+chosen with `pick_folder`, may be revealed in the file manager. The same holds for the italic folder
+(`italic.dir`). `preview_weight` and `scan_folder` only read the
 folders named in the config they are given, like `preview_folder`.
 
 Errors reject with `{ kind, message, diagnostics[] }` (`kind`: `io`, `config`, `svg`, `build`,
@@ -106,6 +111,22 @@ Events to the UI: `progress`, `menu` (payload = menu item id), `close-requested`
   `glyphs.<stem>.lsb/rsb` (empty or "Reset to automatic" removes the override). A small "In context" strip
   shows the glyph between H and n. Diagnostics `MF060` to `MF063` use the generic list; `MF063` carries a
   glyph, so it gets "Go to glyph". The Build result mentions `kerning_pairs`.
+* **Italics** (Settings, see [ITALICS.md](ITALICS.md)): an optional italic companion of every weight.
+  * *Build an italic of every style* switches it on; *Lean* is a slider (-30 to 30 degrees, live value, the
+    range comes from the core). *Widen strokes* keeps synthesized strokes from thinning.
+  * *Italic companion or italic font?* explains the difference from **Style, This font is itself italic**; if both are on,
+    a message says so with a button to turn the second off, and building is blocked until it is fixed.
+  * *Drawn italic glyphs (optional)*: a folder of SVGs with the same names as the upright folder, chosen with the
+    native folder dialog (or typed; **Clear** removes it). Only some glyphs need to be drawn. A **coverage**
+    readout says "N drawn / M synthesized, of T glyphs", lists the glyphs that will be slanted from the upright and
+    the ones in the folder that are not used. A folder picked this way can be shown in the file manager and is
+    trusted when the project is opened, like a weight folder.
+  * *Lean*: **Measure the lean of my glyphs** (command `detect_italic_lean`) tells how much the upright and the drawn
+    glyphs already lean and offers the matching angle (so a script is not slanted twice).
+  * The **Glyphs** view gets an **Upright / Italic** switch (only when an italic is made): the grid shows exactly
+    what a build writes, at the chosen weight, with *drawn* / *slanted* badges and an Italic fact in the detail.
+  * **Build** groups every italic file with its upright weight and says how many glyphs were drawn; the **tester**
+    has an Italic switch; **Install** and **Package** include the italic fonts.
 * **Weights** (Settings, see [WEIGHTS.md](WEIGHTS.md) and [VARIABLE.md](VARIABLE.md)): make a family with
   more than one weight.
   * *Make the standard weights for me* (on for new projects): with no weights listed, Light to Black are
@@ -141,7 +162,7 @@ Events to the UI: `progress`, `menu` (payload = menu item id), `close-requested`
   by stage; the version used and what the bump did; file sizes, "Show in Finder / File Explorer", validation
   summary. When a bump applies and a project file is open with no other unsaved changes, the file is updated
   at once; otherwise the project is marked edited and the result says to save. With extra weights the This build
-  card has a Weights row and the Files list is grouped: the variable font first (`<Family>-VF.*`), then every
+  card has a Weights row (and an Italic row with an italic companion) and the Files list is grouped: the variable font first (`<Family>-VF.*`), then every
   static style by weight with its files, then the web files and manifest, each group with its size (from
   `Artifact.variable` / `instance` / `weight`).
   **Install on this computer** (see [INSTALL.md](INSTALL.md)): a button (*this Mac / this PC / this computer*), a
