@@ -281,6 +281,8 @@ fn precheck(xml: &usvg::roxmltree::Document, limits: &Limits) -> Option<Diagnost
             ex.url_targets(t, &mut style_links);
         }
     }
+    let mut seen = HashSet::new();
+    style_links.retain(|n| seen.insert(n.id()));
     ex.style_links = style_links;
     match ex.size(root, 1) {
         Ok(_) => None,
@@ -333,7 +335,9 @@ impl<'a, 'input> Expander<'a, 'input> {
             }
         }
         for target in self.links(node) {
-            total = total.saturating_add(self.size(target, depth + 1)?);
+            // Charge at least one element per link, even for cycle targets (which report 0), so
+            // the work this checker does stays proportional to `max_elements`.
+            total = total.saturating_add(self.size(target, depth + 1)?.max(1));
             if total > self.limits.max_elements {
                 return Err(Overflow::Elements);
             }
@@ -1281,6 +1285,21 @@ mod tests {
         let out = parse_bytes_with(doc.as_bytes(), &Limits::default());
         assert!(started.elapsed().as_secs() < 5, "bomb must fail fast");
         assert!(out.svg.is_none());
+        assert!(out.diagnostics.iter().any(|d| d.code == "MF027"), "{:?}", out.diagnostics);
+    }
+
+    #[test]
+    fn many_style_references_over_many_elements_fail_fast() {
+        // 3000 distinct url(#id) in a stylesheet x 3000 elements would be 9M link visits if the
+        // checker did not charge per link.
+        let css: String = (0..3000).map(|i| format!(".a{{fill:url(#g{i});}}")).collect();
+        let defs: String = (0..3000).map(|i| format!(r##"<linearGradient id="g{i}"/>"##)).collect();
+        let body: String = (0..3000).map(|_| r#"<rect class="a" width="1" height="1"/>"#).collect();
+        let doc = svg("0 0 10 10", &format!("<style>{css}</style><defs>{defs}</defs>{body}"));
+        let limits = Limits { max_elements: 50_000, ..Limits::default() };
+        let started = std::time::Instant::now();
+        let out = parse_bytes_with(doc.as_bytes(), &limits);
+        assert!(started.elapsed().as_secs() < 5, "took {:?}", started.elapsed());
         assert!(out.diagnostics.iter().any(|d| d.code == "MF027"), "{:?}", out.diagnostics);
     }
 }
