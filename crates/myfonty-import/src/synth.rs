@@ -11,6 +11,8 @@
 //!
 //! Everything here is a pure function of its inputs (deterministic, no I/O).
 
+mod heights;
+
 use kurbo::{Point, Vec2};
 use myfonty_model::{CornerStyle, Font};
 
@@ -39,7 +41,7 @@ const RAY_FLATNESS: f64 = 0.04;
 const MAX_COLLISION_EDGES: usize = 4000;
 
 /// Reference heights of the font (font units).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Levels {
     pub upem: f64,
     pub cap: f64,
@@ -47,6 +49,10 @@ pub struct Levels {
     pub asc: f64,
     pub desc: f64,
     pub overshoot: f64,
+    /// Typical vertical stem (font units); 13% of the cap height when nothing could be measured.
+    pub stem: f64,
+    /// Height lines measured over every glyph of the font (`heights::find_zones`).
+    pub zones: heights::Zones,
 }
 
 /// How one master is grown.
@@ -131,7 +137,16 @@ pub fn measure_levels(font: &Font) -> Levels {
     let asc = top('l').map_or(1.06 * cap, |b| b.y1).max(cap.max(xh));
     let desc = top('p').map_or(0.25 * cap, |b| (-b.y0).max(0.0));
     let overshoot = top('O').map_or(0.0, |b| ((b.y1 - cap).max(0.0)).max((-b.y0).max(0.0)));
-    Levels { upem, cap, xh, asc, desc, overshoot }
+    let glyphs: Vec<Vec<Contour>> = font
+        .glyphs
+        .iter()
+        .filter(|g| g.kind == myfonty_model::GlyphKind::Imported && !g.outline.elements().is_empty())
+        .map(|g| crate::geom::contours_of(&g.outline))
+        .collect();
+    let m = crate::weightcal::measure_weight(font, true);
+    let stem = if m.usable() && m.stem > 0.0 { m.stem } else { 0.13 * cap };
+    let zones = heights::find_zones(&glyphs, upem, stem);
+    Levels { upem, cap, xh, asc, desc, overshoot, stem, zones }
 }
 
 /// Growth per side (font units) for target weight `w` given the base weight and measured stem.
@@ -530,22 +545,6 @@ fn offset_handles(
     (h1, h2)
 }
 
-/// Piecewise-linear y map through `knots = [(grown_y, base_y)]` (sorted, monotone).
-fn y_map(knots: &[(f64, f64)], y: f64) -> f64 {
-    let Some(&(g0, b0)) = knots.first() else { return y };
-    if y <= g0 {
-        return y + (b0 - g0);
-    }
-    for w in knots.windows(2) {
-        let ((ga, ba), (gb, bb)) = (w[0], w[1]);
-        if y <= gb {
-            return if gb - ga > 1e-9 { ba + (y - ga) / (gb - ga) * (bb - ba) } else { ba };
-        }
-    }
-    let (gl, bl) = knots[knots.len() - 1];
-    y + (bl - gl)
-}
-
 /// Largest growth the geometry allows at every node of every contour (stretched space):
 /// `(thickening, thinning)` as positive magnitudes, `INFINITY` when nothing limits it. Thickening
 /// is limited by the gap in front of the node (a counter must stay open), thinning by the stroke
@@ -736,52 +735,7 @@ pub fn grow_glyph(base: &[Contour], p: &GrowParams, lv: &Levels) -> Grown {
     let mut out: Vec<Contour> = grown.iter().map(|c| c.map_points(from_t)).collect();
 
     if p.keep_heights {
-        let tol = 0.008 * lv.upem + 1.0;
-        let top_levels = [lv.xh, lv.cap, lv.asc];
-        let in_top = |y: f64| top_levels.iter().any(|l| y >= l - tol && y <= l + lv.overshoot + tol);
-        let in_bottom = |y: f64| {
-            (y >= -lv.overshoot - tol && y <= tol)
-                || (lv.desc > 1.0 && y >= -lv.desc - lv.overshoot - tol && y <= -lv.desc + tol)
-        };
-        let mut knots: Vec<(f64, f64)> = Vec::new();
-        for (bc, gc) in base.iter().zip(&out) {
-            let n = bc.len();
-            for i in 0..n {
-                let (Some(din), Some(dout)) = node_dirs(bc, i) else { continue };
-                // Corner pairs: each node only sits on its own edge.
-                let dirs: Vec<Vec2> = if zero_seg(bc, i) {
-                    vec![din]
-                } else if zero_seg(bc, (i + n - 1) % n) {
-                    vec![dout]
-                } else {
-                    vec![din, dout]
-                };
-                let by = bc.node(i).y;
-                // An extreme of the outline: an edge at the node is horizontal and faces up (a top)
-                // or down (a bottom).
-                let facing = |d: Vec2| (d.y.abs() < 0.2).then(|| left(d).y);
-                let is_anchor = dirs
-                    .into_iter()
-                    .filter_map(facing)
-                    .any(|ny| (ny > 0.7 && in_top(by)) || (ny < -0.7 && in_bottom(by)));
-                if is_anchor {
-                    knots.push((gc.node(i).y, by));
-                }
-            }
-        }
-        if !knots.is_empty() {
-            knots.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-            // Keep the map monotone: drop knots whose base y goes backwards.
-            let mut mono: Vec<(f64, f64)> = Vec::with_capacity(knots.len());
-            for k in knots {
-                match mono.last() {
-                    Some(l) if k.1 < l.1 => {}
-                    Some(l) if (k.0 - l.0).abs() < 1e-9 => {}
-                    _ => mono.push(k),
-                }
-            }
-            out = out.iter().map(|c| c.map_points(|pt| Point::new(pt.x, y_map(&mono, pt.y)))).collect();
-        }
+        out = heights::hold_heights(base, out, lv);
     }
     // Output grid: 0.01 units, like placement.
     let q = |v: f64| (v * 100.0).round() / 100.0;
@@ -810,7 +764,7 @@ mod tests {
     use kurbo::BezPath;
 
     fn lv() -> Levels {
-        Levels { upem: 1000.0, cap: 700.0, xh: 500.0, asc: 740.0, desc: 200.0, overshoot: 10.0 }
+        Levels { upem: 1000.0, cap: 700.0, xh: 500.0, asc: 740.0, desc: 200.0, overshoot: 10.0, stem: 80.0, zones: heights::Zones::default() }
     }
 
     fn params(g: f64) -> GrowParams {
