@@ -127,12 +127,14 @@ fn has_crossing(all: &[Contour], rule: FillRule) -> bool {
             }
             let sa = a.segments_in(shared);
             let sb = b.segments_in(shared);
-            budget = budget.saturating_sub(sa.len() as u64 * sb.len() as u64);
+            // Check the cost BEFORE doing the work, so one huge pair cannot blow the budget.
+            let cost = sa.len() as u64 * sb.len() as u64;
+            if cost > budget {
+                return false;
+            }
+            budget -= cost;
             if sa.iter().any(|(p, q)| sb.iter().any(|(r, t)| segments_cross(*p, *q, *r, *t))) {
                 return true;
-            }
-            if budget == 0 {
-                return false;
             }
         }
     }

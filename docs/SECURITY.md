@@ -100,6 +100,22 @@ produce being parsed by other software with its own bugs (we validate output str
 vouch for third-party renderers); and malicious folders that merely contain a huge number of legitimate
 files (up to the `max_files` limit; the total time is then proportional to the number of files).
 
+### Project files are trusted configuration
+
+A project file (`myfonty.toml` / `.json` / `.myfonty`) decides where a build writes
+(`output.dir`) and which limits apply (`[input.limits]`). Treat one from an untrusted source like
+a build script: review it before pressing Build. Concretely, a hostile project could point
+`output.dir` at a folder you own and replace files there that have the same names as the
+generated fonts (`<Family>-<Style>.ttf`, `.css`, ...). MyFonty never overwrites `.svg` inputs and
+writes atomically, but it does not ask before writing into a folder named by the project.
+
+The desktop app registers a build's output folder as readable (font extensions only, 64 MiB cap)
+and revealable in the file manager after that build, including one named by an opened project.
+It does not require the output folder to be picked in a native dialog first, because typing the
+path is a supported workflow and the build writes there regardless. The webview itself loads
+only bundled files under a strict CSP with no remote content, so the config it sends comes from
+the user's own edits or from a project file they chose to open.
+
 ## Supply chain
 
 * `Cargo.lock` is committed and CI builds with `--locked`.

@@ -266,12 +266,22 @@ fn precheck(xml: &usvg::roxmltree::Document, limits: &Limits) -> Option<Diagnost
         }
         stack.extend(n.children().filter(|c| c.is_element()).map(|c| (c, depth + 1)));
     }
-    let mut ex = Expander { limits, ids: HashMap::new(), memo: HashMap::new(), active: HashSet::new() };
+    let mut ex =
+        Expander { limits, ids: HashMap::new(), style_links: Vec::new(), memo: HashMap::new(), active: HashSet::new() };
     for n in xml.descendants().filter(|n| n.is_element()) {
         if let Some(id) = n.attribute("id") {
             ex.ids.entry(id).or_insert(n);
         }
     }
+    // `<style>` rules can set `fill:url(#id)` etc. on any element through selectors we do not
+    // evaluate, so every `url(#id)` mentioned in a stylesheet counts as a link of every element.
+    let mut style_links = Vec::new();
+    for n in xml.descendants().filter(|n| n.is_element() && n.tag_name().name() == "style") {
+        for t in n.descendants().filter(|t| t.is_text()).filter_map(|t| t.text()) {
+            ex.url_targets(t, &mut style_links);
+        }
+    }
+    ex.style_links = style_links;
     match ex.size(root, 1) {
         Ok(_) => None,
         Err(Overflow::Depth) => Some(Diagnostic::warning(
@@ -298,6 +308,8 @@ enum Overflow {
 struct Expander<'a, 'input> {
     limits: &'a Limits,
     ids: HashMap<&'a str, usvg::roxmltree::Node<'a, 'input>>,
+    /// Elements referenced from `<style>` text; treated as linked from every element.
+    style_links: Vec<usvg::roxmltree::Node<'a, 'input>>,
     memo: HashMap<usvg::roxmltree::NodeId, usize>,
     active: HashSet<usvg::roxmltree::NodeId>,
 }
@@ -331,9 +343,10 @@ impl<'a, 'input> Expander<'a, 'input> {
         Ok(total)
     }
 
-    /// Elements this node pulls in: `href="#id"` and every `url(#id)` in its attributes.
+    /// Elements this node pulls in: `href="#id"`, every `url(#id)` in its attributes and every
+    /// `url(#id)` mentioned in a `<style>` element.
     fn links(&self, node: usvg::roxmltree::Node<'a, 'input>) -> Vec<usvg::roxmltree::Node<'a, 'input>> {
-        let mut out = Vec::new();
+        let mut out = self.style_links.clone();
         for a in node.attributes() {
             let v = a.value();
             if a.name() == "href"
@@ -341,17 +354,22 @@ impl<'a, 'input> Expander<'a, 'input> {
             {
                 out.push(*t);
             }
-            let mut rest = v;
-            while let Some(i) = rest.find("url(") {
-                rest = &rest[i + 4..];
-                let end = rest.find(')').unwrap_or(rest.len());
-                let id = rest[..end].trim().trim_matches(['\'', '"']).trim();
-                if let Some(t) = id.strip_prefix('#').and_then(|id| self.ids.get(id)) {
-                    out.push(*t);
-                }
-            }
+            self.url_targets(v, &mut out);
         }
         out
+    }
+
+    /// Pushes the element behind every `url(#id)` found in `text`.
+    fn url_targets(&self, text: &str, out: &mut Vec<usvg::roxmltree::Node<'a, 'input>>) {
+        let mut rest = text;
+        while let Some(i) = rest.find("url(") {
+            rest = &rest[i + 4..];
+            let end = rest.find(')').unwrap_or(rest.len());
+            let id = rest[..end].trim().trim_matches(['\'', '"']).trim();
+            if let Some(t) = id.strip_prefix('#').and_then(|id| self.ids.get(id)) {
+                out.push(*t);
+            }
+        }
     }
 }
 
@@ -1242,5 +1260,27 @@ mod tests {
         let s = parse(&svg("0 0 10 10", ""));
         assert!(s.ink.is_none());
         assert!(s.outline.elements().is_empty());
+    }
+
+    #[test]
+    fn reference_bomb_hidden_in_a_style_element_is_rejected() {
+        // Each pattern fills with the next one via a CSS class, which the attribute scan cannot see.
+        let mut css = String::new();
+        let mut defs = String::new();
+        for i in 0..40 {
+            css.push_str(&format!(".c{i}{{fill:url(#p{});}}", i + 1));
+            defs.push_str(&format!(
+                r##"<pattern id="p{i}" width="1" height="1"><rect class="c{i}" width="1" height="1"/><rect class="c{i}" width="1" height="1"/></pattern>"##
+            ));
+        }
+        let doc = svg(
+            "0 0 10 10",
+            &format!(r##"<style>{css}</style><defs>{defs}</defs><rect width="5" height="5" fill="url(#p0)"/>"##),
+        );
+        let started = std::time::Instant::now();
+        let out = parse_bytes_with(doc.as_bytes(), &Limits::default());
+        assert!(started.elapsed().as_secs() < 5, "bomb must fail fast");
+        assert!(out.svg.is_none());
+        assert!(out.diagnostics.iter().any(|d| d.code == "MF027"), "{:?}", out.diagnostics);
     }
 }
