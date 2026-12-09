@@ -348,7 +348,7 @@ pub(crate) fn attach(cfg: &Config, base: &mut StageOut, progress: &dyn ProgressS
                     ),
                 ));
             }
-            let m = synthesize_master(cfg, base, p, &grown, &base_pairs, growth);
+            let m = synthesize_master(cfg, base, p, &grown, growth, &mut diags);
             let target = calib.stem + 2.0 * growth * 1.0;
             diags.push(Diagnostic::info(
                 "MF075",
@@ -620,8 +620,8 @@ fn synthesize_master(
     base: &StageOut,
     p: &Plan<'_>,
     grown: &[synth::Grown],
-    base_pairs: &[(String, String)],
     growth: f64,
+    diags: &mut Vec<Diagnostic>,
 ) -> Master {
     let font = &base.font;
     let n = font.glyphs.len();
@@ -702,16 +702,16 @@ fn synthesize_master(
         }
     }
 
-    // Kerning: the engine on this master's geometry, restricted to the base's pairs.
+    // Kerning: the engine on this master's final geometry, restricted to the base's pairs, then the
+    // collision safety net (MF150-MF152).
     let mut mfont = font.clone();
     mfont.variation = None;
     for (i, g) in mfont.glyphs.iter_mut().enumerate() {
         g.outline = outlines[i].clone();
         g.advance = advances[i];
     }
-    let mut sink = Vec::new();
-    let table = crate::kerning::build(&mfont, cfg, &base.sctx, &mut sink);
-    let kerning = restrict_kerning(&table, base_pairs);
+    let label = format!("`{}` ({})", p.name, p.weight);
+    let kerning = crate::kerning::master_kerning(&mfont, cfg, &base.sctx, font, &label, diags);
     Master {
         name: p.name.clone(),
         location: f32::from(p.weight),

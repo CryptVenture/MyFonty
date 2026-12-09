@@ -6,7 +6,14 @@
 //! closing the nearest approach below a clearance. Glyphs whose facing profiles look alike share a
 //! class, so the pair table is regular (and compresses to GPOS PairPos format 2).
 //!
-//! Diagnostics: `MF061` (warning) manual pair with an unknown glyph, `MF062` (info) pair count.
+//! After the table of a master is final, a safety net ([`net`]) checks every letter pair of the font
+//! at its real distance and loosens pairs whose ink would touch ([`master_kerning`] for synthesized
+//! weights, [`build`] for the base).
+//!
+//! Diagnostics: `MF061` (warning) manual pair with an unknown glyph, `MF062` (info) pair count,
+//! `MF150`-`MF152` the safety net (docs/SPACING.md).
+
+mod net;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -228,6 +235,20 @@ fn pair_value(l: &Info, r: &Info, ctx: &Ctx) -> Option<f64> {
     Some(raw.max(floor))
 }
 
+/// Nearest approach of `l` followed by `r` over every shared slice (no kerning), font units.
+fn ink_gap(l: &Info, r: &Info) -> Option<f64> {
+    let k0 = l.prof.k0.max(r.prof.k0);
+    let k1 = (l.prof.k0 + l.prof.hi.len() as i32).min(r.prof.k0 + r.prof.lo.len() as i32);
+    let mut best: Option<f64> = None;
+    for k in k0..k1 {
+        if let (Some(a), Some(b)) = (l.prof.right(k), r.prof.left(k)) {
+            let g = l.adv - a + b;
+            best = Some(best.map_or(g, |m| m.min(g)));
+        }
+    }
+    best
+}
+
 fn is_classic(l: char, r: char) -> bool {
     let key: String = [l, r].iter().collect();
     CLASSIC.contains(&key.as_str())
@@ -248,8 +269,14 @@ fn spacing_mapping(s: &str) -> Option<char> {
     }
 }
 
-/// Compute automatic kerning (when enabled), merge manual overrides, return sorted pairs.
-pub fn build(font: &Font, cfg: &Config, ctx: &Ctx, diags: &mut Vec<Diagnostic>) -> Vec<KernPair> {
+/// The engine's table for the geometry in `font`: automatic pairs (when enabled) with the manual
+/// overrides merged. Returns the table, the number of automatic pairs and the manual pairs applied.
+fn engine_table(
+    font: &Font,
+    cfg: &Config,
+    ctx: &Ctx,
+    diags: &mut Vec<Diagnostic>,
+) -> (BTreeMap<(String, String), i16>, usize, HashSet<(String, String)>, usize) {
     let sp = &cfg.spacing;
     let mut table: BTreeMap<(String, String), i16> = BTreeMap::new();
     let mut auto_count = 0usize;
@@ -286,8 +313,10 @@ pub fn build(font: &Font, cfg: &Config, ctx: &Ctx, diags: &mut Vec<Diagnostic>) 
             rclass.entry(&inf.left_sig).or_default().push(n);
         }
         let quant = (4.0 * ctx.upem / 1000.0).round().max(2.0);
-        let limit = f64::from(sp.kern_limit);
-        let thr = f64::from(sp.kern_threshold);
+        // `kern_limit` and `kern_threshold` are given for a 1000-unit em and follow the real em.
+        let em = ctx.upem / 1000.0;
+        let limit = f64::from(sp.kern_limit) * em;
+        let thr = f64::from(sp.kern_threshold) * em;
         let members = |ns: &[usize]| -> Vec<usize> {
             let mut v = Vec::new();
             for &n in ns {
@@ -317,13 +346,23 @@ pub fn build(font: &Font, cfg: &Config, ctx: &Ctx, diags: &mut Vec<Diagnostic>) 
                 if limit > 0.0 {
                     v = v.clamp(-limit, limit);
                 }
-                let v = (v / quant).round() * quant;
-                if v == 0.0 {
-                    continue;
-                }
-                for &a in &members(lm) {
-                    for &b in &members(rm) {
-                        table.insert((font.glyphs[a].name.clone(), font.glyphs[b].name.clone()), v as i16);
+                // The class value comes from one representative; every member pair keeps at least the
+                // engine's clearance at its own nearest approach (AA must not inherit AV).
+                for &na in lm {
+                    for &nb in rm {
+                        let mut vm = v;
+                        if let Some(g0) = ink_gap(&infos[na], &infos[nb]) {
+                            vm = vm.max(-(g0 - MIN_CLEAR * ctx.xh).max(0.0));
+                        }
+                        let vm = (vm / quant).round() * quant;
+                        if vm == 0.0 || vm.abs() < need {
+                            continue;
+                        }
+                        for &a in &members(&[na]) {
+                            for &b in &members(&[nb]) {
+                                table.insert((font.glyphs[a].name.clone(), font.glyphs[b].name.clone()), vm as i16);
+                            }
+                        }
                     }
                 }
             }
@@ -333,12 +372,12 @@ pub fn build(font: &Font, cfg: &Config, ctx: &Ctx, diags: &mut Vec<Diagnostic>) 
 
     // Manual overrides.
     let mut manual = 0usize;
-    let mut seen: HashSet<(usize, usize)> = HashSet::new();
+    let mut manual_keys: HashSet<(String, String)> = HashSet::new();
     for k in &cfg.kerning {
         match (resolve(font, &k.left), resolve(font, &k.right)) {
             (Some(a), Some(b)) => {
                 let key = (font.glyphs[a].name.clone(), font.glyphs[b].name.clone());
-                seen.insert((a, b));
+                manual_keys.insert(key.clone());
                 if k.value == 0 {
                     table.remove(&key);
                 } else {
@@ -352,19 +391,111 @@ pub fn build(font: &Font, cfg: &Config, ctx: &Ctx, diags: &mut Vec<Diagnostic>) 
             )),
         }
     }
-    let pairs: Vec<KernPair> =
-        table.into_iter().map(|((left, right), value)| KernPair { left, right, value }).collect();
-    diags.push(Diagnostic::info(
+    (table, auto_count, manual_keys, manual)
+}
+
+fn pairs_of(table: BTreeMap<(String, String), i16>) -> Vec<KernPair> {
+    table.into_iter().map(|((left, right), value)| KernPair { left, right, value }).collect()
+}
+
+fn summary(pairs: usize, auto_count: usize, manual: usize, mode: KerningMode) -> Diagnostic {
+    Diagnostic::info(
         "MF062",
         format!(
-            "kerning: {} pair(s) ({} automatic before overrides, {} manual override(s) applied); mode={}",
-            pairs.len(),
-            auto_count,
-            manual,
-            if sp.kerning == KerningMode::Auto { "auto" } else { "off" }
+            "kerning: {pairs} pair(s) ({auto_count} automatic before overrides, {manual} manual override(s) applied); mode={}",
+            if mode == KerningMode::Auto { "auto" } else { "off" }
         ),
-    ));
+    )
+}
+
+/// Stem of the master (font units) for the safety net: measured, else a fraction of the em.
+fn net_stem(font: &Font) -> f64 {
+    let upem = f64::from(font.metrics.units_per_em.max(1));
+    let m = crate::weightcal::measure_weight(font, true);
+    let s = if m.usable() { m.stem } else { 0.09 * upem };
+    if s.is_finite() { s.clamp(0.01 * upem, 0.4 * upem) } else { 0.09 * upem }
+}
+
+/// Compute automatic kerning (when enabled), merge manual overrides, run the safety net, return
+/// sorted pairs. Used for the base master (and drawn masters); synthesized weights use
+/// [`master_kerning`].
+pub fn build(font: &Font, cfg: &Config, ctx: &Ctx, diags: &mut Vec<Diagnostic>) -> Vec<KernPair> {
+    let (mut table, auto_count, manual_keys, manual) = engine_table(font, cfg, ctx, diags);
+    if cfg.spacing.kerning == KerningMode::Auto {
+        let rep = net::run(font, ctx, &mut table, None, &manual_keys, net_stem(font));
+        let label = format!("base weight {}", font.style.weight);
+        diags.extend(net_diagnostics(&label, &rep));
+    }
+    let pairs = pairs_of(table);
+    diags.push(summary(pairs.len(), auto_count, manual, cfg.spacing.kerning));
     pairs
+}
+
+/// Kerning of one synthesized master from its own final outlines and advances (`geometry`: the
+/// base font with this master's outlines and advances in place), restricted to the pairs of the
+/// base, then checked by the safety net against the base master `base` (its geometry and kerning).
+///
+/// Manual `[[kerning]]` values are base-weight values and are applied unchanged to every weight; the
+/// net loosens them where the heavier ink would touch.
+pub fn master_kerning(
+    geometry: &Font,
+    cfg: &Config,
+    ctx: &Ctx,
+    base: &Font,
+    label: &str,
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<KernPair> {
+    let mut sink = Vec::new();
+    let (engine, ..) = engine_table(geometry, cfg, ctx, &mut sink);
+    let base_pairs: Vec<(String, String)> = base.kerning.iter().map(|k| (k.left.clone(), k.right.clone())).collect();
+    let engine_pairs = pairs_of(engine);
+    let mut table: BTreeMap<(String, String), i16> = crate::weights::restrict_kerning(&engine_pairs, &base_pairs)
+        .into_iter()
+        .map(|k| ((k.left, k.right), k.value))
+        .collect();
+    let rep = net::run(geometry, ctx, &mut table, Some(base), &HashSet::new(), net_stem(geometry));
+    diags.extend(net_diagnostics(label, &rep));
+    pairs_of(table)
+}
+
+/// The summary lines of one net run (nothing when nothing had to be done).
+fn net_diagnostics(label: &str, rep: &net::NetReport) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    if rep.connected {
+        out.push(Diagnostic::info(
+            "MF151",
+            format!(
+                "kerning safety net, {label}: {} lowercase pair(s) touch by design (a connected or script-like design); spacing and kerning of this weight are left as drawn",
+                rep.kept_touching
+            ),
+        ));
+        return out;
+    }
+    if rep.loosened > 0 {
+        let worst = rep.worst.as_ref().map_or(String::new(), |(l, r, d)| format!("; largest change {d:+} on `{l}` + `{r}`"));
+        out.push(Diagnostic::info(
+            "MF150",
+            format!(
+                "kerning safety net, {label}: {} of {} pair(s) came closer than the minimum gap of {:.0} units ({:.0}% of the stem {:.0}) and were loosened ({} not in the table before){worst}",
+                rep.loosened,
+                rep.checked,
+                rep.min_gap,
+                100.0 * rep.min_gap / rep.stem.max(1.0),
+                rep.stem,
+                rep.added
+            ),
+        ));
+    }
+    if rep.unfixed > 0 {
+        out.push(Diagnostic::warning(
+            "MF152",
+            format!(
+                "kerning safety net, {label}: {} pair(s) still come closer than {:.0} units after the largest allowed correction; the side bearings of this weight are too tight for them",
+                rep.unfixed, rep.min_gap
+            ),
+        ));
+    }
+    out
 }
 
 fn is_combining(c: char) -> bool {

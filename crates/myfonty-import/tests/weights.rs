@@ -636,7 +636,7 @@ fn drawn_and_synthesized_masters_can_be_mixed() {
 }
 
 #[test]
-fn kerning_pairs_follow_the_base_pair_list() {
+fn kerning_pairs_follow_the_base_pair_list_plus_loosening_repairs() {
     let tmp = tempfile::tempdir().unwrap();
     for (n, w, h) in [("A", 40.0, 70.0), ("V", 40.0, 70.0), ("T", 36.0, 70.0), ("o", 34.0, 50.0), ("H", 40.0, 70.0)] {
         write(tmp.path(), &format!("{n}.svg"), w, h, &poly(&[(0.0, 0.0), (w, 0.0), (w / 2.0, h)]));
@@ -650,7 +650,12 @@ fn kerning_pairs_follow_the_base_pair_list() {
     let f = &r.font;
     let m = &f.variation.as_ref().unwrap().masters[0];
     let base: std::collections::BTreeSet<_> = f.kerning.iter().map(|k| (k.left.clone(), k.right.clone())).collect();
-    assert!(m.kerning.iter().all(|k| base.contains(&(k.left.clone(), k.right.clone()))), "union is the base list");
+    // Automatic values follow the base's pair list; the only pairs beyond it come from the collision
+    // safety net (docs/SPACING.md 3b) and loosen (positive).
+    assert!(
+        m.kerning.iter().all(|k| base.contains(&(k.left.clone(), k.right.clone())) || k.value > 0),
+        "union is the base list plus safety-net repairs"
+    );
     assert!(m.kerning.windows(2).all(|w| (&w[0].left, &w[0].right) < (&w[1].left, &w[1].right)), "sorted");
 }
 
