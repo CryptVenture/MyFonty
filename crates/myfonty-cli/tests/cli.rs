@@ -534,3 +534,152 @@ fn watch_rebuilds_when_an_svg_changes() {
 fn write_new(dir: &Path) {
     std::fs::write(dir.join("B.svg"), SVG).unwrap();
 }
+
+// ---- weights -------------------------------------------------------------------------------
+
+#[test]
+fn build_help_documents_the_weight_flags() {
+    let out = myfonty().args(["build", "--help"]).output().unwrap();
+    let s = String::from_utf8_lossy(&out.stdout);
+    for flag in [
+        "--master",
+        "--instance",
+        "--no-variable",
+        "--no-static-instances",
+        "--synth-strength",
+        "--synth-contrast",
+        "--synth-corners",
+        "--synth-miter-limit",
+        "--no-keep-heights",
+        "--no-respace",
+    ] {
+        assert!(s.contains(flag), "`build --help` is missing {flag}:\n{s}");
+    }
+}
+
+#[test]
+fn invalid_weight_flags_are_usage_errors() {
+    let t = glyph_folder(&["A.svg"]);
+    for args in [
+        vec!["--master", "Light"],
+        vec!["--master", "Light:0"],
+        vec!["--instance", "Medium:5000"],
+        vec!["--synth-strength", "0"],
+        vec!["--synth-corners", "pointy"],
+    ] {
+        let out = myfonty().arg("build").arg(t.path()).args(&args).output().unwrap();
+        assert_eq!(code(&out), 2, "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[test]
+fn inconsistent_weights_are_usage_errors_and_write_nothing() {
+    let t = glyph_folder(&["A.svg"]);
+    let out_dir = t.path().join("out");
+    let run = |extra: &[&str]| {
+        myfonty().arg("build").arg(t.path()).args(["-o", out_dir.to_str().unwrap()]).args(extra).output().unwrap()
+    };
+    // same weight as the base (400)
+    assert_eq!(code(&run(&["--master", "Light:400"])), 2);
+    // two masters with one weight
+    assert_eq!(code(&run(&["--master", "A:300", "--master", "B:300"])), 2);
+    // an instance with no masters to interpolate between
+    assert_eq!(code(&run(&["--instance", "Medium:500"])), 2);
+    // instance outside the masters
+    assert_eq!(code(&run(&["--master", "Bold:700", "--instance", "Heavy:900"])), 2);
+    // nothing to build
+    assert_eq!(code(&run(&["--master", "Bold:700", "--no-variable", "--no-static-instances"])), 2);
+    // a master folder that does not exist
+    let missing = format!("Bold:700:{}", t.path().join("nope").display());
+    let r = run(&["--master", &missing]);
+    assert_eq!(code(&r), 2);
+    assert!(String::from_utf8_lossy(&r.stderr).contains("does not exist"));
+    assert!(!out_dir.exists());
+}
+
+#[test]
+fn scan_lists_weight_folders_and_missing_glyphs() {
+    let base = glyph_folder(&["A.svg", "B.svg"]);
+    let bold = glyph_folder(&["A.svg"]);
+    let spec = format!("Bold:700:{}", bold.path().display());
+    let out =
+        myfonty().arg("scan").arg(base.path()).args(["--master", &spec, "--master", "Light:300"]).output().unwrap();
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        s.contains("WEIGHT FOLDERS") && s.contains("missing 1: B") && s.contains("synthesized from the base"),
+        "{s}"
+    );
+    let out = myfonty()
+        .arg("scan")
+        .arg(base.path())
+        .args(["--master", &spec, "--master", "Light:300", "--json"])
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let w = v["weights"].as_array().unwrap();
+    assert_eq!(w.len(), 3);
+    assert_eq!(w[0]["name"], "Light");
+    let bold = w.iter().find(|m| m["name"] == "Bold").unwrap();
+    assert_eq!(bold["missing"], serde_json::json!(["B"]));
+    // single-style scans have no weights key
+    let out = myfonty().arg("scan").arg(base.path()).arg("--json").output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v.get("weights").is_none());
+}
+
+#[test]
+fn init_template_documents_weights_and_project_show_lists_them() {
+    let out = myfonty().args(["init", "--stdout"]).output().unwrap();
+    let s = String::from_utf8_lossy(&out.stdout);
+    for needle in ["# [[masters]]", "# [[instances]]", "[variable]", "[synthesis]", "# Variable-font output"] {
+        assert!(s.contains(needle), "{needle} missing:\n{s}");
+    }
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("myfonty.toml");
+    std::fs::write(
+        &file,
+        "[[masters]]\nname = \"Light\"\nweight = 300\n\n[[masters]]\nname = \"Bold\"\nweight = 700\ndir = \"Bold\"\n",
+    )
+    .unwrap();
+    let out = myfonty().args(["project", "show"]).arg(&file).output().unwrap();
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("Weights       Light 300 (synthesized), Regular 400 (base), Bold 700 (folder"), "{s}");
+}
+
+#[test]
+fn build_with_masters_groups_the_files_and_reports_weights() {
+    let t = glyph_folder(&["A.svg", "B.svg", "H.svg"]);
+    let out = t.path().join("dist");
+    let run = |extra: &[&str]| {
+        myfonty()
+            .arg("build")
+            .arg(t.path())
+            .args(["-o", out.to_str().unwrap(), "-f", "ttf,woff2", "--timestamp", "1700000000"])
+            .args(["--family", "Wt", "--master", "Light:300", "--master", "Bold:700", "--instance", "Medium:500"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let r = run(&["--json"]);
+    assert_eq!(code(&r), 0, "{}", String::from_utf8_lossy(&r.stderr));
+    let human = String::from_utf8_lossy(&r.stderr);
+    let (vf, light) =
+        (human.find("Variable font").expect("variable group"), human.find("Light (300").expect("instance"));
+    assert!(vf < light, "{human}");
+    assert!(human.contains("Wt-VF.ttf") && human.contains("Wt-Bold.woff2") && human.contains("4 weights"), "{human}");
+    let v: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(v["weights"].as_array().unwrap().len(), 4);
+    let vfa = v["artifacts"].as_array().unwrap().iter().find(|a| a["file_name"] == "Wt-VF.ttf").unwrap();
+    assert_eq!(vfa["variable"], true);
+    // `info` shows the axis and the named instances; `validate` accepts the variable font
+    let info = myfonty().args(["info", out.join("Wt-VF.ttf").to_str().unwrap()]).output().unwrap();
+    let s = String::from_utf8_lossy(&info.stdout);
+    assert!(s.contains("wght") && s.contains("300") && s.contains("700") && s.contains("Medium"), "{s}");
+    let ok = myfonty().args(["validate", out.join("Wt-VF.ttf").to_str().unwrap()]).output().unwrap();
+    assert_eq!(code(&ok), 0, "{}", String::from_utf8_lossy(&ok.stderr));
+    // --no-variable / --no-static-instances select what is written
+    let only_static = run(&["--no-variable"]);
+    assert_eq!(code(&only_static), 0);
+    assert!(out.join("Wt-Bold.ttf").is_file());
+}

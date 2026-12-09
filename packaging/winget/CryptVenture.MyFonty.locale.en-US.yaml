@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: CryptVenture.MyFonty
+PackageVersion: "@VERSION@"
+PackageLocale: en-US
+Publisher: MyFonty contributors
+PublisherUrl: https://github.com/CryptVenture/MyFonty
+PackageName: MyFonty
+PackageUrl: https://github.com/CryptVenture/MyFonty
+License: MIT
+LicenseUrl: https://github.com/CryptVenture/MyFonty/blob/main/LICENSE
+ShortDescription: Turn a folder of SVG glyphs into fonts
+Tags: [font, typography, svg, ttf, otf, woff2]
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

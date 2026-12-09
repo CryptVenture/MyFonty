@@ -98,11 +98,67 @@ leave it off, or the page will use the fallback font for characters outside the 
 
 ## Weights, styles and families
 
-Each build describes exactly one style (`style.weight`, `style.italic`, `style.width`).
-Build the other styles as separate runs with the same `names.family` and different
+Without masters a build describes exactly one style (`style.weight`, `style.italic`, `style.width`); for
+several weights of one family use the multi-weight build described in
+[Variable fonts and weights](#variable-fonts-and-weights). Build other styles (italics, widths) as separate runs with the same `names.family` and different
 weight/italic settings, then include all the generated stylesheets: the browser matches
 `font-weight` / `font-style` / `font-stretch` to the right file. `font-stretch` is only written
 when the width class is not 5 (normal).
+
+## Variable fonts and weights
+
+When the project has `[[masters]]` ([WEIGHTS.md](WEIGHTS.md), [VARIABLE.md](VARIABLE.md)) the build writes
+the variable font `<Family>-VF.woff2` (and `.woff` / `.ttf` when selected), one static font per weight
+`<Family>-<Instance>.<ext>`, and a stylesheet like this (abridged):
+
+```css
+/* Variable font: one file covers every weight. Use font-weight: <number>. */
+@font-face {
+  font-family: "MyFont";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("MyFont-VF.woff2") format("woff2") tech(variations),
+       url("MyFont-VF.woff2") format("woff2-variations"),
+       url("MyFont-VF.woff") format("woff") tech(variations),
+       url("MyFont-VF.woff") format("woff-variations"),
+       url("MyFont-VF.ttf") format("truetype") tech(variations),
+       url("MyFont-VF.ttf") format("truetype-variations");
+}
+
+/* Static fonts, only for browsers without variable-font support. */
+@supports not (font-variation-settings: normal) {
+  @font-face {
+    font-family: "MyFont";
+    font-weight: 300;
+    src: url("MyFont-Light.woff2") format("woff2"), ...;
+  }
+  /* one rule per instance: Regular 400, Bold 700, ... */
+}
+
+.myfont { font-family: "MyFont", sans-serif; font-weight: 400; }
+.myfont-light { font-family: "MyFont", sans-serif; font-weight: 300; }
+```
+
+Why it is laid out like this:
+
+* **One family name.** Page CSS just says `font-family: "MyFont"` and `font-weight: 300 ... 700`; there is no
+  second family to remember.
+* **The variable face comes first and is unconditional.** Browsers that support variable fonts use it for every
+  weight, including values between the instances (`font-weight: 450`). The `src` list carries both the modern
+  `tech(variations)` hint and the older `-variations` format names that Safari and older Chrome understand.
+* **Static faces sit inside `@supports not (font-variation-settings: normal)`.** Browsers that cannot do
+  variable fonts use the plain per-weight files, and the two sets never compete for the same weight in a
+  capable browser. (Browsers without `@supports`, i.e. Internet Explorer, ignore the block
+  and show the variable font's default weight; the EOT files of the static faces are therefore only useful
+  without a variable font.)
+* **No variable font** (`--no-variable`): the static faces are ordinary top-level rules, exactly like the
+  single-style output, one `@font-face` per weight.
+* **Variable font only** (`--no-static-instances`): a single `@font-face`, no `@supports` block.
+
+Use `font-weight` in your CSS. `font-variation-settings: "wght" 350` reaches the same axis but overrides
+`font-weight`, does not select static files, and is rarely what you want; keep it for animations or
+effects. EOT, OTF and SVG have no variable form: the variable font is only written as WOFF2, WOFF and TTF.
 
 ## Kerning
 
@@ -146,7 +202,10 @@ The specimen page shows ligatures and alternates in their own sections.
 embedded as a base64 `data:` URI (WOFF2 preferred), CSS and JavaScript are inline. It has a
 glyph grid (every encoded glyph with code points and name; click one for details), a live
 type tester with a size slider, the metrics, licence/designer information and the CSS
-snippet. It follows the system light/dark preference and has a theme toggle. Fonts above 6 MiB
+snippet. For a multi-weight family it also has a **weight slider** (variable font: any value of the axis)
+and one button per named weight; the page still has no external requests and a single inline script (the
+variable font is embedded; without one, each static instance is embedded in turn within the same size
+budget). It follows the system light/dark preference and has a theme toggle. Fonts above 6 MiB
 are referenced by their relative file name instead of embedded; in that case keep the page
 next to the font file.
 
@@ -154,7 +213,10 @@ next to the font file.
 
 `myfonty.json` lists the tool version, family/style/version, metrics, every glyph (name,
 code points, advance, ligature components) and every produced file with size and, when the
-build records it, a SHA-256 hash. Use the hashes for cache-busting or integrity checks:
+build records it, a SHA-256 hash. For a multi-weight family it also has `axes`
+(`[{tag: "wght", name, min, default, max}]`), `weights` (`[{name, weight, synthetic}]` by weight) and, on
+each font artifact, `variable: true` for the variable font or `instance` and `weight` for a static
+one, so a deploy script can pick the files it needs. Use the hashes for cache-busting or integrity checks:
 
 ```html
 <link rel="preload" href="/fonts/MyFont-Regular.woff2" as="font" type="font/woff2" crossorigin

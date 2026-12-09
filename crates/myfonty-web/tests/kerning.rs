@@ -56,6 +56,7 @@ fn kern_font() -> Font {
         glyphs,
         timestamp: 0,
         kerning,
+        variation: None,
     }
 }
 

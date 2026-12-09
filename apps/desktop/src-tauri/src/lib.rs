@@ -2,6 +2,7 @@
 //! No font logic lives here (see docs/ARCHITECTURE.md, "DRY rules").
 
 mod dto;
+mod install;
 mod menu;
 mod project;
 
@@ -10,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use dto::{ScanView, UiError, UiResult};
-use myfonty_core::{BuildReport, Config, Diagnostic, Preview, ProgressEvent};
+use myfonty_core::{BuildReport, Config, Diagnostic, LicenseOption, Preview, ProgressEvent};
 use project::ProjectInfo;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
@@ -24,9 +25,15 @@ struct AppState {
     building: AtomicBool,
     /// Which paths the webview may make the Rust side read, write or reveal.
     trust: Mutex<project::Trust>,
+    /// Report of the most recent successful build: the only source the install commands use.
+    last_build: Mutex<Option<BuildReport>>,
 }
 
 impl AppState {
+    fn last_build(&self) -> MutexGuard<'_, Option<BuildReport>> {
+        self.last_build.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn trust(&self) -> MutexGuard<'_, project::Trust> {
         self.trust.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -96,7 +103,11 @@ fn path_kind(path: String) -> &'static str {
 
 #[tauri::command]
 async fn scan_folder(config: Config) -> UiResult<ScanView> {
-    blocking(move || myfonty_core::scan(&config).map(ScanView::from)).await
+    blocking(move || {
+        let view = ScanView::from(myfonty_core::scan(&config)?);
+        Ok(view.with_masters(myfonty_core::scan_weights(&config)?))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -104,10 +115,18 @@ async fn preview_folder(config: Config) -> UiResult<Preview> {
     blocking(move || myfonty_core::preview(&config)).await
 }
 
+/// Glyph outlines at `weight` on the weight axis (`None` = the base master): synthesized and
+/// interpolated exactly as a build makes them, so the UI can scrub the weight. Nothing is cached.
+#[tauri::command]
+async fn preview_weight(config: Config, weight: Option<f32>) -> UiResult<Preview> {
+    blocking(move || myfonty_core::preview_weight(&config, weight)).await
+}
+
 #[tauri::command]
 async fn build_font(window: WebviewWindow, state: State<'_, AppState>, config: Config) -> UiResult<BuildReport> {
     let _guard =
         BuildGuard::acquire(&state.building).ok_or_else(|| UiError::new("busy", "A build is already running."))?;
+    state.trust().authorize_package_inputs(&config)?;
     let report = blocking(move || {
         let sink = move |e: ProgressEvent| {
             let _ = window.emit("progress", e);
@@ -120,7 +139,27 @@ async fn build_font(window: WebviewWindow, state: State<'_, AppState>, config: C
     .await?;
     // The fonts this build wrote may be read back for validation and the live tester.
     state.trust().trust_output_dir(&report.output_dir);
+    *state.last_build() = Some(report.clone());
     Ok(report)
+}
+
+/// Zips the last build in the output folder without rebuilding (core: `package_existing`).
+#[tauri::command]
+async fn package_build(state: State<'_, AppState>, config: Config) -> UiResult<BuildReport> {
+    state.trust().authorize_package_inputs(&config)?;
+    blocking(move || myfonty_core::package_existing(&config)).await
+}
+
+/// The licence catalog behind the licence drop-down (single source of truth: `myfonty-core`).
+#[tauri::command]
+fn license_options() -> Vec<LicenseOption> {
+    myfonty_core::license_options()
+}
+
+/// The catalog id that `names.license` / `names.license_url` name, or `None` (shown as Custom).
+#[tauri::command]
+fn recognize_license(license: String, license_url: String) -> Option<String> {
+    myfonty_core::recognize_license(&license, &license_url)
 }
 
 /// Review of the name-table metadata, for the live chips in the Build view.
@@ -182,6 +221,23 @@ async fn pick_folder(app: AppHandle, title: Option<String>, start: Option<String
         // A folder the user picked in the native dialog may be shown in the file manager.
         app.state::<AppState>().trust().trust_reveal_dir(&dir);
         Some(dir.to_string_lossy().into_owned())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// A file for the package (licence text, extras). Only files picked here may be packaged.
+#[tauri::command]
+async fn pick_file(app: AppHandle, title: Option<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut d = app.dialog().file();
+        if let Some(t) = title {
+            d = d.set_title(t);
+        }
+        let file = d.blocking_pick_file().and_then(|p| p.into_path().ok())?;
+        app.state::<AppState>().trust().trust_read_file(&file);
+        Some(file.to_string_lossy().into_owned())
     })
     .await
     .ok()
@@ -271,7 +327,11 @@ pub fn run() {
             path_kind,
             scan_folder,
             preview_folder,
+            preview_weight,
             build_font,
+            package_build,
+            license_options,
+            recognize_license,
             metadata_advice,
             update_project_version,
             validate_font,
@@ -279,9 +339,14 @@ pub fn run() {
             reveal_in_file_manager,
             pick_folder,
             pick_project_file,
+            pick_file,
             pick_save_project,
             set_document_state,
             quit_app,
+            install::platform_info,
+            install::install_fonts,
+            install::uninstall_fonts,
+            install::install_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MyFonty");

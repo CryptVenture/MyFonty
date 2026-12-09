@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use myfonty_core::{Config, Format, ScanResult};
 
 use super::build;
-use crate::cli::{CONFIG_FILE, FormatArg, WizardArgs, parse_format_arg};
+use crate::cli::{CONFIG_FILE, FormatArg, WizardArgs, parse_format_arg, parse_master};
 use crate::error::CliError;
 use crate::prompt::Prompter;
 use crate::template;
@@ -165,6 +165,8 @@ pub fn collect<R: BufRead, W: Write>(
         p.parsed("Build ligatures from files like f_i.svg? (yes/no)", yn(cfg.features.ligatures), yes_no)?;
     cfg.input.pua = p.parsed("Assign Private Use codepoints to unmapped files? (yes/no)", yn(cfg.input.pua), yes_no)?;
 
+    add_weights(p, &mut cfg)?;
+
     if p.confirm("Adjust metrics and web options?", false)? {
         let m = &mut cfg.metrics;
         m.units_per_em = p.parsed("Units per em", &m.units_per_em.to_string(), num::<u16>)?;
@@ -182,6 +184,55 @@ pub fn collect<R: BufRead, W: Write>(
     let save = p.confirm(&format!("Save these settings to {}?", save_path.display()), true)?;
     let build = p.confirm("Build the fonts now?", true)?;
     Ok(Outcome { config: cfg, save, build })
+}
+
+/// "Add more weights? (none / synthesize / folders)": a comma separated `Name:Weight` list becomes
+/// `[[masters]]`, either synthesized from the base or read from sibling folders named like the weight.
+fn add_weights<R: BufRead, W: Write>(p: &mut Prompter<R, W>, cfg: &mut Config) -> Result<(), CliError> {
+    if !cfg.masters.is_empty() {
+        return Ok(());
+    }
+    let how = p.parsed("Add more weights? (none / synthesize / folders)", "none", |s| {
+        match s.to_ascii_lowercase().as_str() {
+            "none" | "n" | "no" => Ok(0),
+            "synthesize" | "synth" | "s" => Ok(1),
+            "folders" | "folder" | "f" => Ok(2),
+            _ => Err("answer none, synthesize or folders".to_string()),
+        }
+    })?;
+    if how == 0 {
+        return Ok(());
+    }
+    let sibling_dir = |name: &str| -> PathBuf {
+        let abs = std::fs::canonicalize(&cfg.input.dir).unwrap_or_else(|_| cfg.input.dir.clone());
+        abs.parent().map_or_else(|| PathBuf::from(name), |d| d.join(name))
+    };
+    let input_dir = cfg.input.dir.clone();
+    let parse = |s: &str| -> Result<Vec<myfonty_core::MasterConfig>, String> {
+        let mut v = Vec::new();
+        for part in s.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+            let mut m = parse_master(part)?;
+            if how == 2 && m.dir.is_none() {
+                m.dir = Some(sibling_dir(&m.name));
+            }
+            if how == 1 {
+                m.dir = None;
+            }
+            v.push(m);
+        }
+        if v.is_empty() { Err("name at least one weight, like Light:300".into()) } else { Ok(v) }
+    };
+    let label = if how == 2 {
+        format!("Weights as NAME:WEIGHT, one folder each next to {} (e.g. Light:300,Bold:700)", input_dir.display())
+    } else {
+        "Weights to synthesize as NAME:WEIGHT (e.g. Light:300,Bold:700)".to_string()
+    };
+    let masters = p.parsed(&label, "Light:300,Bold:700", parse)?;
+    cfg.masters = masters;
+    if let Err(e) = myfonty_core::validate_weights(cfg) {
+        p.say(&format!("note: {e}. Fix it in myfonty.toml before building."))?;
+    }
+    Ok(())
 }
 
 fn yn(b: bool) -> &'static str {
@@ -208,8 +259,9 @@ mod tests {
 
     #[test]
     fn all_defaults_use_folder_name_and_default_formats() {
-        // 10 text/yn prompts + advanced(n) + save + build, all accepting defaults
-        let o = run(&"\n".repeat(13), Config::default()).unwrap();
+        // 10 text/yn prompts + weights(none) + advanced(n) + save + build, all accepting defaults
+        let o = run(&"\n".repeat(14), Config::default()).unwrap();
+        assert!(o.config.masters.is_empty());
         assert_eq!(o.config.names.family, "MyFolder");
         assert!(o.config.names.subfamily.is_empty());
         assert_eq!(o.config.output.formats, Config::default().output.formats);
@@ -219,7 +271,7 @@ mod tests {
 
     #[test]
     fn answers_are_applied_and_bad_answers_reprompted() {
-        let script = "Acme\nBold\n2.0\nMe\n(c) Me\nOFL\nbogus\nttf, woff2\nout\nno\nyes\ny\n1024\n800\n200\n700\n40\n700\nyes\nyes\nno\nyes\nn\ny\n";
+        let script = "Acme\nBold\n2.0\nMe\n(c) Me\nOFL\nbogus\nttf, woff2\nout\nno\nyes\nnone\ny\n1024\n800\n200\n700\n40\n700\nyes\nyes\nno\nyes\nn\ny\n";
         let o = run(script, Config::default()).unwrap();
         let c = o.config;
         assert_eq!(c.names.family, "Acme");
@@ -237,5 +289,24 @@ mod tests {
     #[test]
     fn truncated_input_errors_out() {
         assert_eq!(run("Acme\n", Config::default()).unwrap_err().exit_code(), 2);
+    }
+
+    #[test]
+    fn weights_can_be_synthesized_or_taken_from_folders() {
+        // 10 prompts (default), then the weight questions, then advanced / save / build defaults
+        let base = "\n".repeat(9);
+        let o = run(&format!("{base}\nbold\nsynthesize\nLight:300, Bold:700\n\n\n\n"), Config::default()).unwrap();
+        assert_eq!(o.config.masters.len(), 2);
+        assert!(o.config.masters.iter().all(|m| m.dir.is_none()));
+        assert_eq!(o.config.masters[1].weight, 700);
+        // `bold` is not an answer: re-asked; folders default to siblings of the input folder
+        let mut cfg = Config::default();
+        cfg.input.dir = PathBuf::from("/tmp/nonexistent-myfonty-wizard/Regular");
+        let o = run(&format!("{base}\nfolders\nLight:300,Bold:700:/x/y\n\n\n\n"), cfg).unwrap();
+        assert_eq!(o.config.masters[0].dir, Some(PathBuf::from("/tmp/nonexistent-myfonty-wizard/Light")));
+        assert_eq!(o.config.masters[1].dir, Some(PathBuf::from("/x/y")));
+        // a bad list is re-asked
+        let o = run(&format!("{base}\nsynth\nnope\nLight:300\n\n\n\n"), Config::default()).unwrap();
+        assert_eq!(o.config.masters.len(), 1);
     }
 }

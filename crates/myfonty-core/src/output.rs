@@ -32,23 +32,26 @@ fn is_svg(name: &str) -> bool {
     Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("svg"))
 }
 
-/// Refuse to write a name that would replace an existing `.svg` inside the input folder.
-/// Compares real (canonical) locations, so symlinks and case-insensitive disks are covered.
+/// Refuse to write a name that would replace an existing `.svg` inside the input folder or inside
+/// any weight (master) folder. Compares real (canonical) locations, so symlinks and case-insensitive
+/// disks are covered.
 pub(crate) fn check_no_input_overwrite(cfg: &Config, names: &[String]) -> Result<()> {
-    let Ok(input) = fs::canonicalize(&cfg.input.dir) else { return Ok(()) };
     // A missing output folder cannot contain anything to overwrite.
     let Ok(out) = fs::canonicalize(&cfg.output.dir) else { return Ok(()) };
-    if !out.starts_with(&input) {
-        // The output folder is elsewhere; a symlink *inside* it is replaced, never followed.
-        return Ok(());
-    }
-    for name in names.iter().filter(|n| is_svg(n)) {
-        let target = out.join(name);
-        if fs::symlink_metadata(&target).is_ok() {
-            return Err(Error::Config(format!(
-                "refusing to overwrite the input file `{}`: the output name `{name}` collides with an SVG in the input folder. Choose another `output.dir` or `output.basename`",
-                target.display()
-            )));
+    for dir in crate::weights::glyph_dirs(cfg) {
+        let Ok(input) = fs::canonicalize(dir) else { continue };
+        if !out.starts_with(&input) {
+            // The output folder is elsewhere; a symlink *inside* it is replaced, never followed.
+            continue;
+        }
+        for name in names.iter().filter(|n| is_svg(n)) {
+            let target = out.join(name);
+            if fs::symlink_metadata(&target).is_ok() {
+                return Err(Error::Config(format!(
+                    "refusing to overwrite the input file `{}`: the output name `{name}` collides with an SVG in the input folder. Choose another `output.dir` or `output.basename`",
+                    target.display()
+                )));
+            }
         }
     }
     Ok(())
@@ -56,7 +59,7 @@ pub(crate) fn check_no_input_overwrite(cfg: &Config, names: &[String]) -> Result
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn temp_name(final_name: &str) -> String {
+pub(crate) fn temp_name(final_name: &str) -> String {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
     format!(".{final_name}.{}.{nanos}.{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))
 }

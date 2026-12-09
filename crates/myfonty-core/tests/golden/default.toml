@@ -3,6 +3,8 @@
 format_version = 1
 generator = "myfonty <VERSION>"
 kerning = []
+masters = []
+instances = []
 strict = false
 ignore = []
 
@@ -84,5 +86,23 @@ specimen = true
 font_display = "swap"
 url_prefix = ""
 unicode_range = false
+
+[variable]
+enabled = true
+static_instances = true
+
+[synthesis]
+strength = 1.0
+corners = "miter"
+miter_limit = 4.0
+keep_heights = true
+respace = true
+
+[package]
+enabled = false
+license = "auto"
+readme = true
+checksums = true
+extra = []
 
 [glyphs]

@@ -15,10 +15,25 @@ const DEFAULTS = {
   web: { css: true, specimen: true, font_display: 'swap', url_prefix: '', unicode_range: false },
   spacing: { mode: 'auto', looseness: 1.0, depth: 15, tracking: 0, kerning: 'auto', kern_threshold: 6, kern_limit: 300 },
   kerning: [],
+  masters: [],
+  instances: [],
+  variable: { enabled: true, static_instances: true },
+  synthesis: { strength: 1.0, contrast: null, corners: 'miter', miter_limit: 4.0, keep_heights: true, respace: true },
+  package: { enabled: false, name: null, license: 'auto', license_file: null, readme: true, checksums: true, extra: [] },
   glyphs: {},
   strict: false,
   ignore: [],
 };
+
+const MOCK_LICENSES = [
+  { id: 'ofl', label: 'SIL Open Font License 1.1 (the usual choice for free fonts)', spdx: 'OFL-1.1', license: 'This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: https://openfontlicense.org', license_url: 'https://openfontlicense.org', choice: 'ofl', recommended: true, packaged_text: true, note: '' },
+  { id: 'apache-2.0', label: 'Apache License 2.0', spdx: 'Apache-2.0', license: 'Licensed under the Apache License, Version 2.0. You may obtain a copy of the License at https://www.apache.org/licenses/LICENSE-2.0', license_url: 'https://www.apache.org/licenses/LICENSE-2.0', choice: 'apache2', recommended: false, packaged_text: true, note: '' },
+  { id: 'mit', label: 'MIT License', spdx: 'MIT', license: 'Licensed under the MIT License. https://opensource.org/license/mit', license_url: 'https://opensource.org/license/mit', choice: 'mit', recommended: false, packaged_text: true, note: '' },
+  { id: 'cc0', label: 'CC0 1.0 / public domain', spdx: 'CC0-1.0', license: 'To the extent possible under law, the designer has waived all copyright and related or neighboring rights to this font (CC0 1.0 Universal Public Domain Dedication).', license_url: 'https://creativecommons.org/publicdomain/zero/1.0/', choice: 'cc0', recommended: false, packaged_text: true, note: '' },
+  { id: 'cc-by-4.0', label: 'Creative Commons Attribution 4.0 (CC BY 4.0)', spdx: 'CC-BY-4.0', license: 'This font is licensed under the Creative Commons Attribution 4.0 International License (CC BY 4.0).', license_url: 'https://creativecommons.org/licenses/by/4.0/', choice: null, recommended: false, packaged_text: true, note: '' },
+  { id: 'proprietary', label: 'All rights reserved / proprietary / commercial (custom terms)', spdx: null, license: 'All rights reserved. This font is proprietary; using it requires a licence from the copyright holder.', license_url: '', choice: null, recommended: false, packaged_text: true, note: '' },
+  { id: 'custom', label: 'Custom (write my own text)', spdx: null, license: '', license_url: '', choice: null, recommended: false, packaged_text: false, note: '' },
+];
 
 const stems = [];
 for (let c = 0x41; c <= 0x5a; c++) stems.push('U+' + c.toString(16).toUpperCase().padStart(4, '0'));
@@ -30,14 +45,13 @@ const cpOf = (stem) => (stem.startsWith('U+') ? parseInt(stem.slice(2), 16) : st
 const rect = (x, y, w, h) => `M${x} ${y}h${w}v${h}h${-w}Z`;
 const oval = (cx, cy, rx, ry, rev) => `M${cx - rx} ${cy}a${rx} ${ry} 0 1 ${rev ? 1 : 0} ${2 * rx} 0a${rx} ${ry} 0 1 ${rev ? 1 : 0} ${-2 * rx} 0Z`;
 
-function shape(cp, bottomShift = 0, x = 60) {
+function shape(cp, bottomShift = 0, x = 60, st = 80) {
   const ch = String.fromCodePoint(cp);
   const desc = 'gjpqy'.includes(ch);
   const lower = /[a-z]/.test(ch);
   const top = lower ? 500 : 700;
   const bot = desc ? -200 : 0;
   const w = 'mw'.includes(ch.toLowerCase()) ? 640 : 'il1'.includes(ch) ? 90 : 460;
-  const st = 80;
   const y0 = -top + bottomShift, hh = top - bot;
   let d;
   if ('oOcCeQ0'.includes(ch) || 'aGDS8369'.includes(ch)) d = oval(x + w / 2, y0 + hh / 2, w / 2, hh / 2) + oval(x + w / 2, y0 + hh / 2, w / 2 - st, hh / 2 - st, true);
@@ -75,7 +89,18 @@ const isProjectFile = (p) => /\.(toml|json|myfonty)$/i.test(p);
 
 const base = (p) => p.split('/').filter(Boolean).pop() || 'Folder';
 
-function makePreview(cfg) {
+// Browser-only approximation of weight synthesis: stems get thicker or thinner linearly with the weight.
+const strokeAt = (cfg, w) => Math.max(14, Math.round(80 + (w - cfg.style.weight) * 0.14 * (cfg.synthesis?.strength ?? 1)));
+const baseNameOf = (cfg) => cfg.names.subfamily || (cfg.style.weight >= 600 ? 'Bold' : 'Regular');
+function mockWeights(cfg) {
+  if (!cfg.masters?.length) return [];
+  const all = [{ name: baseNameOf(cfg), weight: cfg.style.weight, synthetic: false }, ...cfg.masters.map((m) => ({ name: m.name, weight: m.weight, synthetic: !m.dir })), ...(cfg.instances ?? []).map((i) => ({ name: i.name, weight: i.weight, synthetic: true }))];
+  return all.sort((a, b) => a.weight - b.weight);
+}
+const rangeOf = (cfg) => { const w = [cfg.style.weight, ...(cfg.masters ?? []).map((m) => m.weight)]; return [Math.min(...w), Math.max(...w)]; };
+
+function makePreview(cfg, weight = null) {
+  const wt = weight ?? cfg.style.weight;
   const pv = { family: cfg.names.family, units_per_em: 1000, ascent: cfg.metrics.ascent, descent: cfg.metrics.descent, cap_height: cfg.metrics.cap_height, x_height: 500, glyphs: [], diagnostics: [] };
   pv.glyphs.push({ name: '.notdef', codepoints: [], generated: true, advance: 600, lsb: 60, rsb: 60, path_d: rect(60, -700, 480, 700) + rect(120, -640, 360, 580), source: null });
   pv.glyphs.push({ name: 'space', codepoints: [0x20], generated: true, advance: 250, lsb: 0, rsb: 0, path_d: '', source: null });
@@ -88,10 +113,20 @@ function makePreview(cfg) {
     const sp = cfg.spacing ?? DEFAULTS.spacing;
     const auto = Math.round((sp.mode === 'auto' ? 60 * sp.looseness : sp.mode === 'uniform' ? 50 : 60) + sp.tracking);
     const lsb = ov.lsb ?? auto, rsb = ov.rsb ?? auto;
-    const s = mapped ? shape(cp, -(ov.bottom ?? 0), lsb) : { d: oval(lsb + 280, -350, 280, 280) + oval(lsb + 280, -350, 200, 200, true), ink: 560 };
+    const s = mapped ? shape(cp, -(ov.bottom ?? 0), lsb, strokeAt(cfg, wt)) : { d: oval(lsb + 280, -350, 280, 280) + oval(lsb + 280, -350, 200, 200, true), ink: 560 };
     pv.glyphs.push({ name: ov.name || (mapped ? String.fromCodePoint(cp) : stem), codepoints: mapped ? [cp] : [], generated: false, advance: ov.advance ?? (lsb + s.ink + rsb), lsb, rsb, path_d: s.d, source: `${cfg.input.dir}/${stem}.svg` });
   }
   Object.assign(pv, mockKerning(cfg, pv));
+  pv.weights = mockWeights(cfg);
+  if (pv.weights.length) {
+    pv.weight = wt; pv.weight_range = rangeOf(cfg);
+    for (const m of cfg.masters.filter((x) => x.dir)) {
+      pv.diagnostics.push(
+        { severity: 'warning', code: 'MF071', message: `master \`${m.name}\` has no drawing for \`g\`; the base shape is used for this weight`, file: null, glyph: 'g' },
+        { severity: 'warning', code: 'MF072', message: `master \`${m.name}\`: \`B\` does not match the base outline structure; held flat at the base shape`, file: `${m.dir}/B.svg`, glyph: null },
+        { severity: 'info', code: 'MF073', message: `master \`${m.name}\`: \`S\` was repaired to interpolate with the base`, file: null, glyph: 'S' });
+    }
+  }
   pv.diagnostics.push(
     { severity: 'info', code: 'MF060', message: 'Automatic spacing measured 52 glyphs at depth 15% of the x-height', file: null, glyph: null },
     { severity: 'warning', code: 'MF061', message: 'Spacing mode `keep` found no side bearings in 3 files; their ink touches the artboard edge', file: null, glyph: null },
@@ -139,7 +174,11 @@ function makeScan(cfg) {
     const cp = cpOf(stem);
     return cp == null ? { kind: 'unmapped', codepoints: [], tag: null, base_kind: null } : { kind: 'codepoint', codepoints: [cp], tag: null, base_kind: null };
   };
-  return { entries: stems.map((stem) => ({ file: `${cfg.input.dir}/${stem}.svg`, stem, glyph_name: stem, mapping: mapOf(stem) })), diagnostics: [] };
+  const masters = (cfg.masters ?? []).length ? [
+    { name: baseNameOf(cfg), weight: cfg.style.weight, base: true, dir: cfg.input.dir, synthetic: false, files: stems.length, missing: [], extra: [], diagnostics: [] },
+    ...cfg.masters.map((m) => ({ name: m.name, weight: m.weight, base: false, dir: m.dir ?? null, synthetic: !m.dir, files: m.dir ? stems.length - 2 : 0, missing: m.dir ? ['g', 'U+0067'].slice(0, 1) : [], extra: [], diagnostics: [] })),
+  ].sort((a, b) => a.weight - b.weight) : [];
+  return { entries: stems.map((stem) => ({ file: `${cfg.input.dir}/${stem}.svg`, stem, glyph_name: stem, mapping: mapOf(stem) })), diagnostics: [], masters };
 }
 
 const handlers = {
@@ -154,16 +193,36 @@ const handlers = {
   path_kind: ({ path }) => (path.includes('missing') ? 'missing' : isProjectFile(path) ? 'file' : 'dir'),
   scan_folder: async ({ config }) => { await sleep(120); return makeScan(config); },
   preview_folder: async ({ config }) => { await sleep(250); return makePreview(config); },
+  preview_weight: async ({ config, weight }) => { await sleep(150); return makePreview(config, weight); },
   build_font: async ({ config }) => {
     const steps = [['import', 'Importing SVG glyphs'], ['build', 'Building font tables'], ['validate', 'Validating'], ['encode', 'Encoding formats'], ['write', 'Writing files'], ['done', 'Done']];
     for (const [stage, message] of steps) { emit('progress', { stage, current: 0, total: 1, message }); await sleep(450); emit('progress', { stage, current: 1, total: 1, message }); }
     const base_ = config.names.family.replace(/\s+/g, '') + '-Regular';
     const sizes = { ttf: 18432, otf: 15200, woff: 8800, woff2: 6400, eot: 18700, svg: 52000 };
-    const artifacts = config.output.formats.map((f) => ({ file_name: `${base_}.${f}`, format: f, size: sizes[f] }));
+    const weights = mockWeights(config);
+    const artifacts = [];
+    if (weights.length) {
+      const fam = config.names.family.replace(/\s+/g, '');
+      if (config.variable.enabled) for (const f of ['ttf', 'woff', 'woff2'].filter((x) => config.output.formats.includes(x))) artifacts.push({ file_name: `${fam}-VF.${f}`, format: f, size: Math.round(sizes[f] * 1.8), variable: true });
+      if (config.variable.static_instances) for (const w of weights) for (const f of config.output.formats) artifacts.push({ file_name: `${fam}-${w.name}.${f}`, format: f, size: sizes[f], instance: w.name, weight: w.weight });
+    } else for (const f of config.output.formats) artifacts.push({ file_name: `${base_}.${f}`, format: f, size: sizes[f] });
     artifacts.push({ file_name: `${base_}.css`, format: null, size: 512 }, { file_name: `${base_}-specimen.html`, format: null, size: 9420 }, { file_name: 'myfonty.json', format: null, size: 700 });
+    if (config.package?.enabled) artifacts.push({ file_name: `${config.package.name || config.names.family.replace(/\s+/g, '') + '-' + config.names.version}.zip`, format: null, size: 23456 });
     const new_version = mockBump(config.names.version, config.output.bump_version);
-    return { family: config.names.family, subfamily: 'Regular', version: config.names.version, new_version, glyph_count: 91, kerning_pairs: 118, output_dir: config.output.dir, artifacts, diagnostics: [...mockAdvice(config), { severity: 'info', code: 'MF100', message: 'OS/2 xAvgCharWidth computed from 90 glyphs', file: null, glyph: null }] };
+    return { family: config.names.family, subfamily: 'Regular', version: config.names.version, new_version, glyph_count: 91, kerning_pairs: 118, output_dir: config.output.dir, artifacts, weights, diagnostics: [...mockAdvice(config), { severity: 'info', code: 'MF100', message: 'OS/2 xAvgCharWidth computed from 90 glyphs', file: null, glyph: null }] };
   },
+  // Browser-only copy of the core catalog and its recognition (the real ones are in myfonty-core).
+  license_options: () => MOCK_LICENSES,
+  recognize_license: ({ license, licenseUrl }) => {
+    const t = `${license} ${licenseUrl}`.toLowerCase();
+    return (/open font licen|\bofl\b|openfontlicense|scripts\.sil\.org/.test(t) && 'ofl') || (/apache/.test(t) && 'apache-2.0') || (/\bmit\b/.test(t) && 'mit') || (/cc0|publicdomain\/zero/.test(t) && 'cc0') || (/cc by|licenses\/by\/4/.test(t) && 'cc-by-4.0') || (/all rights reserved|proprietary/.test(t) && 'proprietary') || null;
+  },
+  package_build: async ({ config }) => {
+    await sleep(250);
+    const name = `${config.package.name || config.names.family.replace(/\s+/g, '') + '-' + config.names.version}.zip`;
+    return { family: config.names.family, subfamily: 'Regular', version: config.names.version, glyph_count: 91, kerning_pairs: 118, output_dir: config.output.dir, weights: [], artifacts: [{ file_name: name, format: null, size: 23456 }], diagnostics: [d('info', 'MF120', `packaged 12 files (23 KB) into ${name}`)] };
+  },
+  pick_file: () => '/Users/you/Design/WebVentures/FONTLOG.txt',
   metadata_advice: ({ config }) => mockAdvice(config).filter((x) => !(config.ignore ?? []).includes(x.code)),
   update_project_version: ({ path, version }) => { window.__mockSaved = { path, version }; return null; },
   validate_font: async () => { await sleep(100); return [{ severity: 'warning', code: 'MF210', message: 'name table: license text is empty', file: null, glyph: null }]; },
@@ -193,6 +252,60 @@ if (new URLSearchParams(location.search).has('real')) {
     },
   });
 }
+
+// ---- install (browser-only approximation of myfonty-core's install; the real one writes font files) ----
+// The first install succeeds; installing again without `overwrite` answers `already-installed`
+// (a conflict: one changed file, one identical, one older file), with `overwrite` it replaces.
+const mockOS = /Mac/i.test(navigator.platform) ? 'macos' : /Win/i.test(navigator.platform) ? 'windows' : 'linux';
+const MOCK_PLATFORM = {
+  macos: { platform: 'macos', label: 'macOS', computer: 'Mac', file_manager: 'Finder', hint: 'Restart apps that were already open so they notice the new font. Font Book lists it under "User".', dir: '/Users/you/Library/Fonts' },
+  windows: { platform: 'windows', label: 'Windows', computer: 'PC', file_manager: 'File Explorer', hint: 'Restart apps that were already open so they notice the new font.', dir: 'C:\\Users\\you\\AppData\\Local\\Microsoft\\Windows\\Fonts' },
+  linux: { platform: 'linux', label: 'Linux', computer: 'computer', file_manager: 'Files', hint: 'Restart apps that were already open so they notice the new font; some need a log-out.', dir: '/home/you/.local/share/fonts/MyFonty/MyFont' },
+}[mockOS];
+const mockInstall = { last: null, installed: null };
+const buildOnce = handlers.build_font;
+handlers.build_font = async (a) => (mockInstall.last = await buildOnce(a));
+const mockFiles = (report, { format, variable }) => report.artifacts
+  .filter((a) => (format ? a.format === format : a.format === 'ttf') && !!a.variable === !!variable && (a.format === 'ttf' || a.format === 'otf'))
+  .map((a) => ({ file_name: a.file_name, path: `${MOCK_PLATFORM.dir}/${a.file_name}`, family: report.family, style: a.instance ?? report.subfamily, version: report.version, variable: !!a.variable, format: a.format, size: a.size, replaced: false, unchanged: false }));
+Object.assign(handlers, {
+  platform_info: () => { const { dir: _dir, ...info } = MOCK_PLATFORM; return info; },
+  install_fonts: async ({ format, variable, overwrite }) => {
+    await sleep(250);
+    const r = mockInstall.last;
+    if (!r) throw { kind: 'config', message: 'Build the font first; then it can be installed.', diagnostics: [] };
+    if (format && !['ttf', 'otf'].includes(format)) throw { kind: 'config', message: `\`${format}\` cannot be installed; choose ttf or otf`, diagnostics: [] };
+    const files = mockFiles(r, { format, variable });
+    if (!files.length) throw { kind: 'diagnostics', message: 'nothing to install', diagnostics: [{ severity: 'error', code: 'MF133', message: 'the build has no font of that kind to install', file: null, glyph: null }] };
+    if (mockInstall.installed && !overwrite) {
+      const old = mockInstall.installed;
+      return {
+        status: 'already-installed', family: r.family, destination: MOCK_PLATFORM.dir,
+        files: [
+          { path: files[0].path, file_name: files[0].file_name, same_content: false, managed: true, stale: false, installed_version: old.version, new_version: r.version },
+          ...files.slice(1, 2).map((f) => ({ path: f.path, file_name: f.file_name, same_content: true, managed: true, stale: false, installed_version: old.version, new_version: r.version })),
+          { path: `${MOCK_PLATFORM.dir}/${r.family}-Old.ttf`, file_name: `${r.family}-Old.ttf`, same_content: false, managed: true, stale: true, installed_version: old.version, new_version: null },
+        ],
+        summary: `installed version ${old.version}, new version ${r.version}`,
+      };
+    }
+    const replaced = !!mockInstall.installed;
+    mockInstall.installed = { version: r.version, destination: MOCK_PLATFORM.dir, files: files.map((f) => f.path) };
+    return { status: 'installed', platform: MOCK_PLATFORM.platform, copy_only: false, destination: MOCK_PLATFORM.dir, files: files.map((f) => ({ ...f, replaced })), hint: MOCK_PLATFORM.hint, diagnostics: [{ severity: 'info', code: 'MF130', message: `installed ${files.length} font file(s) of ${r.family} to ${MOCK_PLATFORM.dir}`, file: null, glyph: null }] };
+  },
+  uninstall_fonts: async () => {
+    await sleep(150);
+    const r = mockInstall.last;
+    if (!r) throw { kind: 'config', message: 'Build the font first; then it can be installed.', diagnostics: [] };
+    const was = mockInstall.installed;
+    mockInstall.installed = null;
+    return { platform: MOCK_PLATFORM.platform, entries: [{ family: r.family, installed: !!was, removed: was?.files ?? [], missing: [] }], diagnostics: [] };
+  },
+  install_status: async () => {
+    const r = mockInstall.last, i = mockInstall.installed;
+    return { family: r?.family ?? '', installed: !!i, destination: i?.destination ?? null, version: i?.version ?? null, files: i?.files ?? [] };
+  },
+});
 
 window.__TAURI__ = {
   core: { invoke: async (cmd, args) => { const f = handlers[cmd]; if (!f) throw { kind: 'other', message: `mock: unknown command ${cmd}` }; return f(args ?? {}); } },

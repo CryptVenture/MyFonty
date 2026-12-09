@@ -2,7 +2,9 @@
 // Defaults are NOT here; they come from the backend (`get_default_config`) so the model stays the
 // only source of truth. Paths address fields of the Config JSON exactly as the model serialises it.
 //
-// Field types: text | textarea | opt-text | number | opt-number | bool | select | cards | slider | scale | dir | formats
+// Field types: text | textarea | opt-text | number | opt-number | bool | select | cards | slider | scale | dir | formats | license | file | files
+
+import { PACKAGE_LICENSES } from './package.js';
 
 const I16 = 32767;
 
@@ -41,6 +43,7 @@ export const SECTIONS = [
       { title: 'License', fields: [
         { path: 'names.copyright', label: 'Copyright notice', type: 'text', wide: true, placeholder: 'Copyright (c) 2026 Your Name' },
         { path: 'names.trademark', label: 'Trademark', type: 'text', wide: true },
+        { path: 'names.license_choice', label: 'License', type: 'license', wide: true, help: 'Choosing a standard license fills in the text and URL below, and the distribution package follows it. Your own text is never replaced without asking.' },
         { path: 'names.license', label: 'License text', type: 'textarea', wide: true, help: 'Embedded in the font’s name table.' },
         { path: 'names.license_url', label: 'License URL', type: 'text', wide: true, inputmode: 'url' },
       ] },
@@ -55,6 +58,29 @@ export const SECTIONS = [
       { path: 'style.italic', label: 'Italic', type: 'bool', help: 'Marks the font as italic.' },
       { path: 'style.italic_angle', label: 'Italic angle', type: 'number', min: -45, max: 45, step: 0.5, unit: '°', help: 'Negative leans right.' },
     ] }],
+  },
+  {
+    id: 'weights', title: 'Weights',
+    blurb: 'Make a family with more than one weight. Your SVG folder is the base; add weights you draw yourself or let MyFonty synthesize them, and build one variable font plus the static styles.',
+    custom: 'weights',
+    groups: [
+      { title: 'What to build', fields: [
+        { path: 'variable.enabled', label: 'Build the variable font', type: 'bool', help: 'One font file that covers every weight in between (TTF, WOFF, WOFF2). Browsers and design apps let you pick any weight.' },
+        { path: 'variable.static_instances', label: 'Build one font file per style', type: 'bool', help: 'A separate font for the base, every extra weight and every instance, in each selected format (OTF and EOT included).' },
+      ] },
+      { title: 'Synthesized weights', fields: [
+        { path: 'synthesis.strength', label: 'Strength', type: 'slider', min: 0.1, max: 4, step: 0.05, unit: '×', help: 'How strongly a synthesized weight differs from the base. 1 changes stems by about the weight difference; below 1 is subtler, above 1 is stronger.' },
+        { path: 'synthesis.contrast', label: 'Contrast', type: 'opt-number', min: 0, max: 1, step: 0.05, placeholder: 'Automatic', help: 'How much less horizontal strokes change than vertical ones. 0 thickens both equally, 1 leaves horizontals alone. Empty measures it from your H.' },
+        { path: 'synthesis.corners', label: 'Corners', type: 'select', options: [
+          { value: 'miter', label: 'Sharp (mitered)' },
+          { value: 'round', label: 'Rounded' },
+          { value: 'bevel', label: 'Cut (beveled)' },
+        ], help: 'How outer corners look when strokes grow. Sharp suits geometric and angular designs; rounded softens everything.' },
+        { path: 'synthesis.miter_limit', label: 'Sharp corner limit', type: 'number', min: 1, max: 20, step: 0.5, help: 'Very acute corners would turn into long spikes; beyond this ratio they are cut instead. Only used for sharp corners.' },
+        { path: 'synthesis.keep_heights', label: 'Keep baseline and heights', type: 'bool', help: 'Heavier weights do not grow taller: x-height, cap height and baseline stay where they are.' },
+        { path: 'synthesis.respace', label: 'Space each weight again', type: 'bool', help: 'Recompute side bearings and kerning for every synthesized weight, so bold text is not cramped.' },
+      ] },
+    ],
   },
   {
     id: 'metrics', title: 'Metrics',
@@ -153,6 +179,16 @@ export const SECTIONS = [
         { path: 'ignore', label: 'Ignored diagnostics', type: 'codes', placeholder: 'MF051, MF052', wide: true, help: 'Codes to silence: they are not shown and never stop a strict build. Warnings and notes only; errors always show.' },
       ] },
       { title: 'Version', fields: [BUMP_FIELD] },
+      { title: 'Distribution package', fields: [
+        { path: 'package.enabled', label: 'Also write a distribution package (.zip)', type: 'bool', wide: true, help: 'One zip in the output folder with every font and web file, the license, a README and checksums, ready to hand out. The same build always gives the same zip.' },
+        { path: 'package.name', label: 'Package name', type: 'opt-text', placeholder: 'Family-Version', help: 'Name of the zip and of the folder inside it, without extension.' },
+        { path: 'package.license', label: 'License in the package', type: 'select', wide: true, options: PACKAGE_LICENSES,
+          help: 'MyFonty includes the standard text; you are responsible for choosing the license and for the copyright line (Names & license). It does not give legal advice.' },
+        { path: 'package.license_file', label: 'Use my own license file', type: 'file', wide: true, help: 'A text file included as LICENSE.txt instead of the built-in text.' },
+        { path: 'package.extra', label: 'Extra files', type: 'files', wide: true, help: 'For example FONTLOG.txt or a credits file; placed at the top of the package.' },
+        { path: 'package.readme', label: 'Write a README', type: 'bool', help: 'Styles, formats, how to install and use the font.' },
+        { path: 'package.checksums', label: 'Write checksums', type: 'bool', help: 'CHECKSUMS.sha256, verifiable with sha256sum -c.' },
+      ] },
     ],
   },
   {
@@ -218,7 +254,7 @@ export const SAMPLES = [
  *  field definitions (labels, help, types) are the Settings ones; only the selection lives here. */
 export const METADATA_PATHS = [
   'names.family', 'names.subfamily', 'names.version', 'names.designer', 'names.vendor_id',
-  'names.copyright', 'names.license', 'names.license_url',
+  'names.copyright', 'names.license_choice', 'names.license', 'names.license_url',
 ];
 
 /** The Settings field definition for a Config path (`names.family`, `output.bump_version`, ...). */

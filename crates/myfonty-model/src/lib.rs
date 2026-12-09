@@ -116,7 +116,7 @@ impl Diagnostic {
 }
 
 /// A file produced by a build (font, CSS, specimen, manifest).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Artifact {
     /// File name relative to the output directory.
     pub file_name: String,
@@ -127,6 +127,20 @@ pub struct Artifact {
     /// (`myfonty_web::sha256_hex`). Listed in the manifest when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// Multi-weight builds: the instance (style) name of a static font, e.g. `"Light"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    /// Multi-weight builds: true for the variable font (and its WOFF/WOFF2 conversions).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub variable: bool,
+    /// Multi-weight builds: weight of a static instance font (`None` for the variable font and for
+    /// ordinary single-weight builds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u16>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Build stages reported to a [`ProgressSink`].

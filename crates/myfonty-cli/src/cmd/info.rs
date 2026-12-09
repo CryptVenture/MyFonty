@@ -44,6 +44,28 @@ pub struct MetricsInfo {
 }
 
 #[derive(Debug, Serialize, Default)]
+pub struct AxisInfo {
+    pub tag: String,
+    pub min: f64,
+    pub default: f64,
+    pub max: f64,
+}
+
+#[derive(Debug, Serialize, Default)]
+pub struct InstanceInfo {
+    pub name: Option<String>,
+    /// Axis values in axis order.
+    pub coordinates: Vec<f64>,
+}
+
+/// `fvar` summary of a variable font.
+#[derive(Debug, Serialize, Default)]
+pub struct VariationInfo {
+    pub axes: Vec<AxisInfo>,
+    pub instances: Vec<InstanceInfo>,
+}
+
+#[derive(Debug, Serialize, Default)]
 pub struct FontInfo {
     pub file: String,
     pub size: u64,
@@ -54,6 +76,9 @@ pub struct FontInfo {
     pub names: NamesInfo,
     pub metrics: MetricsInfo,
     pub tables: Vec<TableInfo>,
+    /// Axes and named instances of a variable font (`fvar`); absent for static fonts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variation: Option<VariationInfo>,
     /// Extra note, e.g. for compressed web containers that are only summarised.
     pub note: Option<String>,
 }
@@ -84,6 +109,31 @@ fn name(font: &FontRef, id: NameId) -> Option<String> {
     pick(|p| p == 3 || p == 0).or_else(|| pick(|_| true)).filter(|s| !s.is_empty())
 }
 
+fn variation_info(font: &FontRef) -> Option<VariationInfo> {
+    let fvar = font.fvar().ok()?;
+    let arrays = fvar.axis_instance_arrays().ok()?;
+    let axes = arrays
+        .axes()
+        .iter()
+        .map(|a| AxisInfo {
+            tag: tag_str(a.axis_tag().to_be_bytes()),
+            min: a.min_value().to_f64(),
+            default: a.default_value().to_f64(),
+            max: a.max_value().to_f64(),
+        })
+        .collect();
+    let instances = arrays
+        .instances()
+        .iter()
+        .filter_map(Result::ok)
+        .map(|i| InstanceInfo {
+            name: name(font, i.subfamily_name_id),
+            coordinates: i.coordinates.iter().map(|c| c.get().to_f64()).collect(),
+        })
+        .collect();
+    Some(VariationInfo { axes, instances })
+}
+
 fn info_sfnt(path: &Path, bytes: &[u8]) -> Result<FontInfo, String> {
     let font = FontRef::new(bytes).map_err(|e| format!("not a readable TrueType/OpenType font: {e}"))?;
     let mut info = FontInfo {
@@ -104,6 +154,7 @@ fn info_sfnt(path: &Path, bytes: &[u8]) -> Result<FontInfo, String> {
         .iter()
         .map(|r| TableInfo { tag: tag_str(r.tag().to_be_bytes()), length: r.length() })
         .collect();
+    info.variation = variation_info(&font);
     info.glyph_count = font.maxp().ok().map(|m| m.num_glyphs());
     info.names = NamesInfo {
         family: name(&font, NameId::FAMILY_NAME),
@@ -231,6 +282,22 @@ pub fn render(i: &FontInfo) -> String {
             opt(&m.width_class),
             opt(&m.italic_angle)
         );
+    }
+    if let Some(v) = &i.variation {
+        for a in &v.axes {
+            let _ = writeln!(s, "Axis:        {}  {} .. {} (default {})", a.tag, a.min, a.max, a.default);
+        }
+        if !v.instances.is_empty() {
+            let list: Vec<String> = v
+                .instances
+                .iter()
+                .map(|n| {
+                    let coords = n.coordinates.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+                    format!("{} ({coords})", n.name.as_deref().unwrap_or("?"))
+                })
+                .collect();
+            let _ = writeln!(s, "Instances:   {}", list.join(", "));
+        }
     }
     if !i.tables.is_empty() {
         let _ = writeln!(s, "Tables ({}):", i.tables.len());

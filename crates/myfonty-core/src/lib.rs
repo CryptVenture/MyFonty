@@ -3,14 +3,22 @@
 //! * [`load_config`] / [`save_config`] – project files (`myfonty.toml` / `.json`), see [`project`]
 //! * [`metadata_advice`] – review of the name-table metadata; [`bump_version`] – version bump
 //! * [`scan`]         – list files + resolved mappings (cheap; for the UI file table)
-//! * [`preview`]      – parse geometry for on-screen glyph previews
-//! * [`build`]        – produce every requested format on disk
+//! * [`preview`]      – parse geometry for on-screen glyph previews ([`preview_weight`]: at a given weight)
+//! * [`scan_weights`] – compare the weight folders of a multi-weight project
+//! * [`build`]        – produce every requested format on disk (variable font + instances with masters)
 //! * [`validate_file`]– structural check of an existing font
 
+mod encode;
+mod install;
+mod licenses;
 mod metadata;
 mod output;
+mod package;
 mod project;
 mod version;
+mod weights;
+mod weights_api;
+mod zipwriter;
 
 use std::path::{Path, PathBuf};
 
@@ -20,13 +28,27 @@ use serde::Serialize;
 pub use myfonty_import::{Mapping, ScanEntry, ScanResult};
 pub use myfonty_model::*;
 
+pub use install::{
+    Candidate, Conflict, Dirs, Existing, Flavor, FontInfo, InstallOptions, InstallOutcome, InstallRecord,
+    InstallReport, InstallSource, InstallStatus, InstalledFile, Platform, PlatformKind, RecordedFile, Registration,
+    SystemPlatform, UninstallEntry, UninstallReport, install, install_status, source_families, uninstall,
+};
+pub use licenses::{LicenseOption, license_option, license_options, recognize_license};
 pub use metadata::{MF050, MF051, MF052, MF053, MF054, MF055, MF056, MF057, MF058, MF059, metadata_advice};
+pub use package::{
+    MAX_EXTRA_BYTES, MAX_EXTRAS, MF120, MF121, MF122, MF123, MF124, MF125, Packaged, load_report, package,
+    package_existing,
+};
 pub use project::{
     DEFAULT_PROJECT_FILE, LoadedProject, MigrationOutcome, PROJECT_EXTENSIONS, ProjectFormat, config_for_project_file,
     convert_project, is_project_file, load_config, migrate, migrate_project, read_project, save_config,
     serialize_config, tidy_path, update_project_version, write_atomic,
 };
 pub use version::{apply_version_bump, bump_version, is_font_version, parse_font_version};
+pub use weights::{
+    MasterScan, SYNTH_MITER_RANGE, SYNTH_STRENGTH_RANGE, WEIGHT_RANGE, WeightSummary, scan_weights, validate_weights,
+    weight_range, weight_summaries,
+};
 
 pub fn scan(cfg: &Config) -> Result<ScanResult> {
     validate_ignore(cfg)?;
@@ -100,6 +122,15 @@ pub struct Preview {
     /// `kerning.len()`, so front ends can show the count without walking the list.
     pub kerning_count: usize,
     pub diagnostics: Vec<Diagnostic>,
+    /// Multi-weight projects: every named weight (base, masters, instances), sorted by weight.
+    /// Empty for a single-style project.
+    pub weights: Vec<WeightSummary>,
+    /// Multi-weight projects: the weight the glyphs are drawn at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f32>,
+    /// Multi-weight projects: `[min, max]` of the weight axis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight_range: Option<[f32; 2]>,
 }
 
 /// `(lsb, rsb)` of a glyph in font units, derived from its outline bounds and advance.
@@ -110,11 +141,46 @@ fn side_bearings(g: &Glyph) -> (i32, i32) {
     }
 }
 
+/// Glyph outlines of the default master (see [`preview_weight`]).
 pub fn preview(cfg: &Config) -> Result<Preview> {
+    preview_weight(cfg, None)
+}
+
+/// Like [`preview`], at `weight` on the weight axis when the project has masters: the outlines are
+/// interpolated (or synthesized) exactly as a build would make them, so a front end can scrub the
+/// weight before building. `None` (or a project without masters) shows the base master. Nothing is
+/// cached: every call imports again.
+pub fn preview_weight(cfg: &Config, weight: Option<f32>) -> Result<Preview> {
     validate_spacing(cfg)?;
     validate_ignore(cfg)?;
+    validate_weights(cfg)?;
     let r = myfonty_import::import(cfg, &NullSink)?;
-    let f = &r.font;
+    let mut diagnostics = r.diagnostics;
+    let weights = weights::weight_summaries(&r.font);
+    let range = weights::weight_range(&r.font).map(|(lo, hi)| [lo, hi]);
+    let default = r.font.variation.as_ref().and_then(|v| v.axes.first().map(|a| a.default));
+    let mut shown = None;
+    let at = match (weight, &r.font.variation) {
+        (Some(w), Some(v)) => {
+            let (lo, hi) = range.map_or((w, w), |r| (r[0], r[1]));
+            if !(w.is_finite() && (lo..=hi).contains(&w)) {
+                return Err(Error::Config(format!("weight {w} is outside the weight range {lo}..{hi}")));
+            }
+            if default.is_some_and(|d| (d - w).abs() < f32::EPSILON) {
+                None
+            } else {
+                shown = Some(w);
+                let name = v
+                    .instances
+                    .iter()
+                    .find(|i| (i.weight - w).abs() < f32::EPSILON)
+                    .map_or("Preview", |i| i.name.as_str());
+                Some(weights_api::instance_font(&r.font, name, w)?)
+            }
+        }
+        _ => None,
+    };
+    let f = at.as_ref().unwrap_or(&r.font);
     let flip = kurbo::Affine::FLIP_Y;
     let glyphs = f
         .glyphs
@@ -148,7 +214,10 @@ pub fn preview(cfg: &Config) -> Result<Preview> {
         glyphs,
         kerning_count: kerning.len(),
         kerning,
-        diagnostics: suppress(cfg, r.diagnostics),
+        diagnostics: suppress(cfg, std::mem::take(&mut diagnostics)),
+        weights,
+        weight: shown.or(default),
+        weight_range: range,
     })
 }
 
@@ -167,6 +236,9 @@ pub struct BuildReport {
     pub output_dir: PathBuf,
     pub artifacts: Vec<Artifact>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Multi-weight projects: every named weight that was built (variable font axis stops and static
+    /// instances), sorted by weight. Empty for a single-style project.
+    pub weights: Vec<WeightSummary>,
 }
 
 fn fail_on_errors(cfg: &Config, diags: &[Diagnostic]) -> Result<()> {
@@ -176,10 +248,6 @@ fn fail_on_errors(cfg: &Config, diags: &[Diagnostic]) -> Result<()> {
         .cloned()
         .collect();
     if bad.is_empty() { Ok(()) } else { Err(Error::Diagnostics(bad)) }
-}
-
-fn need_sfnt(o: Option<&[u8]>) -> Result<&[u8]> {
-    o.ok_or_else(|| Error::Build("required sfnt was not built".into()))
 }
 
 fn progress(sink: &dyn ProgressSink, stage: Stage, current: usize, total: usize, message: impl Into<String>) {
@@ -248,19 +316,50 @@ fn need_ttf_kern_note(cfg: &Config, font: &myfonty_model::Font) -> bool {
         && myfonty_sfnt::kerning_stats(font, myfonty_sfnt::Flavor::TrueType).is_ok_and(|s| s.legacy_kern_skipped)
 }
 
+/// A font file produced by a build, with the metadata front ends group by.
+struct FontFile {
+    name: String,
+    format: Format,
+    bytes: Vec<u8>,
+    instance: Option<String>,
+    variable: bool,
+    weight: Option<u16>,
+}
+
+impl FontFile {
+    fn plain(name: String, format: Format, bytes: Vec<u8>) -> Self {
+        Self { name, format, bytes, instance: None, variable: false, weight: None }
+    }
+}
+
 /// Full pipeline: import -> sfnt -> web formats -> write files.
+///
+/// Without `[[masters]]` this writes the single font `<family>-<style>.*`. With masters it writes the
+/// variable font `<family>-VF.ttf` (+ `.woff` / `.woff2`) and/or one static font per instance
+/// `<family>-<Instance>.*` in every selected format, see [`validate_weights`] and docs/WEIGHTS.md.
 pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
     output::validate_basename(cfg.output.basename.as_deref())?;
     validate_tolerance(cfg.metrics.tolerance)?;
     validate_spacing(cfg)?;
     validate_ignore(cfg)?;
+    validate_weights(cfg)?;
     progress(sink, Stage::Import, 0, 1, "Importing SVG glyphs");
     let imported = myfonty_import::import(cfg, sink)?;
     let mut diagnostics = suppress(cfg, imported.diagnostics);
     // Metadata advice is Info/Warning only: it fails a build solely under `strict`.
     diagnostics.extend(metadata_advice(cfg));
+    let packaging = if cfg.package.enabled {
+        let (prep, found) = package::prepare(cfg)?;
+        diagnostics.extend(found);
+        Some(prep)
+    } else {
+        None
+    };
     fail_on_errors(cfg, &diagnostics)?;
     let font = imported.font;
+    if !cfg.masters.is_empty() && font.variation.is_none() {
+        return Err(Error::Build("the importer produced no weight data although [[masters]] are configured".into()));
+    }
     if need_ttf_kern_note(cfg, &font) {
         diagnostics.push(Diagnostic::info(
             "MF064",
@@ -272,102 +371,71 @@ pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
             ),
         ));
     }
-    let base = font.file_basename(cfg.output.basename.as_deref());
 
-    let wants = |f: Format| cfg.output.formats.contains(&f);
-    let need_ttf = wants(Format::Ttf) || wants(Format::Woff) || wants(Format::Woff2) || wants(Format::Eot);
-    let need_otf = wants(Format::Otf);
-
-    // Encode sfnt flavours in parallel (DRY: one table-driven list of encoders).
-    progress(sink, Stage::Build, 0, 2, "Building font tables");
-    let (ttf, otf) = rayon::join(
-        || {
-            need_ttf
-                .then(|| myfonty_sfnt::build_ttf_with_tolerance(&font, f64::from(cfg.metrics.tolerance)))
-                .transpose()
-        },
-        || need_otf.then(|| myfonty_sfnt::build_otf(&font)).transpose(),
-    );
-    let (ttf, otf) = (ttf?, otf?);
-
-    progress(sink, Stage::Validate, 0, 1, "Validating");
-    for bytes in ttf.iter().chain(otf.iter()) {
-        diagnostics.extend(myfonty_sfnt::validate(bytes));
-    }
-    let diagnostics = suppress(cfg, diagnostics);
-    fail_on_errors(cfg, &diagnostics)?;
-
-    // Every requested format as (format, encoder). New formats are one more line here.
-    let ttf_ref = ttf.as_deref();
-    let otf_ref = otf.as_deref();
-    let jobs: Vec<Format> = cfg.output.formats.iter().copied().collect();
-    progress(sink, Stage::Encode, 0, jobs.len(), "Encoding formats");
-    let encoded: Vec<Result<(Format, Vec<u8>)>> = jobs
-        .par_iter()
-        .map(|&fmt| {
-            let bytes = match fmt {
-                Format::Ttf => need_sfnt(ttf_ref)?.to_vec(),
-                Format::Otf => need_sfnt(otf_ref)?.to_vec(),
-                Format::Woff => myfonty_web::woff(need_sfnt(ttf_ref)?)?,
-                Format::Woff2 => myfonty_web::woff2(need_sfnt(ttf_ref)?)?,
-                Format::Eot => myfonty_web::eot(need_sfnt(ttf_ref)?)?,
-                Format::Svg => myfonty_web::svg_font(&font)?.into_bytes(),
-            };
-            Ok((fmt, bytes))
-        })
-        .collect();
+    let multi = font.variation.is_some();
+    let (fonts, base) = if multi {
+        build_weights(cfg, &font, sink, &mut diagnostics)?
+    } else {
+        build_single(cfg, &font, sink, &mut diagnostics)?
+    };
 
     // Everything is produced in memory first; nothing touches the disk until it all succeeded.
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut artifacts = Vec::new();
-    for r in encoded {
-        let (fmt, bytes) = r?;
-        let file_name = format!("{base}.{}", fmt.extension());
+    for f in &fonts {
         artifacts.push(Artifact {
-            file_name: file_name.clone(),
-            format: Some(fmt),
-            size: bytes.len() as u64,
-            sha256: Some(myfonty_web::sha256_hex(&bytes)),
+            file_name: f.name.clone(),
+            format: Some(f.format),
+            size: f.bytes.len() as u64,
+            sha256: Some(myfonty_web::sha256_hex(&f.bytes)),
+            instance: f.instance.clone(),
+            variable: f.variable,
+            weight: f.weight,
         });
-        files.push((file_name, bytes));
     }
-    artifacts.sort_by_key(|a| a.format);
-
+    if !multi {
+        artifacts.sort_by_key(|a| a.format);
+    }
     let fonts_only = artifacts.clone();
     let mut companions: Vec<(String, String)> = Vec::new();
     if cfg.web.css {
         companions.push((format!("{base}.css"), myfonty_web::css(&font, cfg, &fonts_only)?));
     }
     if cfg.web.specimen {
-        companions.push((format!("{base}-specimen.html"), myfonty_web::specimen(&font, cfg, &fonts_only)?));
+        let page = if multi {
+            let refs: Vec<(&str, &[u8])> = fonts.iter().map(|f| (f.name.as_str(), f.bytes.as_slice())).collect();
+            myfonty_web::specimen_embedded(&font, cfg, &fonts_only, &refs)?
+        } else {
+            myfonty_web::specimen(&font, cfg, &fonts_only)?
+        };
+        companions.push((format!("{base}-specimen.html"), page));
+    }
+    for f in fonts {
+        files.push((f.name, f.bytes));
     }
     for (name, text) in companions {
         artifacts.push(Artifact {
             file_name: name.clone(),
-            format: None,
             size: text.len() as u64,
             sha256: Some(myfonty_web::sha256_hex(text.as_bytes())),
+            ..Default::default()
         });
         files.push((name, text.into_bytes()));
     }
     let manifest = myfonty_web::manifest(&font, &artifacts)?;
     // The manifest cannot contain its own hash.
-    artifacts.push(Artifact {
-        file_name: MANIFEST_NAME.into(),
-        format: None,
-        size: manifest.len() as u64,
-        sha256: None,
-    });
+    artifacts.push(Artifact { file_name: MANIFEST_NAME.into(), size: manifest.len() as u64, ..Default::default() });
     files.push((MANIFEST_NAME.into(), manifest.into_bytes()));
 
     let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
+    check_unique_names(&names)?;
     output::check_no_input_overwrite(cfg, &names)?;
     progress(sink, Stage::Write, 0, files.len(), "Writing files");
     let out = &cfg.output.dir;
     output::write_all(out, &files)?;
 
     progress(sink, Stage::Done, 1, 1, "Done");
-    Ok(BuildReport {
+    let mut report = BuildReport {
         family: font.names.family.clone(),
         subfamily: font.subfamily(),
         version: cfg.names.version.clone(),
@@ -377,7 +445,135 @@ pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
         output_dir: out.clone(),
         artifacts,
         diagnostics,
-    })
+        weights: weights::weight_summaries(&font),
+    };
+    if let Some(prep) = &packaging {
+        let done = package::write(cfg, &report, prep)?;
+        report.artifacts.push(done.artifact);
+        report.diagnostics.extend(done.diagnostics);
+    }
+    Ok(report)
+}
+
+/// Two output files with the same name (compared ignoring case: macOS and Windows disks) would
+/// silently replace each other.
+fn check_unique_names(names: &[String]) -> Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    for n in names {
+        if !seen.insert(n.to_lowercase()) {
+            return Err(Error::Config(format!(
+                "two output files would both be called `{n}`; give the masters / instances different names or set `output.basename`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A single-style font: sfnt -> validate -> every selected format, written as `<base>.<ext>`.
+fn build_single(
+    cfg: &Config,
+    font: &Font,
+    sink: &dyn ProgressSink,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(Vec<FontFile>, String)> {
+    let base = font.file_basename(cfg.output.basename.as_deref());
+    progress(sink, Stage::Build, 0, 2, "Building font tables");
+    let sfnts = encode::build_sfnts(font, cfg)?;
+
+    progress(sink, Stage::Validate, 0, 1, "Validating");
+    diagnostics.extend(encode::validate_sfnts(&sfnts, None));
+    *diagnostics = suppress(cfg, std::mem::take(diagnostics));
+    fail_on_errors(cfg, diagnostics)?;
+
+    progress(sink, Stage::Encode, 0, cfg.output.formats.len(), "Encoding formats");
+    let files = encode::encode_formats(font, &cfg.output.formats, &sfnts)?
+        .into_iter()
+        .map(|(fmt, bytes)| FontFile::plain(format!("{base}.{}", fmt.extension()), fmt, bytes))
+        .collect();
+    Ok((files, base))
+}
+
+/// File name prefix of a multi-weight family: `output.basename`, else the family name (sanitised).
+fn weights_prefix(cfg: &Config, font: &Font) -> String {
+    let raw = cfg.output.basename.as_deref().filter(|n| !n.is_empty()).unwrap_or(&font.names.family);
+    let p = font.file_basename(Some(raw));
+    if p.is_empty() { "MyFont".into() } else { p }
+}
+
+/// A multi-weight family: the variable font and/or one static font per instance.
+fn build_weights(
+    cfg: &Config,
+    font: &Font,
+    sink: &dyn ProgressSink,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(Vec<FontFile>, String)> {
+    let var = font.variation.as_ref().ok_or_else(|| Error::Build("font has no variation data".into()))?;
+    let prefix = weights_prefix(cfg, font);
+    let formats = &cfg.output.formats;
+    let tolerance = f64::from(cfg.metrics.tolerance);
+    let instances: Vec<(String, f32)> = var.instances.iter().map(|i| (i.name.clone(), i.weight)).collect();
+    let steps = usize::from(cfg.variable.enabled) + if cfg.variable.static_instances { instances.len() } else { 0 };
+    let mut files: Vec<FontFile> = Vec::new();
+
+    if cfg.variable.enabled {
+        progress(sink, Stage::Build, 0, steps.max(1), "Building the variable font");
+        let vf = weights_api::build_variable_ttf(font, tolerance)?;
+        diagnostics.extend(encode::validate_bytes(&vf, Some(&format!("{prefix}-VF.ttf"))));
+        *diagnostics = suppress(cfg, std::mem::take(diagnostics));
+        fail_on_errors(cfg, diagnostics)?;
+        for (fmt, bytes) in encode::encode_variable(&vf, formats)? {
+            let name = format!("{prefix}-VF.{}", fmt.extension());
+            files.push(FontFile { variable: true, ..FontFile::plain(name, fmt, bytes) });
+        }
+        for (fmt, code, why) in [
+            (Format::Eot, "MF080", "EOT cannot hold a variable font (the format predates variable fonts)"),
+            (Format::Otf, "MF081", "OpenType/CFF output is static instances only (there is no variable CFF2 writer)"),
+            (Format::Svg, "MF082", "SVG fonts cannot be variable"),
+        ] {
+            if formats.contains(&fmt) {
+                let extra = if cfg.variable.static_instances {
+                    format!("; the static instances are still written as .{}", fmt.extension())
+                } else {
+                    String::new()
+                };
+                diagnostics
+                    .push(Diagnostic::info(code, format!("no variable .{} file: {why}{extra}", fmt.extension())));
+            }
+        }
+    }
+
+    if cfg.variable.static_instances {
+        let done = std::sync::atomic::AtomicUsize::new(usize::from(cfg.variable.enabled));
+        let built: Vec<Result<(Vec<FontFile>, Vec<Diagnostic>)>> = instances
+            .par_iter()
+            .map(|(name, weight)| {
+                let inst = weights_api::instance_font(font, name, *weight)?;
+                let stem = font.file_basename(Some(&format!("{prefix}-{name}")));
+                let sfnts = encode::build_sfnts(&inst, cfg)?;
+                let diags = encode::validate_sfnts(&sfnts, Some(&stem));
+                let w = weight.round().clamp(0.0, f32::from(u16::MAX)) as u16;
+                let out = encode::encode_formats(&inst, formats, &sfnts)?
+                    .into_iter()
+                    .map(|(fmt, bytes)| FontFile {
+                        instance: Some(name.clone()),
+                        weight: Some(w),
+                        ..FontFile::plain(format!("{stem}.{}", fmt.extension()), fmt, bytes)
+                    })
+                    .collect();
+                let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                progress(sink, Stage::Encode, n, steps.max(1), format!("Built {name} ({w})"));
+                Ok((out, diags))
+            })
+            .collect();
+        for r in built {
+            let (out, diags) = r?;
+            files.extend(out);
+            diagnostics.extend(diags);
+        }
+        *diagnostics = suppress(cfg, std::mem::take(diagnostics));
+        fail_on_errors(cfg, diagnostics)?;
+    }
+    Ok((files, prefix))
 }
 
 /// Validate an existing font file (any sfnt: ttf/otf).

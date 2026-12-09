@@ -36,9 +36,83 @@ const MATRIX_CAP: usize = 8 << 20;
 /// `PairPos` value format: XAdvance only.
 const VALUE_FORMAT_X_ADVANCE: u16 = 0x0004;
 
-type Pair = (u16, u16, i16);
+/// `(left, right, value)`. In a static font the value is the kerning value itself; in a variable
+/// font it is the 1-based id of a distinct per-master value vector (0 = zero everywhere).
+type Pair = (u16, u16, i32);
 /// One kerning row: `(right glyph, value)` sorted by right glyph.
-type Row = Vec<(u16, i16)>;
+type Row = Vec<(u16, i32)>;
+
+/// `PairPos` value format: XAdvance + XAdvDevice (a `VariationIndex` into the GDEF store).
+const VALUE_FORMAT_X_ADVANCE_VAR: u16 = 0x0044;
+/// `VariationIndex` device table: outer, inner, deltaFormat 0x8000.
+const VAR_INDEX_LEN: usize = 6;
+
+/// What a variable kerning value turned into: the default master's value and, when the value
+/// varies, the `(outer, inner)` index of its delta set in the GDEF `ItemVariationStore`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VarVal {
+    pub default: i16,
+    pub device: Option<(u16, u16)>,
+}
+
+/// Turns a pair value into value-record bytes (plain XAdvance, or XAdvance + variation device).
+#[derive(Clone, Copy)]
+struct ValueTable<'a> {
+    var: Option<&'a [VarVal]>,
+}
+
+impl ValueTable<'_> {
+    const STATIC: ValueTable<'static> = ValueTable { var: None };
+
+    fn format(&self) -> u16 {
+        if self.var.is_some() { VALUE_FORMAT_X_ADVANCE_VAR } else { VALUE_FORMAT_X_ADVANCE }
+    }
+    /// Bytes of one value record.
+    fn rec(&self) -> usize {
+        if self.var.is_some() { 4 } else { 2 }
+    }
+    fn entry(&self, v: i32) -> Option<VarVal> {
+        let t = self.var?;
+        usize::try_from(v - 1).ok().and_then(|i| t.get(i)).copied()
+    }
+    fn default_of(&self, v: i32) -> i16 {
+        match self.var {
+            None => v as i16,
+            Some(_) => self.entry(v).map_or(0, |e| e.default),
+        }
+    }
+    fn device(&self, v: i32) -> Option<(u16, u16)> {
+        self.entry(v).and_then(|e| e.device)
+    }
+}
+
+/// Device tables a run of values needs (unique, first-use order) and each value's offset to its
+/// table (0 = none). `base` is where the first table sits relative to the offsets' origin.
+fn device_layout(vt: ValueTable<'_>, values: impl Iterator<Item = i32>, base: usize) -> (Vec<(u16, u16)>, Vec<usize>) {
+    let mut devs: Vec<(u16, u16)> = Vec::new();
+    let mut offs = Vec::new();
+    for v in values {
+        match vt.device(v) {
+            None => offs.push(0),
+            Some(d) => {
+                let k = devs.iter().position(|x| *x == d).unwrap_or_else(|| {
+                    devs.push(d);
+                    devs.len() - 1
+                });
+                offs.push(base + VAR_INDEX_LEN * k);
+            }
+        }
+    }
+    (devs, offs)
+}
+
+fn put_devices(v: &mut Vec<u8>, devs: &[(u16, u16)]) {
+    for &(outer, inner) in devs {
+        put16(v, outer);
+        put16(v, inner);
+        put16(v, 0x8000);
+    }
+}
 
 /// How the pairs were laid out in the `PairPos` lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,7 +233,7 @@ fn normalize(font: &Font) -> Normalized {
         }
     }
     let total = map.len();
-    let pairs: Vec<Pair> = map.into_iter().filter(|(_, v)| *v != 0).map(|((l, r), v)| (l, r, v)).collect();
+    let pairs: Vec<Pair> = map.into_iter().filter(|(_, v)| *v != 0).map(|((l, r), v)| (l, r, i32::from(v))).collect();
     Normalized { zero: total - pairs.len(), pairs, input: font.kerning.len(), unknown, duplicate }
 }
 
@@ -244,9 +318,9 @@ fn class_def(classes: &BTreeMap<u16, u16>) -> Vec<u8> {
 // ---------------------------------------------------------------------------------------------
 
 /// Format 1 subtables for `pairs` (sorted by `(left, right)`). Split so that every `PairSet`
-/// offset fits in 16 bits.
-fn pair_pos1(pairs: &[Pair]) -> Vec<Vec<u8>> {
-    let mut sets: Vec<(u16, Vec<(u16, i16)>)> = Vec::new();
+/// offset fits in 16 bits; `None` when a variable `PairSet` is too large for its device offsets.
+fn pair_pos1(pairs: &[Pair], vt: ValueTable<'_>) -> Option<Vec<Vec<u8>>> {
+    let mut sets: Vec<(u16, Vec<(u16, i32)>)> = Vec::new();
     for &(l, r, v) in pairs {
         match sets.last_mut() {
             Some((gl, list)) if *gl == l => list.push((r, v)),
@@ -254,50 +328,66 @@ fn pair_pos1(pairs: &[Pair]) -> Vec<Vec<u8>> {
         }
     }
     let mut out = Vec::new();
-    let mut cur: Vec<&(u16, Vec<(u16, i16)>)> = Vec::new();
+    let mut cur: Vec<&(u16, Vec<(u16, i32)>)> = Vec::new();
     let mut acc = 0usize; // bytes of the pair sets in `cur`
     for set in &sets {
         let n = cur.len() + 1;
         // Worst case start of this set: header + offsets + (list coverage) + sets before it.
         let start = 10 + 2 * n + 4 + 2 * n + acc;
         if start > u16::MAX as usize && !cur.is_empty() {
-            out.push(pair_pos1_subtable(&cur));
+            out.push(pair_pos1_subtable(&cur, vt)?);
             cur.clear();
             acc = 0;
         }
-        acc += 2 + 4 * set.1.len();
+        acc += pair_set_len(&set.1, vt);
         cur.push(set);
     }
     if !cur.is_empty() {
-        out.push(pair_pos1_subtable(&cur));
+        out.push(pair_pos1_subtable(&cur, vt)?);
     }
-    out
+    Some(out)
 }
 
-fn pair_pos1_subtable(sets: &[&(u16, Vec<(u16, i16)>)]) -> Vec<u8> {
+fn pair_set_len(list: &[(u16, i32)], vt: ValueTable<'_>) -> usize {
+    let base = 2 + (2 + vt.rec()) * list.len();
+    let (devs, _) = device_layout(vt, list.iter().map(|p| p.1), base);
+    base + VAR_INDEX_LEN * devs.len()
+}
+
+fn pair_pos1_subtable(sets: &[&(u16, Vec<(u16, i32)>)], vt: ValueTable<'_>) -> Option<Vec<u8>> {
     let lefts: Vec<u16> = sets.iter().map(|s| s.0).collect();
     let cov = coverage(&lefts);
     let header = 10 + 2 * sets.len();
     let mut v = Vec::new();
     put16(&mut v, 1);
     put16(&mut v, header as u16);
-    put16(&mut v, VALUE_FORMAT_X_ADVANCE);
+    put16(&mut v, vt.format());
     put16(&mut v, 0);
     put16(&mut v, sets.len() as u16);
     let mut pos = header + cov.len();
     for s in sets {
         put16(&mut v, pos as u16);
-        pos += 2 + 4 * s.1.len();
+        pos += pair_set_len(&s.1, vt);
     }
     v.extend(cov);
     for s in sets {
-        put16(&mut v, s.1.len() as u16);
-        for &(r, val) in &s.1 {
-            put16(&mut v, r);
-            put_i16(&mut v, val);
+        // Device offsets in a PairSet are relative to the PairSet itself.
+        let base = 2 + (2 + vt.rec()) * s.1.len();
+        let (devs, offs) = device_layout(vt, s.1.iter().map(|p| p.1), base);
+        if !devs.is_empty() && base + VAR_INDEX_LEN * (devs.len() - 1) > u16::MAX as usize {
+            return None;
         }
+        put16(&mut v, s.1.len() as u16);
+        for (&(r, val), off) in s.1.iter().zip(&offs) {
+            put16(&mut v, r);
+            put_i16(&mut v, vt.default_of(val));
+            if vt.var.is_some() {
+                put16(&mut v, *off as u16);
+            }
+        }
+        put_devices(&mut v, &devs);
     }
-    v
+    Some(v)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -316,12 +406,12 @@ struct Classed {
     /// Right groups (class = index + 1): member glyphs.
     right_groups: Vec<Vec<u16>>,
     /// Row-major `n1 x n2` values.
-    matrix: Vec<i16>,
+    matrix: Vec<i32>,
 }
 
 /// Group glyphs with identical kerning rows / columns. `pairs` must be sorted by `(left, right)`.
 fn classify(pairs: &[Pair]) -> Classed {
-    let mut rows: BTreeMap<u16, Vec<(u16, i16)>> = BTreeMap::new();
+    let mut rows: BTreeMap<u16, Vec<(u16, i32)>> = BTreeMap::new();
     for &(l, r, v) in pairs {
         rows.entry(l).or_default().push((r, v));
     }
@@ -333,13 +423,13 @@ fn classify(pairs: &[Pair]) -> Classed {
     let mut groups: Vec<(&Row, Vec<u16>)> = by_row.into_iter().collect();
     groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.1[0].cmp(&b.1[0])));
 
-    let mut cols: BTreeMap<u16, BTreeMap<u16, i16>> = BTreeMap::new();
+    let mut cols: BTreeMap<u16, BTreeMap<u16, i32>> = BTreeMap::new();
     for (gi, (row, _)) in groups.iter().enumerate() {
         for &(r, v) in row.iter() {
             cols.entry(r).or_default().insert(gi as u16, v);
         }
     }
-    let mut by_col: BTreeMap<Vec<(u16, i16)>, Vec<u16>> = BTreeMap::new();
+    let mut by_col: BTreeMap<Vec<(u16, i32)>, Vec<u16>> = BTreeMap::new();
     for (r, col) in cols {
         by_col.entry(col.into_iter().collect()).or_default().push(r);
     }
@@ -354,7 +444,7 @@ fn classify(pairs: &[Pair]) -> Classed {
         }
     }
     let mut left = BTreeMap::new();
-    let mut matrix = vec![0i16; n1.saturating_mul(n2).min(MATRIX_CAP / 2)];
+    let mut matrix = vec![0i32; n1.saturating_mul(n2).min(MATRIX_CAP / 2)];
     let fits = matrix.len() == n1 * n2;
     for (gi, (row, members)) in groups.iter().enumerate() {
         for &l in members {
@@ -374,7 +464,7 @@ fn classify(pairs: &[Pair]) -> Classed {
 }
 
 /// The class subtable, or `None` when it is too large or an offset would not fit.
-fn pair_pos2(pairs: &[Pair]) -> Option<(Vec<u8>, usize, usize)> {
+fn pair_pos2(pairs: &[Pair], vt: ValueTable<'_>) -> Option<(Vec<u8>, usize, usize)> {
     if pairs.is_empty() {
         return None;
     }
@@ -386,10 +476,12 @@ fn pair_pos2(pairs: &[Pair]) -> Option<(Vec<u8>, usize, usize)> {
     let cov = coverage(&lefts);
     let cd1 = class_def(&c.left);
     let cd2 = class_def(&c.right);
-    // The Class1Record matrix sits directly after the 16-byte header; the three offset tables
-    // follow it, so the matrix must leave their 16-bit offsets in range.
-    let matrix_len = c.matrix.len() * 2;
-    let cov_off = 16 + matrix_len;
+    // The Class1Record matrix sits directly after the 16-byte header, then (variable fonts) the
+    // `VariationIndex` device tables its cells point at, then the three offset tables; every one
+    // of those offsets is 16 bits, so the matrix and devices must leave them in range.
+    let matrix_len = c.matrix.len() * vt.rec();
+    let (devs, dev_offs) = device_layout(vt, c.matrix.iter().copied(), 16 + matrix_len);
+    let cov_off = 16 + matrix_len + VAR_INDEX_LEN * devs.len();
     let cd1_off = cov_off + cov.len();
     let cd2_off = cd1_off + cd1.len();
     if cd2_off > u16::MAX as usize {
@@ -398,15 +490,19 @@ fn pair_pos2(pairs: &[Pair]) -> Option<(Vec<u8>, usize, usize)> {
     let mut v = Vec::with_capacity(cd2_off + cd2.len());
     put16(&mut v, 2);
     put16(&mut v, cov_off as u16);
-    put16(&mut v, VALUE_FORMAT_X_ADVANCE);
+    put16(&mut v, vt.format());
     put16(&mut v, 0);
     put16(&mut v, cd1_off as u16);
     put16(&mut v, cd2_off as u16);
     put16(&mut v, c.n1 as u16);
     put16(&mut v, c.n2 as u16);
-    for x in &c.matrix {
-        put_i16(&mut v, *x);
+    for (x, off) in c.matrix.iter().zip(&dev_offs) {
+        put_i16(&mut v, vt.default_of(*x));
+        if vt.var.is_some() {
+            put16(&mut v, *off as u16);
+        }
     }
+    put_devices(&mut v, &devs);
     v.extend(cov);
     v.extend(cd1);
     v.extend(cd2);
@@ -415,8 +511,10 @@ fn pair_pos2(pairs: &[Pair]) -> Option<(Vec<u8>, usize, usize)> {
 
 /// Exact pairs worth keeping out of the class matrix: glyphs whose row (left) or column (right)
 /// is unique cost `2 * other_class_count` matrix bytes but only `4` bytes per pair as a format 1
-/// record. Repeated a few times because peeling shrinks the matrix and merges classes.
-fn pick_exceptions(pairs: &[Pair]) -> BTreeSet<(u16, u16)> {
+/// record (`rec` = 2 bytes per value, 4 with a variation device). Repeated a few times because
+/// peeling shrinks the matrix and merges classes.
+fn pick_exceptions(pairs: &[Pair], vt: ValueTable<'_>) -> BTreeSet<(u16, u16)> {
+    let rec = vt.rec();
     let mut exact: BTreeSet<(u16, u16)> = BTreeSet::new();
     let mut remaining: Vec<Pair> = pairs.to_vec();
     for _ in 0..4 {
@@ -426,7 +524,7 @@ fn pick_exceptions(pairs: &[Pair]) -> BTreeSet<(u16, u16)> {
         let c = classify(&remaining);
         let mut peel_left: BTreeSet<u16> = BTreeSet::new();
         for (members, row_len) in &c.left_groups {
-            if members.len() == 1 && 4 * row_len + 6 < 2 * c.n2 + 6 {
+            if members.len() == 1 && (2 + rec) * row_len + 6 < rec * c.n2 + 6 {
                 peel_left.insert(members[0]);
             }
         }
@@ -436,7 +534,7 @@ fn pick_exceptions(pairs: &[Pair]) -> BTreeSet<(u16, u16)> {
         }
         let mut peel_right: BTreeSet<u16> = BTreeSet::new();
         for g in &c.right_groups {
-            if g.len() == 1 && 4 * per_right[&g[0]] < 2 * c.n1 + 4 {
+            if g.len() == 1 && (2 + rec) * per_right[&g[0]] < rec * c.n1 + 4 {
                 peel_right.insert(g[0]);
             }
         }
@@ -473,9 +571,9 @@ impl Candidate {
     }
 }
 
-fn candidates(pairs: &[Pair]) -> Vec<Candidate> {
+fn candidates(pairs: &[Pair], vt: ValueTable<'_>) -> Vec<Candidate> {
     let mut out = Vec::new();
-    if let Some((sub, n1, n2)) = pair_pos2(pairs) {
+    if let Some((sub, n1, n2)) = pair_pos2(pairs, vt) {
         out.push(Candidate {
             layout: KernLayout::Classes,
             subtables: vec![sub],
@@ -484,11 +582,10 @@ fn candidates(pairs: &[Pair]) -> Vec<Candidate> {
             exact_pairs: 0,
         });
     }
-    let exact = pick_exceptions(pairs);
+    let exact = pick_exceptions(pairs, vt);
     if !exact.is_empty() && exact.len() < pairs.len() {
         let (ex, rest): (Vec<Pair>, Vec<Pair>) = pairs.iter().copied().partition(|&(l, r, _)| exact.contains(&(l, r)));
-        if let Some((sub, n1, n2)) = pair_pos2(&rest) {
-            let mut subtables = pair_pos1(&ex);
+        if let (Some((sub, n1, n2)), Some(mut subtables)) = (pair_pos2(&rest, vt), pair_pos1(&ex, vt)) {
             subtables.push(sub);
             out.push(Candidate {
                 layout: KernLayout::Hybrid,
@@ -499,13 +596,15 @@ fn candidates(pairs: &[Pair]) -> Vec<Candidate> {
             });
         }
     }
-    out.push(Candidate {
-        layout: KernLayout::Pairs,
-        subtables: pair_pos1(pairs),
-        left_classes: 0,
-        right_classes: 0,
-        exact_pairs: pairs.len(),
-    });
+    if let Some(subtables) = pair_pos1(pairs, vt) {
+        out.push(Candidate {
+            layout: KernLayout::Pairs,
+            subtables,
+            left_classes: 0,
+            right_classes: 0,
+            exact_pairs: pairs.len(),
+        });
+    }
     out
 }
 
@@ -632,7 +731,7 @@ fn legacy_kern(pairs: &[Pair]) -> Vec<u8> {
     for &(l, r, val) in pairs {
         put16(&mut v, l);
         put16(&mut v, r);
-        put_i16(&mut v, val);
+        put_i16(&mut v, val as i16);
     }
     v
 }
@@ -651,7 +750,7 @@ fn build_from(norm: Normalized, flavor: Flavor) -> Result<Option<KernTables>> {
         return Ok(None);
     }
     let pairs = &norm.pairs;
-    let best = candidates(pairs)
+    let best = candidates(pairs, ValueTable::STATIC)
         .into_iter()
         .min_by_key(Candidate::size) // first minimal wins: classes, hybrid, pairs
         .ok_or_else(|| build_err("GPOS kern: no layout candidate"))?;
@@ -676,6 +775,69 @@ fn build_from(norm: Normalized, flavor: Flavor) -> Result<Option<KernTables>> {
         legacy_kern_skipped: flavor == Flavor::TrueType && !legacy_ok,
     };
     Ok(Some(KernTables { gpos, kern, stats }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Variable kerning
+// ---------------------------------------------------------------------------------------------
+
+/// Kerning of every master of a variable font, merged by glyph pair.
+pub(crate) struct VarKern {
+    /// `(left, right, id)` sorted by `(left, right)`; `id` = 1 + index into `vectors`.
+    pairs: Vec<Pair>,
+    /// Distinct value vectors: `[default, master 0, master 1, ...]` (caller's master order). A
+    /// pair absent in a master is 0 there; a vector that is zero everywhere is dropped.
+    pub vectors: Vec<Vec<i16>>,
+}
+
+/// Merge the default and every master's kerning. `None` when no pair has a non-zero value.
+pub(crate) fn normalize_var(font: &Font) -> Option<VarKern> {
+    let var = font.variation.as_ref()?;
+    let mut ids: HashMap<&str, u16> = HashMap::with_capacity(font.glyphs.len());
+    for (gid, g) in font.glyphs.iter().enumerate() {
+        ids.entry(g.name.as_str()).or_insert(gid as u16);
+    }
+    let sources: Vec<&[myfonty_model::KernPair]> =
+        std::iter::once(font.kerning.as_slice()).chain(var.masters.iter().map(|m| m.kerning.as_slice())).collect();
+    let mut table: BTreeMap<(u16, u16), Vec<i16>> = BTreeMap::new();
+    for (k, pairs) in sources.iter().enumerate() {
+        for p in *pairs {
+            let (Some(&l), Some(&r)) = (ids.get(p.left.as_str()), ids.get(p.right.as_str())) else { continue };
+            table.entry((l, r)).or_insert_with(|| vec![0; sources.len()])[k] = p.value;
+        }
+    }
+    let mut vectors: Vec<Vec<i16>> = Vec::new();
+    let mut by_vector: BTreeMap<Vec<i16>, i32> = BTreeMap::new();
+    let mut pairs: Vec<Pair> = Vec::new();
+    for ((l, r), vec) in table {
+        if vec.iter().all(|v| *v == 0) {
+            continue;
+        }
+        let next = vectors.len() as i32 + 1;
+        let id = *by_vector.entry(vec.clone()).or_insert(next);
+        if id == next {
+            vectors.push(vec);
+        }
+        pairs.push((l, r, id));
+    }
+    (!pairs.is_empty()).then_some(VarKern { pairs, vectors })
+}
+
+/// The variable `GPOS` table.
+pub(crate) struct VarGpos {
+    pub gpos: Vec<u8>,
+}
+
+/// Build `GPOS` for `kern`, with each vector's default value and `VariationIndex` from `vals`
+/// (index = vector id - 1).
+pub(crate) fn build_var_gpos(kern: &VarKern, vals: &[VarVal]) -> Result<VarGpos> {
+    let vt = ValueTable { var: Some(vals) };
+    let best = candidates(&kern.pairs, vt)
+        .into_iter()
+        .min_by_key(Candidate::size)
+        .ok_or_else(|| build_err("GPOS kern: a kerning row is too large for variable device tables"))?;
+    let (lookup, _extension) = lookup_table(&best.subtables);
+    Ok(VarGpos { gpos: gpos_table(&lookup) })
 }
 
 #[cfg(test)]
@@ -752,7 +914,7 @@ mod tests {
             .map(|&(l, r, v)| myfonty_model::KernPair {
                 left: names[l as usize].clone(),
                 right: names[r as usize].clone(),
-                value: v,
+                value: v as i16,
             })
             .collect()
     }
@@ -765,7 +927,7 @@ mod tests {
                 let (a, b) = (l % lg, r % rg);
                 let val = ((a as i32 * 7 + b as i32 * 13) % 11 - 5) as i16 * 10;
                 if val != 0 {
-                    v.push((l, r, val));
+                    v.push((l, r, i32::from(val)));
                 }
             }
         }
@@ -804,13 +966,14 @@ mod tests {
             glyphs,
             timestamp: 0,
             kerning: model_pairs(&names, pairs),
+            variation: None,
         }
     }
 
     fn roundtrip(n: u16, pairs: &[Pair]) -> KernTables {
         let font = font_with(n, pairs);
         let t = build_kerning(&font, Flavor::TrueType).unwrap().unwrap();
-        let want: BTreeMap<(u16, u16), i16> = pairs.iter().map(|&(l, r, v)| ((l, r), v)).collect();
+        let want: BTreeMap<(u16, u16), i16> = pairs.iter().map(|&(l, r, v)| ((l, r), v as i16)).collect();
         assert_eq!(read_pairs(&t.gpos, n), want);
         t
     }
@@ -840,8 +1003,8 @@ mod tests {
         // Two glyphs with unique rows and a few random extra pairs: they must not inflate the matrix.
         pairs.retain(|&(l, _, _)| l != 7 && l != 8);
         for r in [3u16, 9, 20, 33] {
-            pairs.push((7, r, -(r as i16)));
-            pairs.push((8, r + 1, -(r as i16) - 1));
+            pairs.push((7, r, -i32::from(r)));
+            pairs.push((8, r + 1, -i32::from(r) - 1));
         }
         pairs.sort();
         let t = roundtrip(41, &pairs);
@@ -877,7 +1040,7 @@ mod tests {
 
     #[test]
     fn legacy_kern_only_for_truetype_and_within_limit() {
-        let pairs = [(1u16, 2u16, -40i16), (1, 3, -10), (2, 1, 5)];
+        let pairs = [(1u16, 2u16, -40i32), (1, 3, -10), (2, 1, 5)];
         let font = font_with(5, &pairs);
         let tt = build_kerning(&font, Flavor::TrueType).unwrap().unwrap();
         let k = tt.kern.unwrap();
@@ -891,7 +1054,7 @@ mod tests {
 
         // 10,921 distinct pairs: legacy kern skipped with a note, GPOS still complete.
         let many: Vec<Pair> = (1..=100u16)
-            .flat_map(|l| (1..=110u16).map(move |r| (l, r, -(((l * 31 + r * 17) % 90 + 1) as i16))))
+            .flat_map(|l| (1..=110u16).map(move |r| (l, r, -(((l * 31 + r * 17) % 90 + 1) as i32))))
             .collect();
         assert_eq!(many.len(), 11_000);
         let font = font_with(120, &many[..LEGACY_KERN_MAX_PAIRS + 1]);
@@ -917,7 +1080,7 @@ mod tests {
                 map.insert((l, r), -(((x >> 20) % 200) as i16) - 1);
             }
         }
-        let pairs: Vec<Pair> = map.into_iter().map(|((l, r), v)| (l, r, v)).collect();
+        let pairs: Vec<Pair> = map.into_iter().map(|((l, r), v)| (l, r, i32::from(v))).collect();
         let t = roundtrip(n, &pairs);
         assert!(t.stats.extension, "{:?}", t.stats);
         assert_eq!(t.stats.layout, Some(KernLayout::Pairs));

@@ -36,6 +36,17 @@ pub struct Config {
     pub web: WebConfig,
     /// Manual kerning pairs; they win over automatic kerning. TOML: `[[kerning]]`.
     pub kerning: Vec<KernOverride>,
+    /// Extra weights besides the base master (`input.dir` at `style.weight`). Empty = a normal
+    /// single-style font. TOML: `[[masters]]`. See docs/WEIGHTS.md.
+    pub masters: Vec<MasterConfig>,
+    /// Extra named instances (weights between the masters). TOML: `[[instances]]`.
+    pub instances: Vec<InstanceConfig>,
+    /// Variable-font output switches (only used when there are masters).
+    pub variable: VariableConfig,
+    /// How weights without drawings are synthesized from the base master.
+    pub synthesis: SynthConfig,
+    /// Distribution package (a zip of the build with licence and readme). See docs/PACKAGING.md.
+    pub package: PackageConfig,
     /// Per-glyph overrides keyed by the SVG file stem (e.g. `"U+0067"`, `"g"`).
     pub glyphs: BTreeMap<String, GlyphOverride>,
     /// Promote warnings to errors.
@@ -59,6 +70,11 @@ impl Default for Config {
             output: OutputConfig::default(),
             web: WebConfig::default(),
             kerning: Vec::new(),
+            masters: Vec::new(),
+            instances: Vec::new(),
+            variable: VariableConfig::default(),
+            synthesis: SynthConfig::default(),
+            package: PackageConfig::default(),
             glyphs: BTreeMap::new(),
             strict: false,
             ignore: Vec::new(),
@@ -408,6 +424,156 @@ pub struct GlyphOverride {
     pub lsb: Option<f32>,
     /// Right side bearing in font units; replaces the automatic value.
     pub rsb: Option<f32>,
+}
+
+/// Which licence text goes into the distribution package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LicenseChoice {
+    /// Recognise `names.license` / `names.license_url` (OFL, Apache-2.0, MIT, CC0); anything else
+    /// that is long enough to be a licence text is written as is; otherwise a note says none was set.
+    #[default]
+    Auto,
+    /// SIL Open Font License 1.1, filled in with `names.copyright` and the reserved font name.
+    Ofl,
+    Apache2,
+    Mit,
+    Cc0,
+    /// Do not add a licence file (the package then says so in its README).
+    None,
+}
+
+/// The distribution package: one zip in the output folder with every built file, the licence, a
+/// readme and checksums, ready to hand to users.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PackageConfig {
+    /// Write the zip after a successful build.
+    pub enabled: bool,
+    /// Zip base name (no extension); default `<family>-<version>` sanitised.
+    pub name: Option<String>,
+    pub license: LicenseChoice,
+    /// A licence text file to include instead of a built-in one (relative to the project file).
+    pub license_file: Option<PathBuf>,
+    /// Write a README.txt (fonts, styles, formats, web usage, licence, version).
+    pub readme: bool,
+    /// Add SHA-256 checksums of every file in the package.
+    pub checksums: bool,
+    /// Extra files to include at the top of the package (FONTLOG.txt, OFL-FAQ, ...).
+    pub extra: Vec<PathBuf>,
+}
+
+impl Default for PackageConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            name: None,
+            license: LicenseChoice::Auto,
+            license_file: None,
+            readme: true,
+            checksums: true,
+            extra: Vec::new(),
+        }
+    }
+}
+
+/// One extra weight of the family. With `dir` it is drawn by the designer (a folder of SVGs with the
+/// same file names as the base folder); without `dir` MyFonty synthesizes it from the base master.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MasterConfig {
+    /// Style name, e.g. "Light", "Bold" (used for the instance and static file names).
+    pub name: String,
+    /// Weight on the `wght` axis, 1..=1000 (400 regular, 700 bold). Must differ from every other master.
+    pub weight: u16,
+    /// Folder of SVG glyphs for this weight; relative paths resolve against the project file.
+    /// `None` = synthesize this weight from the base master.
+    pub dir: Option<PathBuf>,
+    /// Synthesized masters only: stem growth in font units per side, overriding the automatic value.
+    pub grow: Option<f32>,
+}
+
+impl Default for MasterConfig {
+    fn default() -> Self {
+        Self { name: String::new(), weight: 400, dir: None, grow: None }
+    }
+}
+
+/// A named point on the weight axis that gets its own entry in the variable font and (optionally)
+/// its own static font file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InstanceConfig {
+    pub name: String,
+    pub weight: u16,
+}
+
+impl Default for InstanceConfig {
+    fn default() -> Self {
+        Self { name: String::new(), weight: 400 }
+    }
+}
+
+/// Variable-font switches. With no masters nothing here matters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VariableConfig {
+    /// Write the variable font (`<base>-VF.ttf`, and WOFF/WOFF2 of it when those formats are on).
+    pub enabled: bool,
+    /// Also write one static font per instance (every master and every `[[instances]]` entry),
+    /// in each selected format.
+    pub static_instances: bool,
+}
+
+impl Default for VariableConfig {
+    fn default() -> Self {
+        Self { enabled: true, static_instances: true }
+    }
+}
+
+/// How the corners of a grown (or shrunk) outline are finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CornerStyle {
+    /// Keep sharp corners up to `miter_limit`, then bevel (right for geometric / sharp designs).
+    #[default]
+    Miter,
+    /// Round every convex corner.
+    Round,
+    Bevel,
+}
+
+/// Weight synthesis: grows or thins the base outlines with the point structure preserved, so the
+/// results interpolate with the base. See docs/WEIGHTS.md.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SynthConfig {
+    /// Scales the automatic growth (1.0 = calibrated so stems change by the weight difference).
+    pub strength: f32,
+    /// How much less horizontal strokes change than vertical ones (0 = equal, 1 = horizontals
+    /// unchanged). `None` = measured from the base (H crossbar vs stem).
+    pub contrast: Option<f32>,
+    pub corners: CornerStyle,
+    /// Miter limit for `corners = "miter"` (ratio, >= 1).
+    pub miter_limit: f32,
+    /// Keep baseline, x-height and cap-height where they are (counter-scale vertically) instead of
+    /// letting heavier weights grow taller.
+    pub keep_heights: bool,
+    /// Recompute optical side bearings and kerning for each synthesized weight.
+    pub respace: bool,
+}
+
+impl Default for SynthConfig {
+    fn default() -> Self {
+        Self {
+            strength: 1.0,
+            contrast: None,
+            corners: CornerStyle::Miter,
+            miter_limit: 4.0,
+            keep_heights: true,
+            respace: true,
+        }
+    }
 }
 
 /// How side bearings (the space either side of each glyph) and kerning pairs are produced.

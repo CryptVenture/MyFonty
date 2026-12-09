@@ -28,18 +28,85 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
-    "category": "DeveloperTool",
+    "targets": [
+      "dmg",
+      "app",
+      "nsis",
+      "msi",
+      "deb",
+      "rpm",
+      "appimage"
+    ],
+    "category": "GraphicsAndDesign",
     "shortDescription": "Turn a folder of SVG glyphs into fonts",
-    "longDescription": "MyFonty turns a folder of SVG glyphs into TTF, OTF, WOFF, WOFF2, EOT and SVG fonts, with CSS and a specimen page.",
-    "copyright": "MyFonty contributors",
+    "longDescription": "MyFonty turns a folder of SVG glyphs into TTF, OTF, WOFF, WOFF2, EOT and SVG fonts, with CSS and a specimen page. Everything runs locally.",
+    "publisher": "MyFonty contributors",
+    "homepage": "https://github.com/CryptVenture/MyFonty",
+    "copyright": "Copyright (c) MyFonty contributors. MIT licensed.",
     "license": "MIT",
     "icon": [
+      "icons/16x16.png",
       "icons/32x32.png",
+      "icons/48x48.png",
+      "icons/64x64.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
+      "icons/icon.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "myfonty"
+        ],
+        "name": "MyFonty project",
+        "description": "MyFonty project",
+        "mimeType": "application/x-myfonty-project",
+        "role": "Editor",
+        "rank": "Owner",
+        "exportedType": {
+          "identifier": "dev.myfonty.project",
+          "conformsTo": [
+            "public.json",
+            "public.text"
+          ]
+        }
+      }
+    ],
+    "macOS": {
+      "minimumSystemVersion": "10.15",
+      "hardenedRuntime": true,
+      "dmg": {
+        "windowSize": {
+          "width": 600,
+          "height": 400
+        }
+      }
+    },
+    "windows": {
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://timestamp.digicert.com",
+      "webviewInstallMode": {
+        "type": "embedBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false,
+        "compression": "lzma",
+        "languages": [
+          "English",
+          "German",
+          "French",
+          "Spanish",
+          "Dutch"
+        ],
+        "startMenuFolder": "MyFonty"
+      },
+      "wix": {
+        "language": "en-US"
+      }
+    }
   }
 }

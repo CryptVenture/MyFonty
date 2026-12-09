@@ -16,6 +16,7 @@ myfonty-core.workspace = true
 myfonty-model.workspace = true
 myfonty-import.workspace = true
 myfonty-sfnt.workspace = true
+myfonty-web.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 skrifa = "0.50"

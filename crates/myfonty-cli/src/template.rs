@@ -116,6 +116,62 @@ const DOCS: &[(&str, &str)] = &[
     ("web.font_display", "CSS font-display: \"auto\", \"block\", \"swap\", \"fallback\" or \"optional\"."),
     ("web.url_prefix", "Prefix for font URLs in the CSS, e.g. \"/fonts/\"; empty = relative."),
     ("web.unicode_range", "Emit a `unicode-range` descriptor."),
+    (
+        "package",
+        "Distribution package: one zip in the output folder with every built file, the licence, a README and checksums (see docs/PACKAGING.md).",
+    ),
+    (
+        "package.enabled",
+        "Write the zip after a successful build (same as --package); `myfonty package` zips an existing build.",
+    ),
+    ("package.name", "Zip and top-level folder name without extension; omitted = <family>-<version>."),
+    (
+        "package.license",
+        "Licence text: \"auto\" (follow names.license), \"ofl\", \"apache2\", \"mit\", \"cc0\" or \"none\". See `myfonty licenses`.",
+    ),
+    ("package.license_file", "A licence text file to include instead of a built-in one (relative to this file)."),
+    ("package.readme", "Write a README.txt (styles, formats, installing, web usage, licence)."),
+    ("package.checksums", "Write CHECKSUMS.sha256 (`sha256sum -c` compatible)."),
+    (
+        "package.extra",
+        "Extra files to include at the top of the package, e.g. [\"FONTLOG.txt\"] (relative to this file).",
+    ),
+    (
+        "masters",
+        "Extra weights of the family besides the base (your input folder at style.weight). Add them as [[masters]] blocks (example at the end of this file); see docs/WEIGHTS.md.",
+    ),
+    ("masters.name", "Style name, e.g. \"Light\" or \"Bold\"; used for the instance and its file names."),
+    ("masters.weight", "Weight on the wght axis, 1..=1000 (400 regular, 700 bold); unique across the family."),
+    (
+        "masters.dir",
+        "Folder of SVGs you drew for this weight (same file names as the base folder). Omit it to synthesize the weight from the base.",
+    ),
+    (
+        "masters.grow",
+        "Synthesized masters only: stem growth in font units per side, replacing the automatic value (negative = lighter).",
+    ),
+    (
+        "instances",
+        "Extra named weights between the masters (own entry in the variable font and, optionally, own static font). Add them as [[instances]] blocks.",
+    ),
+    ("instances.name", "Style name, e.g. \"Medium\"."),
+    ("instances.weight", "Weight 1..=1000 inside the masters' range; must differ from every master weight."),
+    ("variable", "Variable-font output; only used when there are masters (see docs/VARIABLE.md)."),
+    ("variable.enabled", "Write the variable font <family>-VF.ttf (+ .woff / .woff2 when those formats are selected)."),
+    (
+        "variable.static_instances",
+        "Also write one static font per weight (every master and every [[instances]] entry) in each selected format.",
+    ),
+    ("synthesis", "How weights without drawings are synthesized from the base masters (see docs/WEIGHTS.md)."),
+    ("synthesis.strength", "Scales the automatic growth, 0.1..=4 (1.0 = stems change by the weight difference)."),
+    (
+        "synthesis.contrast",
+        "How much less horizontal strokes change than vertical ones, 0..=1 (0 equal, 1 horizontals unchanged); omitted = measured from the base.",
+    ),
+    ("synthesis.corners", "Corner finish of grown outlines: \"miter\" (sharp), \"round\" or \"bevel\"."),
+    ("synthesis.miter_limit", "Miter limit for corners = \"miter\", 1..=20 (ratio); sharper corners are bevelled."),
+    ("synthesis.keep_heights", "Keep baseline, x-height and cap height in place when a weight grows or shrinks."),
+    ("synthesis.respace", "Recompute side bearings and kerning for each synthesized weight."),
 ];
 
 /// Keys that `Config` skips when `None`; shown commented-out so they stay discoverable.
@@ -123,6 +179,7 @@ const OPTIONAL: &[(&str, &str, &str)] = &[
     ("names", "full_name", "\"MyFont Regular\""),
     ("names", "postscript_name", "\"MyFont-Regular\""),
     ("metrics", "space_width", "250"),
+    ("synthesis", "contrast", "0.4"),
     ("output", "basename", "\"MyFont\""),
     ("output", "timestamp", "1700000000"),
 ];
@@ -159,6 +216,26 @@ const KERNING_EXAMPLE: &str = "\
 # left = \"T\"
 # right = \"period\"
 # value = -40
+";
+
+const WEIGHTS_EXAMPLE: &str = "\
+# More weights. The base weight is your input folder at style.weight; every [[masters]] entry adds
+# one. With `dir` it is a folder of SVGs you drew (same file names as the base folder); without
+# `dir` MyFonty synthesizes it from the base. See docs/WEIGHTS.md.
+#
+# [[masters]]
+# name = \"Light\"
+# weight = 300
+# dir = \"Light\"         # drawn weight
+#
+# [[masters]]
+# name = \"Bold\"
+# weight = 700           # no dir: synthesized from the base
+#
+# Named weights between the masters (own static font / variable-font instance):
+# [[instances]]
+# name = \"Medium\"
+# weight = 500
 ";
 
 fn doc(path: &str) -> Option<&'static str> {
@@ -225,8 +302,8 @@ pub fn render(cfg: &Config) -> Result<String, CliError> {
             continue;
         } else {
             let key = t.split_once(" = ").map(|(k, _)| k.trim());
-            if section.is_empty() && t == "kerning = []" {
-                // an empty list would clash with the commented `[[kerning]]` example at the end
+            if section.is_empty() && matches!(t, "kerning = []" | "masters = []" | "instances = []") {
+                // an empty list would clash with the commented `[[...]]` examples at the end
                 continue;
             }
             if let (Some(k), true) = (key, !t.starts_with(' ')) {
@@ -253,13 +330,17 @@ pub fn render(cfg: &Config) -> Result<String, CliError> {
         out.push('\n');
         out.push_str(KERNING_EXAMPLE);
     }
+    if cfg.masters.is_empty() && cfg.instances.is_empty() {
+        out.push('\n');
+        out.push_str(WEIGHTS_EXAMPLE);
+    }
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use myfonty_core::{Format, ScaleMode};
+    use myfonty_core::{Format, InstanceConfig, MasterConfig, ScaleMode};
 
     fn parse(s: &str) -> Config {
         toml::from_str(s).unwrap_or_else(|e| panic!("template does not parse: {e}\n{s}"))
@@ -318,6 +399,9 @@ mod tests {
     fn every_serialised_key_is_documented() {
         let mut cfg = Config::default();
         cfg.kerning.push(myfonty_core::KernOverride { left: "A".into(), right: "V".into(), value: -1 });
+        cfg.masters.push(MasterConfig { name: "L".into(), weight: 300, dir: Some("l".into()), grow: Some(1.0) });
+        cfg.instances.push(InstanceConfig { name: "M".into(), weight: 350 });
+        cfg.synthesis.contrast = Some(0.5);
         let raw = toml::to_string(&cfg).unwrap();
         let mut section = String::new();
         let mut missing = Vec::new();
@@ -335,5 +419,31 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "add documentation for new Config keys in cli/template.rs DOCS: {missing:?}");
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn weights_roundtrip_and_are_documented() {
+        let mut cfg = Config::default();
+        cfg.masters = vec![
+            MasterConfig { name: "Light".into(), weight: 300, dir: Some("Light".into()), grow: None },
+            MasterConfig { name: "Bold".into(), weight: 700, dir: None, grow: Some(14.0) },
+        ];
+        cfg.instances = vec![InstanceConfig { name: "Medium".into(), weight: 500 }];
+        cfg.variable.static_instances = false;
+        cfg.synthesis.contrast = Some(0.25);
+        cfg.synthesis.corners = myfonty_core::CornerStyle::Round;
+        let t = render(&cfg).unwrap();
+        assert_eq!(parse(&t), cfg);
+        assert_eq!(t.matches("\n[[masters]]\n").count(), 2);
+        assert_eq!(t.matches("# Style name, e.g. \"Light\"").count(), 1, "documented once: {t}");
+        assert!(t.contains("\n[[instances]]\n") && t.contains("[variable]") && t.contains("[synthesis]"));
+        assert!(!t.contains("# [[masters]]"), "the example is only shown without weights");
+        // default template shows the example and parses to the default config
+        let d = render(&Config::default()).unwrap();
+        assert!(d.contains("# [[masters]]") && d.contains("# [[instances]]") && !d.contains("\nmasters = []"));
+        assert!(d.contains("# Variable-font output;") && d.contains("# Scales the automatic growth"));
+        assert!(d.contains("# contrast = 0.4"));
+        assert_eq!(parse(&d), Config::default());
     }
 }

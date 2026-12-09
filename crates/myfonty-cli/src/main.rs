@@ -63,6 +63,10 @@ fn run(cli: Cli, ui: &Ui) -> Result<(), CliError> {
         Some(Command::Wizard(a)) => cmd::wizard::run(a, ui),
         Some(Command::Info(a)) => cmd::info::run(a, ui),
         Some(Command::Project(a)) => cmd::project::run(a, ui),
+        Some(Command::Package(a)) => cmd::package::run(a, ui),
+        Some(Command::Install(a)) => cmd::install::run(a, ui),
+        Some(Command::Uninstall(a)) => cmd::install::run_uninstall(a, ui),
+        Some(Command::Licenses(a)) => cmd::licenses::run(a),
         Some(Command::Completions { shell }) => cmd::completions::run(shell),
         Some(Command::Man { out }) => cmd::man::run(out, ui),
         None => {

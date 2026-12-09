@@ -1266,6 +1266,7 @@ mod tests {
         };
         Font {
             kerning: Vec::new(),
+            variation: None,
             names: FontNames::default(),
             style: StyleConfig::default(),
             metrics: FontMetrics {

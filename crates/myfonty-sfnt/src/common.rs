@@ -199,7 +199,7 @@ pub struct ResolvedNames {
     pub vendor_id: [u8; 4],
 }
 
-fn sanitize_ps_name(s: &str) -> String {
+pub(crate) fn sanitize_ps_name(s: &str) -> String {
     let cleaned: String = s.chars().filter(|c| c.is_ascii_graphic() && !"[](){}<>/%".contains(*c)).take(63).collect();
     if cleaned.is_empty() { "Font".into() } else { cleaned }
 }
@@ -334,7 +334,7 @@ fn mac_safe(s: &str) -> String {
     s.chars().map(|c| if MacRomanMapping.encode(c).is_some() { c } else { '?' }).collect()
 }
 
-fn build_name(font: &Font, rn: &ResolvedNames) -> Result<Vec<u8>> {
+fn build_name(font: &Font, rn: &ResolvedNames, extra: &[(u16, String)]) -> Result<Vec<u8>> {
     let n = &font.names;
     let mut entries: Vec<(u16, String)> = vec![
         (1, rn.family.clone()),
@@ -367,6 +367,7 @@ fn build_name(font: &Font, rn: &ResolvedNames) -> Result<Vec<u8>> {
     if let Some(s) = &rn.typographic_subfamily {
         entries.push((17, s.clone()));
     }
+    entries.extend(extra.iter().cloned());
 
     let mut records = Vec::with_capacity(entries.len() * 2);
     for (id, s) in &entries {
@@ -683,6 +684,27 @@ pub fn common_tables(font: &Font, flavor: Flavor) -> Result<Vec<Table>> {
 /// `hmtx` left side bearings equal `glyf.xMin` and `head`/`OS/2`/`hhea` extents always enclose
 /// the real glyph data.
 pub fn common_tables_with_bounds(font: &Font, flavor: Flavor, bounds: &[Option<GlyphBounds>]) -> Result<Vec<Table>> {
+    common_tables_extra(font, flavor, bounds, &Extras::default())
+}
+
+/// What the variable-font builder adds to the shared tables.
+#[derive(Default)]
+pub(crate) struct Extras {
+    /// A finished (variable) `GPOS` that replaces the font's static kerning; no legacy `kern`.
+    pub gpos: Option<Vec<u8>>,
+    /// Additional `name` records (IDs 256 and up) for axes and instances.
+    pub names: Vec<(u16, String)>,
+    /// `(ascent, descent)` extents over every master, widening `OS/2.usWinAscent/Descent` so heavier
+    /// weights do not clip on Windows.
+    pub win_extent: Option<(i32, i32)>,
+}
+
+pub(crate) fn common_tables_extra(
+    font: &Font,
+    flavor: Flavor,
+    bounds: &[Option<GlyphBounds>],
+    extras: &Extras,
+) -> Result<Vec<Table>> {
     let m = &font.metrics;
     if font.glyphs.is_empty() {
         return Err(build_err("font has no glyphs"));
@@ -791,8 +813,8 @@ pub fn common_tables_with_bounds(font: &Font, flavor: Flavor, bounds: &[Option<G
 
     // --- GPOS kern (+ legacy kern for TrueType) ---------------------------------------------
     // A pair adjustment looks at two glyphs, so it raises usMaxContext to at least 2.
-    let kerning = build_kerning(font, flavor)?;
-    if kerning.is_some() {
+    let kerning = if extras.gpos.is_some() { None } else { build_kerning(font, flavor)? };
+    if kerning.is_some() || extras.gpos.is_some() {
         max_context = max_context.max(2);
     }
 
@@ -804,10 +826,14 @@ pub fn common_tables_with_bounds(font: &Font, flavor: Flavor, bounds: &[Option<G
     let cp = code_page_bits(&cps);
     let first_char = cps.iter().find(|c| **c <= 0xFFFF).copied().unwrap_or(0).min(0xFFFF) as u16;
     let last_char = cps.last().copied().map_or(0, |c| c.min(0xFFFF)) as u16;
-    let (win_ascent, win_descent) = match extent {
+    let (mut win_ascent, mut win_descent) = match extent {
         Some(b) => ((b.y_max.max(0) as i32).max(ascent), (-(b.y_min.min(0) as i32)).max(descent)),
         None => (ascent, descent),
     };
+    if let Some((a, d)) = extras.win_extent {
+        win_ascent = win_ascent.max(a);
+        win_descent = win_descent.max(d);
+    }
     let mut sel = SelectionFlags::USE_TYPO_METRICS;
     if rn.italic {
         sel |= SelectionFlags::ITALIC;
@@ -867,7 +893,7 @@ pub fn common_tables_with_bounds(font: &Font, flavor: Flavor, bounds: &[Option<G
     let os2 = dump_table(&os2).map_err(|e| build_err(format!("OS/2: {e}")))?;
 
     // --- name -----------------------------------------------------------------------------
-    let name = build_name(font, &rn)?;
+    let name = build_name(font, &rn, &extras.names)?;
 
     // --- post -----------------------------------------------------------------------------
     let mut post = match flavor {
@@ -894,6 +920,9 @@ pub fn common_tables_with_bounds(font: &Font, flavor: Flavor, bounds: &[Option<G
     ];
     if let Some((g, _)) = gsub {
         tables.push((*b"GSUB", g));
+    }
+    if let Some(g) = &extras.gpos {
+        tables.push((*b"GPOS", g.clone()));
     }
     if let Some(k) = kerning {
         tables.push((*b"GPOS", k.gpos));
@@ -1022,6 +1051,7 @@ mod tests {
     fn font_with(names: FontNames, style: StyleConfig) -> Font {
         Font {
             kerning: Vec::new(),
+            variation: None,
             names,
             style,
             metrics: FontMetrics {

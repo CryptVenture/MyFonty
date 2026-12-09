@@ -19,6 +19,9 @@ thing everywhere.
   cross-checked against fontTools and OTS in CI. [Formats](docs/FORMATS.md)
 * **Web-ready:** CSS with ordered `src`, `font-display`, optional `unicode-range`; a specimen page with
   a type tester; a JSON manifest.
+* **Multi-weight families and variable fonts:** add weights by drawing them (one folder per weight) or
+  by synthesizing them from your base drawings; get a variable TTF/WOFF/WOFF2 plus static fonts per weight.
+  [Weights](docs/WEIGHTS.md), [Variable fonts](docs/VARIABLE.md)
 * **Reproducible:** same input and settings give byte-identical files (`--timestamp` /
   `SOURCE_DATE_EPOCH`).
 * **No network, no unsafe code**, MIT licensed.
@@ -70,7 +73,7 @@ adjust **Settings**, press **Build**, and try the font in **Test**. *Save Projec
 - run: myfonty validate dist/*.ttf dist/*.otf
 ```
 
-A complete GitHub Actions workflow is in [docs/USAGE.md](docs/USAGE.md#4-headless-and-ci).
+A complete GitHub Actions workflow is in [docs/USAGE.md](docs/USAGE.md#5-headless-and-ci).
 
 ## Documentation
 
@@ -80,7 +83,7 @@ A complete GitHub Actions workflow is in [docs/USAGE.md](docs/USAGE.md#4-headles
 | [CONFIG](docs/CONFIG.md) | Every `myfonty.toml` option with defaults and an annotated example |
 | [CLI](docs/CLI.md) | Commands, flags, exit codes, JSON output |
 | [TROUBLESHOOTING](docs/TROUBLESHOOTING.md) | Collisions, baselines, mislabelled files, installing fonts, web embedding |
-| [GLYPH-NAMING](docs/GLYPH-NAMING.md), [PLACEMENT](docs/PLACEMENT.md), [FORMATS](docs/FORMATS.md) | How it works |
+| [GLYPH-NAMING](docs/GLYPH-NAMING.md), [PLACEMENT](docs/PLACEMENT.md), [FORMATS](docs/FORMATS.md), [WEIGHTS](docs/WEIGHTS.md), [VARIABLE](docs/VARIABLE.md) | How it works |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Crates, data flow, design rules |
 | [CONTRIBUTING](docs/CONTRIBUTING.md), [SECURITY](docs/SECURITY.md), [RELEASING](docs/RELEASING.md) | Project |
 | [CHANGELOG](docs/CHANGELOG.md), [ROADMAP](docs/ROADMAP.md) | History and plans |

@@ -14,6 +14,55 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 
 ### Added
 
+- Release pipeline and installers (`docs/INSTALLERS.md`, `docs/RELEASING.md`): a tag builds a macOS universal `.dmg`, Windows
+  NSIS (per-user) and MSI installers, Linux `.deb`, `.rpm` and `.AppImage` (GNOME and KDE integration: `.desktop`
+  entry, hicolor icons, `.myfonty` MIME type, AppStream metainfo), static Linux/macOS/Windows CLI archives, CLI-only
+  `.deb`/`.rpm`, `THIRD-PARTY-LICENSES` for both deliverables, `SHA256SUMS`, build-provenance attestations and a draft
+  GitHub release. Optional macOS/Windows signing and notarisation via repository secrets. One-line installers
+  (`packaging/install.sh`, `install.ps1`), Homebrew/winget/Scoop templates and a draft Flatpak manifest in `packaging/`.
+- Distribution package: `[package]` / `--package` write one reproducible zip (fonts, web files, licence,
+  README, checksums); `myfonty package` zips an existing build; `myfonty licenses` lists the licence
+  catalog; the desktop app has a License drop-down, a Distribution package group and a Package now button
+  (docs/PACKAGING.md; diagnostics MF120-MF125).
+
+- Install the built fonts for the current user: `myfonty install`, `myfonty uninstall` and
+  `myfonty build --install`, plus **Install on this Mac / PC / computer** and **Uninstall** in the desktop
+  Build view (`docs/INSTALL.md`). macOS copies to `~/Library/Fonts`; Linux to
+  `$XDG_DATA_HOME/fonts/MyFonty/<Family>/` and runs `fc-cache`; Windows copies to
+  `%LOCALAPPDATA%\Microsoft\Windows\Fonts` and registers the font under `HKCU` (no administrator rights anywhere).
+  One file per style (TTF by default, `--format otf`), static instances by default, `--variable` for the variable
+  font. An installed copy is never replaced without confirmation (`--yes` / a dialog); identical fonts report
+  "already up to date". Fonts are validated first, copied atomically, and an install record makes uninstall remove
+  only what was installed. New diagnostics `MF130` to `MF138`; `myfonty-core` exports `install`, `uninstall`,
+  `install_status` and the `Platform` trait. New dependency: `windows-sys` (Windows only).
+- Multi-weight families and variable fonts (`docs/WEIGHTS.md`, `docs/VARIABLE.md`): `[[masters]]` (extra
+  weights, drawn in a folder of SVGs with the same file names as the base, or synthesized from the base),
+  `[[instances]]` (named weights between the masters), `[variable]` (`enabled`, `static_instances`) and
+  `[synthesis]` (`strength`, `contrast`, `corners`, `miter_limit`, `keep_heights`, `respace`); see
+  `docs/CONFIG.md`. `input.dir` is the base master at `style.weight`. A project without masters builds
+  exactly as before. `format_version` stays `1` (the keys are optional; older MyFonty versions reject files
+  that use them as unknown keys, and a saved default project now contains `masters = []`,
+  `instances = []`, `[variable]` and `[synthesis]`).
+- Build output for masters: the variable TrueType font `<Family>-VF.ttf` (+ `.woff` / `.woff2`) and one static
+  font per weight `<Family>-<Instance>.<ext>` in every selected format, built in parallel; `output.basename`
+  becomes the prefix. Info diagnostics `MF080` (no variable EOT), `MF081` (OTF is static instances only),
+  `MF082` (SVG fonts cannot be variable); weight-folder problems are `MF070`-`MF079`. Master folders are
+  resolved and saved relative to the project file like `input.dir`, and are protected from being
+  overwritten like it.
+- CSS and specimen for weights: a variable `@font-face` with a `font-weight: min max` range (`tech(variations)`
+  and `-variations` format hints), static faces inside `@supports not (font-variation-settings: normal)`, a
+  utility class per instance, and a specimen with a weight slider and named-weight buttons. The manifest has
+  `axes`, `weights` and per-artifact `instance` / `variable` / `weight`.
+- CLI: `--master NAME:WEIGHT[:DIR]`, `--instance NAME:WEIGHT`, `--no-variable`, `--no-static-instances`,
+  `--synth-strength`, `--synth-contrast`, `--synth-corners`, `--synth-miter-limit`, `--no-keep-heights`,
+  `--no-respace`; the wizard asks "Add more weights?"; `scan`, `info` and `project show` summarise weights;
+  the build lists the variable font first, then the instances.
+- Core: `preview_weight(cfg, weight)` (glyph outlines at any weight), `scan_weights(cfg)`,
+  `validate_weights(cfg)`; `Artifact` gained optional `instance`, `variable`, `weight`; `BuildReport` and
+  `Preview` gained `weights` (all JSON changes are additive).
+- Desktop: a Weights settings section, a weight scrubber in the glyph pane, per-master glyph coverage, the
+  variable font and instances grouped in the Build view, and a weight slider in the tester.
+
 - `ignore = ["MF051"]` / `--allow MF051` silences chosen info and warning diagnostics, so `--strict` can stay on
   for real problems while a project opts out of specific findings (errors can never be silenced). The desktop
   app has an Ignored diagnostics setting and an Ignore button on each metadata finding.

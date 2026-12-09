@@ -19,6 +19,16 @@
 //! | MF101 | a `GPOS` / `kern` glyph id is >= `maxp.numGlyphs` |
 //! | MF102 | `GPOS` coverage / class definition / class matrix malformed |
 //! | MF103 | legacy `kern` table malformed (length, ordering, search fields) |
+//! | MF110 | `fvar` malformed, or variation tables disagree about the axes (see `validate_var`) |
+//! | MF111 | `fvar` instance: coordinate outside the axis range, or a missing name ID |
+//! | MF112 | `STAT` malformed, or it names an axis / name ID that does not exist |
+//! | MF113 | `avar` malformed (segment map count, ordering, fixed points) |
+//! | MF114 | `gvar` header: glyph count, axis count, shared tuples, offsets |
+//! | MF115 | `gvar` glyph data: tuples do not decode, or point counts differ from `glyf` + 4 phantom points |
+//! | MF116 | `HVAR` / `MVAR` malformed, or an index points at a missing delta set |
+//! | MF117 | `GDEF` `ItemVariationStore` malformed |
+//! | MF118 | a `GPOS` `VariationIndex` device table references a missing delta set / `GDEF` store |
+//! | MF119 | variable font consistency (outlines that cannot vary, `OS/2` weight vs `fvar` default) |
 
 use kurbo::{BezPath, Shape};
 use myfonty_model::Diagnostic;
@@ -43,13 +53,13 @@ enum Kind {
     Cff,
 }
 
-struct Report(Vec<Diagnostic>);
+pub(crate) struct Report(pub(crate) Vec<Diagnostic>);
 
 impl Report {
-    fn err(&mut self, code: &str, msg: impl Into<String>) {
+    pub(crate) fn err(&mut self, code: &str, msg: impl Into<String>) {
         self.0.push(Diagnostic::error(code, msg));
     }
-    fn warn(&mut self, code: &str, msg: impl Into<String>) {
+    pub(crate) fn warn(&mut self, code: &str, msg: impl Into<String>) {
         self.0.push(Diagnostic::warning(code, msg));
     }
 }
@@ -106,6 +116,7 @@ pub fn validate(sfnt: &[u8]) -> Vec<Diagnostic> {
         check_cmap(&font, n, &mut r);
         check_post(&font, n, &mut r);
         check_kerning(&font, n, &mut r);
+        crate::validate_var::check_variable(&font, kind == Kind::TrueType, n, &mut r);
         if let Some(h) = &head {
             check_glyphs(&font, kind, n, h, &mut r);
         }

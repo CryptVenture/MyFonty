@@ -61,6 +61,7 @@ pub fn kern_font(pairs: Vec<KernPair>) -> Font {
         glyphs,
         timestamp: 0,
         kerning: pairs,
+        variation: None,
     }
 }
 

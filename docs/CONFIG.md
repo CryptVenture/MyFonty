@@ -14,7 +14,7 @@ Rules that apply to the whole file:
 * **Every key is optional.** Missing keys take the default listed below, so the smallest valid file
   is an empty file.
 * **Unknown keys are errors** (typos such as `famliy` are rejected with exit code 2, never ignored).
-* **Relative paths** (`input.dir`, `output.dir`) are resolved against the folder that contains the
+* **Relative paths** (`input.dir`, `output.dir`, `masters[].dir`) are resolved against the folder that contains the
   `myfonty.toml`, not against the working directory. Paths given on the command line are relative to
   the working directory.
 * **Precedence:** built-in default, then `myfonty.toml`, then command-line flags.
@@ -25,7 +25,7 @@ Rules that apply to the whole file:
   baseline at 0). "SVG units" are the user units of each file's `viewBox`.
 
 Contents: [top level](#top-level) · [`[input]`](#input) · [`[input.limits]`](#inputlimits) · [`[names]`](#names) · [`[style]`](#style) ·
-[`[metrics]`](#metrics) · [`[spacing]`](#spacing) · [`[[kerning]]`](#kerning-manual-pairs) · [`[features]`](#features) · [`[output]`](#output) · [`[web]`](#web) ·
+[`[metrics]`](#metrics) · [`[spacing]`](#spacing) · [`[[kerning]]`](#kerning-manual-pairs) · [`[features]`](#features) · [`[[masters]]`](#masters-extra-weights) · [`[[instances]]`](#instances-named-weights) · [`[variable]`](#variable) · [`[synthesis]`](#synthesis) · [`[output]`](#output) · [`[web]`](#web) ·
 [`[glyphs]`](#glyphs-per-glyph-overrides) · [full example](#full-annotated-example)
 
 ## Top level
@@ -261,6 +261,112 @@ ligatures = true
 alternates = true
 ```
 
+## `[[masters]]` (extra weights)
+
+A normal project is one style: the folder in `input.dir` at the weight `style.weight`. That folder is the
+**base master**. Each `[[masters]]` entry adds another weight to the same family. Without any
+`[[masters]]` MyFonty behaves exactly as before and none of the keys below matter. How the weights are
+drawn, synthesized and interpolated is explained in [WEIGHTS.md](WEIGHTS.md); the variable font that comes
+out of them in [VARIABLE.md](VARIABLE.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | string | *(required)* | Style name, e.g. `"Light"`, `"Bold"`. Used for the instance, the static file name (`<Family>-<name>.ttf`) and the CSS class. Must be plain: not empty, at most 64 characters, no `/`, `\`, `..` or control characters, at least one letter or digit. |
+| `weight` | integer | `400` | Position on the weight axis, 1 to 1000 (400 regular, 700 bold). |
+| `dir` | path, optional | *(none)* | Folder of SVGs you drew for this weight, with the **same file names** as the base folder. Relative paths resolve against the project file like `input.dir`. Without `dir` the weight is **synthesized** from the base. |
+| `grow` | float, optional | automatic | Synthesized masters only: stem growth in font units per side, replacing the automatic value (negative = lighter). Within +-`units_per_em`. Setting it together with `dir` is an error. |
+
+```toml
+[style]
+weight = 400                  # the base folder (input.dir) is the Regular
+
+[[masters]]
+name = "Light"
+weight = 300
+dir = "Light"                 # drawn by you
+
+[[masters]]
+name = "Bold"
+weight = 700                  # no dir: synthesized from the Regular
+```
+
+Rules (a violation is a configuration error, exit code 2, and nothing is written):
+
+* Weights are 1 to 1000 and **unique across the base and all masters**.
+* Names are unique, also as file names and ignoring case (`Semi Bold` and `SemiBold` collide), and
+  different from the base style name (`names.subfamily`, or Regular / Bold ... derived from `style`).
+* Two masters (or a master and `input.dir`) cannot use the same folder.
+* Each master has either a `dir` or a `grow`, not both.
+* CLI: `--master NAME:WEIGHT[:DIR]` (repeatable). See [CLI.md](CLI.md#weights).
+
+## `[[instances]]` (named weights)
+
+Extra named points on the weight axis, between the masters. Every master (including the base) is already
+a named instance; add entries here for weights such as "Medium" that have no master of their own.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | string | *(required)* | Style name, same rules as a master name. |
+| `weight` | integer | `400` | 1 to 1000, **inside the range of the masters** (between the lightest and the heaviest weight). |
+
+```toml
+[[instances]]
+name = "Medium"
+weight = 500
+```
+
+An instance must not repeat the weight of a master or of another instance (the style already exists),
+and `[[instances]]` without any `[[masters]]` is an error. CLI: `--instance NAME:WEIGHT` (repeatable).
+
+## `[variable]`
+
+What to build when there are masters.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `true` | Write the variable font `<Family>-VF.ttf` (and `.woff` / `.woff2` of it when those formats are selected). CLI: `--no-variable`. |
+| `static_instances` | bool | `true` | Also write one static font per instance (every master and every `[[instances]]` entry) in **every selected format**. CLI: `--no-static-instances`. |
+
+Both off with masters present is an error (nothing would be built). If only the variable font is wanted,
+`output.formats` must include `ttf`, `woff` or `woff2`.
+
+Output names: the variable font is `<Family>-VF.<ext>`; a static instance is `<Family>-<Instance>.<ext>`
+(`HandDrawn-Light.woff2`). `output.basename`, when set, replaces `<Family>` as the prefix
+(`<basename>-VF.ttf`, `<basename>-Light.ttf`), as do the CSS (`<prefix>.css`) and specimen
+(`<prefix>-specimen.html`) names. Two files that would get the same name (ignoring case) are an error.
+The variable font is delivered as TTF, WOFF and WOFF2 only; for the other formats a build prints an
+info diagnostic and still writes the static instances:
+
+| Code | Meaning |
+|---|---|
+| `MF080` | `eot` selected: no variable `.eot` (the format predates variable fonts). |
+| `MF081` | `otf` selected: OpenType/CFF output is static instances only (no variable CFF2 writer). |
+| `MF082` | `svg` selected: SVG fonts cannot be variable. |
+
+Problems with the weight folders themselves (a missing glyph in a master, an outline that cannot be
+matched to the base, an unreadable folder) are reported by the importer as `MF070`-`MF079`; see
+[WEIGHTS.md](WEIGHTS.md).
+
+## `[synthesis]`
+
+How masters **without** a `dir` are made from the base. Ignored for drawn masters.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `strength` | float | `1.0` | Scales the automatic growth (1.0 = calibrated so stems change by the weight difference). 0.1 to 4. CLI: `--synth-strength`. |
+| `contrast` | float, optional | measured | How much less horizontal strokes change than vertical ones: 0 = equal, 1 = horizontals unchanged. Omit it to measure the base (crossbar of `H` against its stem). 0 to 1. CLI: `--synth-contrast`. |
+| `corners` | `"miter"` \| `"round"` \| `"bevel"` | `"miter"` | How corners of a grown outline are finished: sharp up to `miter_limit`, rounded, or cut. CLI: `--synth-corners`. |
+| `miter_limit` | float | `4.0` | Miter limit for `corners = "miter"` (ratio, 1 to 20). CLI: `--synth-miter-limit`. |
+| `keep_heights` | bool | `true` | Keep baseline, x-height and cap height where they are instead of letting heavier weights grow taller. CLI: `--no-keep-heights`. |
+| `respace` | bool | `true` | Recompute optical side bearings and kerning for each synthesized weight. CLI: `--no-respace`. |
+
+```toml
+[synthesis]
+strength = 1.2
+corners = "round"      # friendly shapes
+# contrast = 0.4
+```
+
 ## `[output]`
 
 | Key | Type | Default | Meaning |
@@ -270,6 +376,10 @@ alternates = true
 | `formats` | list of strings | `["ttf", "otf", "woff", "woff2"]` | Any of `"ttf"`, `"otf"`, `"woff"`, `"woff2"`, `"eot"`, `"svg"`. WOFF, WOFF2 and EOT are wrapped TrueType fonts, so they are built from the same data; asking for only `woff2` still writes only the `.woff2`. CLI: `-f ttf,woff2` or `-f all`. |
 | `timestamp` | integer, optional | `SOURCE_DATE_EPOCH`, else now | Unix seconds written into `head.created` / `head.modified`. With a fixed value (or the `SOURCE_DATE_EPOCH` environment variable) the same input always produces byte-identical files. CLI: `--timestamp`. |
 | `bump_version` | `"none"` \| `"patch"` \| `"minor"` \| `"major"` | `"none"` | After a **successful** build the front end raises `names.version` (`1.234`: patch `1.235`, minor `1.240`, major `2.000`) and saves it to the project file. `build()` itself never writes files. CLI: `--bump-version`; desktop: *After a successful build, increase the version*. See [PROJECT-FILE.md](PROJECT-FILE.md#version-bump). |
+
+With [`[[masters]]`](#masters-extra-weights) the file names change: `<basename>-VF.ttf` and one
+`<basename>-<Instance>.<ext>` per weight (see [`[variable]`](#variable)); a project without masters is
+unchanged.
 
 Besides the fonts, a build writes `<basename>.css` and `<basename>-specimen.html` (see `[web]`) and
 `myfonty.json`, a manifest with the file list, sizes, hashes and the glyph map.
@@ -299,6 +409,22 @@ specimen = false
 font_display = "swap"
 url_prefix = "/assets/fonts/"
 unicode_range = true
+```
+
+## `[package]`
+
+A zip of the build with licence, README and checksums (see [PACKAGING.md](PACKAGING.md)). Relative
+`license_file` / `extra` paths are resolved against the project file.
+
+```toml
+[package]
+enabled = false      # --package / --no-package
+name = "Family-1.000"   # omitted = <family>-<version>
+license = "auto"     # auto | ofl | apache2 | mit | cc0 | none  (--package-license)
+license_file = "my-license.txt"   # used instead of the built-in text (--package-license-file)
+readme = true
+checksums = true
+extra = ["FONTLOG.txt"]  # at most 20 files, 5 MiB each (--package-extra)
 ```
 
 ## `[glyphs]` (per-glyph overrides)
@@ -433,6 +559,29 @@ font_display = "swap"
 url_prefix = ""
 unicode_range = false
 
+# Extra weights (omit all of this for a single-style font). input.dir is the base master at style.weight.
+# [[masters]]
+# name = "Light"
+# weight = 300
+# dir = "Light"            # folder of SVGs you drew; leave out to synthesize from the base
+# [[masters]]
+# name = "Bold"
+# weight = 700
+# grow = 14.0              # synthesized only: stem growth per side in font units (default: automatic)
+# [[instances]]
+# name = "Medium"
+# weight = 500
+# [variable]
+# enabled = true           # <Family>-VF.ttf / .woff / .woff2
+# static_instances = true  # <Family>-<Instance>.<format> for every master and instance
+# [synthesis]
+# strength = 1.0           # 0.1 .. 4
+# contrast = 0.4           # 0 .. 1, omit to measure the base
+# corners = "miter"        # miter | round | bevel
+# miter_limit = 4.0        # 1 .. 20
+# keep_heights = true
+# respace = true
+
 # Per-glyph overrides, keyed by file stem.
 [glyphs."U+0067"]         # g.svg exported with a tight viewBox: hang it 24 units below the baseline
 bottom = -24.0
@@ -460,4 +609,5 @@ rsb = 20
 * [USAGE.md](USAGE.md) - quick start and CI examples
 * [CLI.md](CLI.md) - every command-line flag
 * [GLYPH-NAMING.md](GLYPH-NAMING.md), [PLACEMENT.md](PLACEMENT.md), [SPACING.md](SPACING.md) - what the settings act on
+* [WEIGHTS.md](WEIGHTS.md), [VARIABLE.md](VARIABLE.md) - drawn and synthesized weights, the variable font
 * [TROUBLESHOOTING.md](TROUBLESHOOTING.md) - when the result is not what you expected

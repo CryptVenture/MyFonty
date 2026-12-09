@@ -4,7 +4,7 @@
 //! * The format is chosen by extension: `.json` and `.myfonty` are JSON, anything else is TOML.
 //! * Files are parsed into a generic value first, migrated to [`CURRENT_FORMAT_VERSION`] when
 //!   older, refused when newer, and only then turned into a [`Config`].
-//! * Relative `input.dir` / `output.dir` are resolved against the file's folder on load; on save,
+//! * Relative `input.dir` / `output.dir` / `masters[].dir` / `package.license_file` / `package.extra` are resolved against the file's folder on load; on save,
 //!   paths inside that folder are written relative again, so a project folder can be moved.
 //! * Saving is atomic (temporary file in the same folder, then rename).
 
@@ -163,6 +163,12 @@ fn resolve_paths(cfg: &mut Config, base: &Path) {
     for p in [&mut cfg.input.dir, &mut cfg.output.dir] {
         *p = resolve_one(p, base);
     }
+    for dir in cfg.masters.iter_mut().filter_map(|m| m.dir.as_mut()) {
+        *dir = resolve_one(dir, base);
+    }
+    for f in cfg.package.license_file.iter_mut().chain(cfg.package.extra.iter_mut()) {
+        *f = resolve_one(f, base);
+    }
 }
 
 fn resolve_one(p: &Path, base: &Path) -> PathBuf {
@@ -233,6 +239,12 @@ pub fn config_for_project_file(cfg: &Config, path: &Path) -> Config {
     c.generator = Some(generator());
     c.input.dir = relativize(&c.input.dir, base);
     c.output.dir = relativize(&c.output.dir, base);
+    for dir in c.masters.iter_mut().filter_map(|m| m.dir.as_mut()) {
+        *dir = relativize(dir, base);
+    }
+    for f in c.package.license_file.iter_mut().chain(c.package.extra.iter_mut()) {
+        *f = relativize(f, base);
+    }
     c
 }
 
@@ -406,7 +418,9 @@ fn set_toml_names_version(text: &str, new_version: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use myfonty_model::{BumpKind, Format, GlyphOverride, ScaleMode};
+    use myfonty_model::{
+        BumpKind, CornerStyle, Format, GlyphOverride, InstanceConfig, MasterConfig, ScaleMode, SynthConfig,
+    };
     use tempfile::TempDir;
 
     fn dir() -> TempDir {
@@ -438,6 +452,14 @@ mod tests {
             GlyphOverride { ignore: true, unicode: Some("U+E000".into()), ..Default::default() },
         );
         c.strict = true;
+        c.masters = vec![
+            MasterConfig { name: "Light".into(), weight: 300, dir: Some(base.join("light")), grow: None },
+            MasterConfig { name: "Heavy".into(), weight: 800, dir: None, grow: Some(12.5) },
+        ];
+        c.instances = vec![InstanceConfig { name: "Medium".into(), weight: 500 }];
+        c.variable.static_instances = false;
+        c.synthesis =
+            SynthConfig { strength: 1.5, contrast: Some(0.4), corners: CornerStyle::Round, ..Default::default() };
         c
     }
 

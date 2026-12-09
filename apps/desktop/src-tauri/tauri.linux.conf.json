@@ -1,0 +1,40 @@
+{
+  "productName": "myfonty-desktop",
+  "bundle": {
+    "linux": {
+      "deb": {
+        "section": "graphics",
+        "priority": "optional",
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0"],
+        "recommends": ["myfonty"],
+        "desktopTemplate": "../../../packaging/linux/myfonty.desktop.hbs",
+        "files": {
+          "/usr/share/doc/myfonty-desktop/LICENSE": "resources/LICENSE",
+          "/usr/share/doc/myfonty-desktop/THIRD-PARTY-LICENSES.txt": "resources/THIRD-PARTY-LICENSES.txt",
+          "/usr/share/metainfo/dev.myfonty.app.metainfo.xml": "resources/dev.myfonty.app.metainfo.xml",
+          "/usr/share/mime/packages/dev.myfonty.app.xml": "resources/dev.myfonty.app.xml"
+        }
+      },
+      "rpm": {
+        "depends": ["webkit2gtk4.1", "gtk3"],
+        "recommends": ["myfonty"],
+        "desktopTemplate": "../../../packaging/linux/myfonty.desktop.hbs",
+        "files": {
+          "/usr/share/doc/myfonty-desktop/LICENSE": "resources/LICENSE",
+          "/usr/share/doc/myfonty-desktop/THIRD-PARTY-LICENSES.txt": "resources/THIRD-PARTY-LICENSES.txt",
+          "/usr/share/metainfo/dev.myfonty.app.metainfo.xml": "resources/dev.myfonty.app.metainfo.xml",
+          "/usr/share/mime/packages/dev.myfonty.app.xml": "resources/dev.myfonty.app.xml"
+        }
+      },
+      "appimage": {
+        "bundleMediaFramework": false,
+        "files": {
+          "/usr/share/metainfo/dev.myfonty.app.metainfo.xml": "resources/dev.myfonty.app.metainfo.xml",
+          "/usr/share/mime/packages/dev.myfonty.app.xml": "resources/dev.myfonty.app.xml",
+          "/usr/share/doc/myfonty-desktop/LICENSE": "resources/LICENSE",
+          "/usr/share/doc/myfonty-desktop/THIRD-PARTY-LICENSES.txt": "resources/THIRD-PARTY-LICENSES.txt"
+        }
+      }
+    }
+  }
+}

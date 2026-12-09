@@ -110,31 +110,40 @@ fn ellipse_path(w: f32, h: f32, inset: f32) -> String {
     format!("M{x0} {cy}A{rx} {ry} 0 1 1 {x1} {cy}A{rx} {ry} 0 1 1 {x0} {cy}Z", x0 = cx - rx, x1 = cx + rx)
 }
 
-/// SVG element(s) for a shape whose top-left ink corner is at (0, 0).
-fn shape_markup(sp: Spec) -> String {
+/// SVG element(s) for a shape whose top-left ink corner is at (0, 0). `level` is the drawn weight: -1 (light) .. 0 (regular) .. +1 (bold) and
+/// changes only coordinates, never the contour or segment structure, so the drawings of one glyph
+/// at different levels are compatible masters.
+fn shape_markup_at(sp: Spec, level: f32) -> String {
     match sp.kind {
         Kind::Rect => format!("<path d=\"M0 0H{w}V{h}H0Z\"/>", w = sp.w, h = sp.h),
         Kind::Ellipse => format!("<path d=\"{}\"/>", ellipse_path(sp.w, sp.h, 0.0)),
         Kind::Ring => format!(
             "<path fill-rule=\"evenodd\" d=\"{}{}\"/>",
             ellipse_path(sp.w, sp.h, 0.0),
-            ellipse_path(sp.w, sp.h, sp.w.min(sp.h) * 0.22)
+            ellipse_path(sp.w, sp.h, sp.w.min(sp.h) * (0.22 + 0.08 * level))
         ),
         Kind::Triangle => {
             format!("<path d=\"M0 {h}L{m} 0L{w} {h}Z\"/>", w = sp.w, h = sp.h, m = sp.w / 2.0)
         }
         // 28x28 ink: stroke width 8, butt caps, arms of length 28 and 28 crossing in the middle.
-        Kind::Plus => {
-            "<path fill=\"none\" stroke=\"#000\" stroke-width=\"8\" stroke-linecap=\"butt\" d=\"M0 14H28M14 0V28\"/>"
-                .to_string()
-        }
+        Kind::Plus => format!(
+            "<path fill=\"none\" stroke=\"#000\" stroke-width=\"{}\" stroke-linecap=\"butt\" d=\"M0 14H28M14 0V28\"/>",
+            8.0 + 4.0 * level
+        ),
     }
 }
 
 /// Complete SVG document for a glyph in the given layout. `px_attrs` adds `width`/`height`
 /// attributes in a different unit scale than the viewBox (which a correct importer ignores).
 pub fn svg_for(sp: Spec, layout: Layout, px_attrs: bool) -> String {
-    let body = shape_markup(sp);
+    svg_for_weight(sp, layout, px_attrs, 0.0)
+}
+
+/// [`svg_for`] drawn at weight `level` (-1 light .. 0 regular .. +1 bold): stems and counters change,
+/// the height (and so the scale and the baseline) does not.
+pub fn svg_for_weight(sp: Spec, layout: Layout, px_attrs: bool, level: f32) -> String {
+    let sp = Spec { w: sp.w + 6.0 * level * if matches!(sp.kind, Kind::Plus) { 0.0 } else { 1.0 }, ..sp };
+    let body = shape_markup_at(sp, level);
     match layout {
         Layout::Tight => {
             let size = if px_attrs {
@@ -223,6 +232,26 @@ pub fn write_extras(dir: &Path, layout: Layout) {
     for (stem, sp) in [(LIGATURE_STEM, lig), (ALTERNATE_STEM, alt), (UNMAPPABLE_STEM, logo), (SS01_STEM, ss01)] {
         fs::write(dir.join(format!("{stem}.svg")), svg_for(sp, layout, false)).expect("write extra svg");
     }
+}
+
+/// Characters of the small multi-weight fixture families.
+pub fn weight_chars() -> Vec<char> {
+    "HEOIMxzonlhgpf1.-+".chars().collect()
+}
+
+/// Write `chars` (and the ligature `f_i`) drawn at weight `level` (-1 light .. +1 bold) into `dir`,
+/// framed on the shared artboard so every weight shares one baseline. The folder of one weight and
+/// the folder of another have the same file names and compatible contours.
+pub fn write_weight_set(dir: &Path, chars: &[char], level: f32) {
+    fs::create_dir_all(dir).expect("create fixture dir");
+    for &ch in chars {
+        let spec = spec_for(ch).unwrap_or_else(|| panic!("no spec for {ch:?}"));
+        fs::write(dir.join(format!("{}.svg", stem_for(ch))), svg_for_weight(spec, Layout::Frame, false, level))
+            .expect("write svg");
+    }
+    let lig = Spec { kind: Kind::Rect, w: 52.0, h: 64.0, below: 0.0 };
+    fs::write(dir.join(format!("{LIGATURE_STEM}.svg")), svg_for_weight(lig, Layout::Frame, false, level))
+        .expect("write ligature");
 }
 
 /// Characters of the committed `tests/fixtures/mini` set (<= 40 files in total with extras).

@@ -136,14 +136,38 @@ lsb = 30
 }
 ```
 
+A multi-weight project adds the optional `[[masters]]`, `[[instances]]`, `[variable]` and `[synthesis]`
+keys (see [CONFIG.md](CONFIG.md#masters-extra-weights)); in JSON they are the arrays `"masters"` and
+`"instances"` and the objects `"variable"` and `"synthesis"`:
+
+```toml
+[[masters]]
+name = "Light"
+weight = 300
+dir = "Light"          # relative to this file, like input.dir
+
+[[masters]]
+name = "Bold"
+weight = 700           # no dir: synthesized
+
+[variable]
+enabled = true
+static_instances = true
+```
+
+These keys are optional and **`format_version` stays `1`**: a project without masters is read and built as
+before. Because they are new keys, an older MyFonty (which rejects unknown keys) cannot open a project that
+uses them. A saved file always contains the whole configuration, so even a single-style project written by
+this version contains `masters = []`, `instances = []`, `[variable]` and `[synthesis]` with their defaults.
+
 The full key list is in [CONFIG.md](CONFIG.md). `tests/fixtures/mini/` contains `myfonty.toml` and
 `myfonty.json` that a test proves load to the same configuration.
 
 ## Relative paths
 
-* On **load**, a relative `input.dir` / `output.dir` is resolved against the folder that contains the
+* On **load**, a relative `input.dir` / `output.dir` / `masters[].dir` is resolved against the folder that contains the
   project file (not the working directory). Command-line paths are relative to the working directory.
-* On **save**, `input.dir` and `output.dir` that live **inside** the project's folder are written
+* On **save**, `input.dir`, `output.dir` and every `masters[].dir` that live **inside** the project's folder are written
   relative (`"svgs"`, `"out/fonts"`, `"."` for the folder itself) with `/` separators, so the whole
   folder can be moved, zipped or committed. Paths outside the folder stay absolute.
 * **Windows-style paths** are accepted everywhere: `dir = "..\\glyphs\\caps"` (TOML) or
@@ -183,6 +207,10 @@ It never changes anything and never fails a build by itself.
 | `MF057` | warning | `names.postscript_name` contains characters PostScript forbids (space, non-ASCII, `[](){}<>/%`) or is longer than 63; the build cleans it up. Only an explicit name is checked. |
 | `MF058` | info | `names.family` or `names.subfamily` is longer than 31 characters; older Windows programs truncate such names. |
 | `MF059` | warning | `output.bump_version` is set but `names.version` is not `Major.Minor`, so it cannot be bumped. |
+
+The licence fields (`names.license`, `names.license_url`) can be filled from the standard licence
+catalog: in the desktop app with the License drop-down, on the command line from `myfonty licenses`. The
+`MF052` review clears once either field has text. See [PACKAGING.md](PACKAGING.md#licence).
 
 ## Version bump
 

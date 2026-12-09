@@ -305,3 +305,13 @@ recompile that must reproduce our `head`/`hhea`/`maxp` numbers) when it is insta
 | MF101 | Error | a `GPOS` coverage/class/pair glyph id, or a legacy `kern` glyph id, is >= `maxp.numGlyphs` |
 | MF102 | Error | `GPOS` coverage not strictly ascending / count mismatch, ClassDef unsorted or class >= class count, class matrix truncated, PairSet unsorted |
 | MF103 | Error | legacy `kern`: bad version/length, pairs not sorted by `(left, right)`, wrong `searchRange/entrySelector/rangeShift` |
+| MF110 | Error | variation tables present without `fvar`; `fvar` does not parse / has no axes / `min <= default <= max` violated / duplicate tag; axis count of `gvar`, `avar`, a store region list disagrees with `fvar` (variable fonts, see [VARIABLE.md](VARIABLE.md)) |
+| MF111 | Error | `fvar` instance: coordinate outside the axis range, wrong coordinate count, subfamily / PostScript / axis name ID missing from `name` |
+| MF112 | Error/Warning | `STAT` does not parse, a design axis or axis value names a missing name ID or axis index, bad `elidedFallbackNameID`; an `fvar` axis without a STAT design axis (Warning) |
+| MF113 | Error/Warning | `avar` axis-map count, ordering or segment shape wrong; missing -1/0/1 fixed points (Warning) |
+| MF114 | Error | `gvar` axis count or glyph count (!= `maxp.numGlyphs`), shared tuples, glyph data offsets |
+| MF115 | Error | `gvar` glyph data: tuples do not decode, point numbers unsorted or >= glyph points + 4 phantom points, dense tuple with the wrong delta count, bad region order |
+| MF116 | Error | `HVAR` / `MVAR` do not parse, store malformed, or a mapping / value record points at a missing delta set |
+| MF117 | Error | `GDEF` `ItemVariationStore` malformed (regions, region indexes, delta rows) |
+| MF118 | Error | `GPOS` `VariationIndex` device tables reference a missing delta set, or `GDEF` has no store |
+| MF119 | Warning | variable-font consistency: `fvar` without `gvar`, CFF-flavoured `fvar`, `OS/2.usWeightClass` != `wght` default |

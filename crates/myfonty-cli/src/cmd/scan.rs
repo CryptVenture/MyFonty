@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use myfonty_core::{Diagnostic, Mapping, ScanEntry, ScanResult};
+use myfonty_core::{Diagnostic, Mapping, MasterScan, ScanEntry, ScanResult};
 use serde::Serialize;
 
 use super::{print_json, print_out};
@@ -51,6 +51,9 @@ pub struct EntryJson {
 pub struct ScanJson<'a> {
     pub entries: Vec<EntryJson>,
     pub diagnostics: &'a [Diagnostic],
+    /// The weight folders of a multi-weight project (absent for single-style projects).
+    #[serde(skip_serializing_if = "<[MasterScan]>::is_empty")]
+    pub weights: &'a [MasterScan],
 }
 
 fn entry_json(e: &ScanEntry) -> EntryJson {
@@ -62,8 +65,38 @@ fn entry_json(e: &ScanEntry) -> EntryJson {
     }
 }
 
-pub fn to_json(r: &ScanResult) -> ScanJson<'_> {
-    ScanJson { entries: r.entries.iter().map(entry_json).collect(), diagnostics: &r.diagnostics }
+pub fn to_json<'a>(r: &'a ScanResult, weights: &'a [MasterScan]) -> ScanJson<'a> {
+    ScanJson { entries: r.entries.iter().map(entry_json).collect(), diagnostics: &r.diagnostics, weights }
+}
+
+/// Table of the weight folders: how many glyph files each has and which base glyphs it lacks.
+pub fn weights_table(weights: &[MasterScan]) -> String {
+    let mut s = String::from("\nWEIGHT FOLDERS\n");
+    let w = weights.iter().map(|m| m.name.chars().count()).max().unwrap_or(0).max(4);
+    for m in weights {
+        let source = if m.base {
+            "base".to_string()
+        } else if m.synthetic {
+            "synthesized from the base".to_string()
+        } else {
+            let mut t = format!("{} file(s)", m.files);
+            if !m.missing.is_empty() {
+                let shown: Vec<&str> = m.missing.iter().take(8).map(String::as_str).collect();
+                let more = m.missing.len().saturating_sub(shown.len());
+                t.push_str(&format!(", missing {}: {}", m.missing.len(), shown.join(" ")));
+                if more > 0 {
+                    t.push_str(&format!(" (+{more} more)"));
+                }
+            }
+            if !m.extra.is_empty() {
+                t.push_str(&format!(", {} not in the base (ignored)", m.extra.len()));
+            }
+            t
+        };
+        let dir = m.dir.as_ref().map(|d| format!("  {}", d.display())).unwrap_or_default();
+        let _ = writeln!(s, "{:<w$}  {:>4}  {source}{dir}", m.name, m.weight);
+    }
+    s
 }
 
 fn ucode(c: char) -> String {
@@ -120,12 +153,19 @@ pub fn table(r: &ScanResult, root: &Path) -> String {
 pub fn run(args: ScanArgs, ui: &Ui) -> Result<(), CliError> {
     let Resolved { config, .. } = overrides::resolve(args.dir.as_deref(), args.config.as_deref(), &args.cfg)?;
     let result = myfonty_core::scan(&config)?;
+    let weights = myfonty_core::scan_weights(&config)?;
     if args.json {
-        print_json(&to_json(&result))?;
+        print_json(&to_json(&result, &weights))?;
     } else {
         print_out(&table(&result, &config.input.dir))?;
+        if !weights.is_empty() {
+            print_out(&weights_table(&weights))?;
+        }
     }
     ui.diagnostics_strict(&result.diagnostics, config.strict);
+    for m in &weights {
+        ui.diagnostics_strict(&m.diagnostics, config.strict);
+    }
     let unmapped = result.entries.iter().filter(|e| is_unmapped(&e.mapping)).count();
     let ligatures = result.entries.iter().filter(|e| matches!(e.mapping, Mapping::Ligature(_))).count();
     ui.log(format!(
@@ -191,12 +231,60 @@ mod tests {
     #[test]
     fn json_schema() {
         let r = sample();
-        let v = serde_json::to_value(to_json(&r)).unwrap();
+        let v = serde_json::to_value(to_json(&r, &[])).unwrap();
+        assert!(v.get("weights").is_none());
         assert_eq!(v["entries"][0]["mapping"], serde_json::json!({"kind":"codepoint","codepoint":65,"text":"A"}));
         assert_eq!(v["entries"][1]["mapping"]["kind"], "ligature");
         assert_eq!(v["entries"][2]["mapping"]["base"]["codepoint"], 97);
         assert_eq!(v["entries"][3]["mapping"]["kind"], "unmapped");
         assert_eq!(v["diagnostics"][0]["code"], "MF013");
         assert_eq!(v["diagnostics"][0]["severity"], "warning");
+    }
+
+    #[test]
+    fn weight_folder_table_and_json() {
+        let ms = vec![
+            MasterScan {
+                name: "Light".into(),
+                weight: 300,
+                base: false,
+                dir: None,
+                synthetic: true,
+                files: 0,
+                missing: vec![],
+                extra: vec![],
+                diagnostics: vec![],
+            },
+            MasterScan {
+                name: "Regular".into(),
+                weight: 400,
+                base: true,
+                dir: Some("regular".into()),
+                synthetic: false,
+                files: 3,
+                missing: vec![],
+                extra: vec![],
+                diagnostics: vec![],
+            },
+            MasterScan {
+                name: "Bold".into(),
+                weight: 700,
+                base: false,
+                dir: Some("bold".into()),
+                synthetic: false,
+                files: 2,
+                missing: vec!["B".into()],
+                extra: vec!["D".into()],
+                diagnostics: vec![],
+            },
+        ];
+        let t = weights_table(&ms);
+        assert!(t.contains("WEIGHT FOLDERS"));
+        assert!(t.contains("synthesized from the base"));
+        assert!(t.contains("2 file(s), missing 1: B, 1 not in the base (ignored)"), "{t}");
+        let r = sample();
+        let v = serde_json::to_value(to_json(&r, &ms)).unwrap();
+        assert_eq!(v["weights"][2]["missing"], serde_json::json!(["B"]));
+        assert_eq!(v["weights"][0]["synthetic"], true);
     }
 }

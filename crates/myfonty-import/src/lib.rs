@@ -1,6 +1,9 @@
 //! SVG folder import. See docs/GLYPH-NAMING.md and docs/PLACEMENT.md.
 pub mod agl;
+pub mod compat;
 pub mod generate;
+pub mod geom;
+pub mod instance;
 pub mod kerning;
 pub mod naming;
 pub mod orient;
@@ -9,7 +12,11 @@ pub mod placement;
 mod scan;
 pub mod spacing;
 pub mod svg;
+pub mod synth;
+mod weights;
+pub use instance::instance_font;
 use myfonty_model::*;
+pub use weights::weight_name;
 
 /// How a file stem maps to Unicode (output of the naming rules).
 #[derive(Debug, Clone, PartialEq)]

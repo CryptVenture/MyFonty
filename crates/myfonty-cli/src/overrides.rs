@@ -102,6 +102,26 @@ pub fn apply_overrides(cfg: &mut Config, a: &ConfigArgs) {
         }
     }
 
+    // weights: a --master / --instance list replaces the file's list (a partial merge by name would
+    // make it impossible to remove a weight from the command line)
+    if !a.master.is_empty() {
+        cfg.masters = a.master.clone();
+    }
+    if !a.instance.is_empty() {
+        cfg.instances = a.instance.clone();
+    }
+    set_flag(&mut cfg.variable.enabled, a.variable, a.no_variable);
+    set_flag(&mut cfg.variable.static_instances, a.static_instances, a.no_static_instances);
+    let sy = &mut cfg.synthesis;
+    set(&mut sy.strength, &a.synth_strength);
+    if let Some(v) = a.synth_contrast {
+        sy.contrast = Some(v);
+    }
+    set(&mut sy.corners, &a.synth_corners);
+    set(&mut sy.miter_limit, &a.synth_miter_limit);
+    set_flag(&mut sy.keep_heights, a.keep_heights, a.no_keep_heights);
+    set_flag(&mut sy.respace, a.respace, a.no_respace);
+
     // features
     set_flag(&mut cfg.features.ligatures, a.ligatures, a.no_ligatures);
     set_flag(&mut cfg.features.alternates, a.alternates, a.no_alternates);
@@ -142,6 +162,21 @@ pub fn apply_overrides(cfg: &mut Config, a: &ConfigArgs) {
     }
     if let Some(v) = tri(a.no_specimen, a.specimen) {
         cfg.web.specimen = !v;
+    }
+
+    // package
+    set_flag(&mut cfg.package.enabled, a.package, a.no_package);
+    if let Some(v) = &a.package_name {
+        cfg.package.name = Some(v.clone());
+    }
+    set(&mut cfg.package.license, &a.package_license);
+    if let Some(v) = &a.package_license_file {
+        cfg.package.license_file = Some(v.clone());
+    }
+    for f in &a.package_extra {
+        if !cfg.package.extra.contains(f) {
+            cfg.package.extra.push(f.clone());
+        }
     }
 }
 
@@ -207,22 +242,33 @@ pub fn check(cfg: &Config) -> Result<(), CliError> {
         ));
     }
     myfonty_core::validate_spacing(cfg)?;
-    check_input_dir(&cfg.input.dir)
+    myfonty_core::validate_weights(cfg)?;
+    check_input_dir(&cfg.input.dir)?;
+    for m in &cfg.masters {
+        if let Some(d) = &m.dir {
+            check_folder(d, &format!("folder of master `{}`", m.name), "`dir` of that [[masters]] entry")?;
+        }
+    }
+    Ok(())
 }
 
 /// Exit-code contract for the input folder: a path that is not there (or not a folder) is a
 /// usage error (2); a folder that exists but cannot be read is an I/O failure (3).
 fn check_input_dir(dir: &std::path::Path) -> Result<(), CliError> {
+    check_folder(dir, "input folder", &format!("pass the SVG folder as DIR or set `input.dir` in {CONFIG_FILE}"))
+}
+
+/// `what` is shown in messages ("input folder"); `hint` says where the path comes from.
+fn check_folder(dir: &std::path::Path, what: &str, hint: &str) -> Result<(), CliError> {
     match std::fs::metadata(dir) {
         Ok(m) if m.is_dir() => std::fs::read_dir(dir)
             .map(|_| ())
-            .map_err(|e| CliError::Io(format!("cannot read input folder {}: {e}", dir.display()))),
-        Ok(_) => Err(CliError::Usage(format!("input path {} is not a folder", dir.display()))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(CliError::Usage(format!(
-            "input folder {} does not exist (pass the SVG folder as DIR or set `input.dir` in {CONFIG_FILE})",
-            dir.display()
-        ))),
-        Err(e) => Err(CliError::Io(format!("cannot read input folder {}: {e}", dir.display()))),
+            .map_err(|e| CliError::Io(format!("cannot read {what} {}: {e}", dir.display()))),
+        Ok(_) => Err(CliError::Usage(format!("{what} path {} is not a folder", dir.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(CliError::Usage(format!("{what} {} does not exist ({hint})", dir.display())))
+        }
+        Err(e) => Err(CliError::Io(format!("cannot read {what} {}: {e}", dir.display()))),
     }
 }
 
@@ -556,5 +602,99 @@ mod tests {
         assert_eq!(discover_config(Some(t.path()), None), Some(t.path().join("myfonty.toml")));
         let explicit = t.path().join("x.json");
         assert_eq!(discover_config(Some(t.path()), Some(&explicit)), Some(explicit));
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn weight_flags_override_and_lists_replace() {
+        use myfonty_core::{CornerStyle, InstanceConfig, MasterConfig};
+        let mut cfg = Config::default();
+        cfg.masters = vec![MasterConfig { name: "Old".into(), weight: 200, dir: None, grow: Some(3.0) }];
+        cfg.instances = vec![InstanceConfig { name: "OldInst".into(), weight: 300 }];
+        let before = cfg.clone();
+        apply_overrides(&mut cfg, &parse(&[]));
+        assert_eq!(cfg, before, "no weight flags: the project file's weights stay");
+        // only --instance given: masters stay
+        apply_overrides(&mut cfg, &parse(&["--instance", "Medium:500"]));
+        assert_eq!(cfg.masters, before.masters);
+        assert_eq!(cfg.instances, vec![InstanceConfig { name: "Medium".into(), weight: 500 }]);
+        let a = parse(&[
+            "--master",
+            "Light:300",
+            "--master",
+            "Bold:700:fonts/Bold",
+            "--no-variable",
+            "--no-static-instances",
+            "--synth-strength",
+            "1.5",
+            "--synth-contrast",
+            "0.3",
+            "--synth-corners",
+            "round",
+            "--synth-miter-limit",
+            "6",
+            "--no-keep-heights",
+            "--no-respace",
+        ]);
+        apply_overrides(&mut cfg, &a);
+        assert_eq!(cfg.masters.len(), 2);
+        assert_eq!(cfg.masters[1].dir, Some(PathBuf::from("fonts/Bold")));
+        assert!(!cfg.variable.enabled && !cfg.variable.static_instances);
+        let s = &cfg.synthesis;
+        assert_eq!((s.strength, s.contrast, s.corners, s.miter_limit), (1.5, Some(0.3), CornerStyle::Round, 6.0));
+        assert!(!s.keep_heights && !s.respace);
+        // positive spellings flip them back; last wins
+        apply_overrides(&mut cfg, &parse(&["--variable", "--static-instances", "--keep-heights", "--respace"]));
+        assert!(
+            cfg.variable.enabled
+                && cfg.variable.static_instances
+                && cfg.synthesis.keep_heights
+                && cfg.synthesis.respace
+        );
+    }
+
+    #[test]
+    fn bad_weight_values_are_usage_errors() {
+        for bad in [
+            &["--master", "Light"][..],
+            &["--master", "Light:0"],
+            &["--master", "Light:1001"],
+            &["--master", "Light:300:"],
+            &["--instance", "Medium"],
+            &["--instance", "Medium:abc"],
+            &["--synth-strength", "0"],
+            &["--synth-strength", "9"],
+            &["--synth-contrast", "1.5"],
+            &["--synth-corners", "pointy"],
+            &["--synth-miter-limit", "0.2"],
+        ] {
+            let mut argv = vec!["myfonty", "build"];
+            argv.extend_from_slice(bad);
+            assert!(Cli::try_parse_from(argv).is_err(), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn weight_configuration_errors_exit_2() {
+        use myfonty_core::MasterConfig;
+        let t = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.input.dir = t.path().to_path_buf();
+        assert!(check(&cfg).is_ok());
+        cfg.masters = vec![MasterConfig { name: "Light".into(), weight: 400, dir: None, grow: None }];
+        let e = check(&cfg).unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        assert!(e.message().contains("already used by the base master"), "{}", e.message());
+        cfg.masters[0].weight = 300;
+        assert!(check(&cfg).is_ok());
+        // a master folder that does not exist is a usage error too
+        cfg.masters[0].dir = Some(t.path().join("nope"));
+        let e = check(&cfg).unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        assert!(e.message().contains("master `Light`") && e.message().contains("does not exist"), "{}", e.message());
+        std::fs::create_dir(t.path().join("nope")).unwrap();
+        assert!(check(&cfg).is_ok(), "an existing folder other than the base folder is fine");
+        cfg.masters[0].dir = Some(t.path().to_path_buf());
+        assert_eq!(check(&cfg).unwrap_err().exit_code(), 2, "the base folder cannot be reused as a master");
     }
 }

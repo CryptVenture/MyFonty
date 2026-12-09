@@ -66,6 +66,57 @@ pub struct Font {
     /// Horizontal pair kerning, by glyph name, already merged with manual overrides. Writers turn
     /// this into GPOS `kern` (class-compressed) / SVG `<hkern>`; empty = no kerning.
     pub kerning: Vec<KernPair>,
+    /// `Some` for a multi-master family: `glyphs` / `kerning` above are the default master and
+    /// `variation` carries the others. `None` = an ordinary static font.
+    pub variation: Option<Variation>,
+}
+
+/// Variable-font data. Every master's glyph list is index-aligned with `Font::glyphs`, and every
+/// master glyph has the same contours, segments and point counts as the default master's glyph
+/// (the importer guarantees this or refuses the master), so masters interpolate point by point.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Variation {
+    /// Axes; currently exactly one: `wght`.
+    pub axes: Vec<Axis>,
+    /// Non-default masters, sorted by `location`. The default master is `Font::glyphs`.
+    pub masters: Vec<Master>,
+    /// Named instances (every master incl. the default, plus `[[instances]]`), sorted by weight.
+    pub instances: Vec<Instance>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Axis {
+    /// Four-character tag: `"wght"`.
+    pub tag: String,
+    pub name: String,
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Master {
+    pub name: String,
+    /// Axis value (the weight).
+    pub location: f32,
+    /// Index-aligned with `Font::glyphs`.
+    pub glyphs: Vec<MasterGlyph>,
+    /// Kerning of this master (same glyph-name pairs as `Font::kerning`; pairs missing here are 0).
+    pub kerning: Vec<KernPair>,
+    /// True when synthesized from the base rather than drawn.
+    pub synthetic: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MasterGlyph {
+    pub outline: BezPath,
+    pub advance: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Instance {
+    pub name: String,
+    pub weight: f32,
 }
 
 /// One kerning pair: `value` font units added to the left glyph's advance (negative = tighter).

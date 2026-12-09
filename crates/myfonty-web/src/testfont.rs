@@ -63,6 +63,7 @@ pub fn font() -> Font {
 
     Font {
         kerning: Vec::new(),
+        variation: None,
         names,
         style: StyleConfig { weight: 700, width: 5, italic: true, italic_angle: -10.0 },
         metrics: FontMetrics {
@@ -97,7 +98,65 @@ pub fn artifacts(formats: &[Format]) -> Vec<Artifact> {
             file_name: format!("TestSans-BoldItalic.{}", f.extension()),
             format: Some(*f),
             size: 1000 + i as u64,
-            sha256: None,
+            ..Default::default()
         })
         .collect()
+}
+
+/// `font()` made multi-weight: base Regular 400 (drawn), Light 300 (synthetic), Bold 700 (drawn) and
+/// a `Medium` 500 instance.
+pub fn weighted_font() -> Font {
+    let mut f = font();
+    f.style.weight = 400;
+    let glyphs = |f: &Font| {
+        f.glyphs.iter().map(|g| MasterGlyph { outline: g.outline.clone(), advance: g.advance }).collect::<Vec<_>>()
+    };
+    let mut masters = vec![
+        Master { name: "Light".into(), location: 300.0, glyphs: glyphs(&f), kerning: vec![], synthetic: true },
+        Master { name: "Bold".into(), location: 700.0, glyphs: glyphs(&f), kerning: vec![], synthetic: false },
+    ];
+    masters.sort_by(|a, b| a.location.total_cmp(&b.location));
+    f.variation = Some(Variation {
+        axes: vec![Axis { tag: "wght".into(), name: "Weight".into(), min: 300.0, default: 400.0, max: 700.0 }],
+        masters,
+        instances: vec![
+            Instance { name: "Bold".into(), weight: 700.0 },
+            Instance { name: "Regular".into(), weight: 400.0 },
+            Instance { name: "Light".into(), weight: 300.0 },
+            Instance { name: "Medium".into(), weight: 500.0 },
+        ],
+    });
+    f
+}
+
+/// Artifacts of a multi-weight build: a variable font (`formats`) and one static font per
+/// instance (`formats`).
+pub fn weighted_artifacts(formats: &[Format], variable: bool, statics: bool) -> Vec<Artifact> {
+    let mut out = Vec::new();
+    if variable {
+        for f in formats.iter().filter(|f| matches!(f, Format::Ttf | Format::Woff | Format::Woff2)) {
+            out.push(Artifact {
+                file_name: format!("TestSans-VF.{}", f.extension()),
+                format: Some(*f),
+                size: 5000,
+                variable: true,
+                ..Default::default()
+            });
+        }
+    }
+    if statics {
+        for (name, w) in [("Light", 300u16), ("Regular", 400), ("Medium", 500), ("Bold", 700)] {
+            for f in formats {
+                out.push(Artifact {
+                    file_name: format!("TestSans-{name}.{}", f.extension()),
+                    format: Some(*f),
+                    size: 1000,
+                    instance: Some(name.into()),
+                    weight: Some(w),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    out
 }

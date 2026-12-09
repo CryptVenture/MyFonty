@@ -3,9 +3,12 @@ import { state, on, emit } from './state.js';
 import { h, clear, fmtBytes, joinPath, platformFileManager, chip, toast, debounce, basename } from './ui.js';
 import { STAGES, METADATA_PATHS } from './schema.js';
 import { fieldsFor } from './settings.js';
-import { buildFont, validateFont, reveal, onProgress, pickFolder, asError, metadataAdvice, updateProjectVersion } from './api.js';
+import { buildFont, packageBuild, validateFont, reveal, onProgress, pickFolder, asError, metadataAdvice, updateProjectVersion } from './api.js';
 import { diagList, countBySeverity } from './diagnostics.js';
+import { mergePackaged, zipArtifacts } from './package.js';
+import { installSection } from './installview.js';
 import { selectGlyph, glyphItems } from './glyphs.js';
+import { groupArtifacts, weightsSummary, validateWeights, hasMasters, weightStops } from './weights.js';
 
 let ctx; // { goto(view), openSettings(id), edited() }
 let root;
@@ -66,6 +69,8 @@ export async function runBuild() {
   const b = state.build;
   if (b.running || !state.cfg) return;
   if (!state.cfg.output.formats.length) { toast('Choose at least one output format first.', 'error'); ctx.openSettings('output'); return; }
+  const wv = validateWeights(state.cfg);
+  if (!wv.ok) { toast([...wv.general, ...wv.masters, ...wv.instances].find(Boolean) ?? 'Check the Weights settings.', 'error', 6000); ctx.openSettings('weights'); return; }
   if (!(await chooseOutputFolder())) return;
   const warnings = warningCount();
   if (warnings) toast(`Building with ${warnings} metadata warning${warnings === 1 ? '' : 's'}. See the Metadata review.`, 'warning', 5000);
@@ -84,7 +89,8 @@ export async function runBuild() {
     const found = await Promise.all(fonts.map((a) => validateFont(joinPath(report.output_dir, a.file_name)).then((d) => d.map((x) => ({ ...x, file: x.file ?? a.file_name }))).catch((e) => [{ severity: 'warning', code: 'UI', message: `Could not validate ${a.file_name}: ${asError(e).message}` }])));
     b.validation = found.flat();
     emit('tester-font');
-    toast(`Built ${report.family} ${report.subfamily}`, 'success');
+    const multi = weightsSummary(report);
+    toast(multi ? `Built ${report.family}: ${multi}` : `Built ${report.family} ${report.subfamily}`, 'success');
   } catch (e) {
     b.error = asError(e);
     b.fraction = 0;
@@ -182,13 +188,35 @@ function renderSummary() {
     h('h3', { id: 'sum-h', text: 'This build' }),
     h('dl', { class: 'facts facts-wide' },
       row('Font', `${names.family || 'Untitled'} ${names.subfamily || ''}`.trim(), () => ctx.openSettings('names')),
+      ...(hasMasters(c) ? [row('Weights', weightLine(c), () => ctx.openSettings('weights'))] : []),
       row('Formats', c.output.formats.length ? c.output.formats.map((f) => f.toUpperCase()).join(', ') : 'None selected', () => ctx.openSettings('output')),
       h('div', { class: 'fact' }, h('dt', { text: 'Output folder' }), h('dd', {}, h('span', { class: 'src' }, h('span', { class: 'src-name', title: c.output.dir, text: c.output.dir }),
         h('button', { class: 'btn btn-quiet btn-sm', type: 'button', text: 'Change…', onclick: async () => { const d = await pickFolder('Output folder').catch(() => null); if (d) { c.output.dir = d; ctx.edited('config', 'output.dir'); renderSummary(); } } })))),
     ));
 }
 
+/** "4 weights (300 to 700): a variable font and one file per style". */
+function weightLine(c) {
+  const stops = weightStops(c);
+  const what = [c.variable.enabled ? 'a variable font' : null, c.variable.static_instances ? 'one file per style' : null].filter(Boolean).join(' and ');
+  return `${stops.length} weights (${stops[0].weight} to ${stops.at(-1).weight}): ${what || 'nothing selected'}`;
+}
+
 const row = (k, v, change) => h('div', { class: 'fact' }, h('dt', { text: k }), h('dd', {}, h('span', { class: 'src' }, h('span', { text: v }), h('button', { class: 'btn btn-quiet btn-sm', type: 'button', onclick: change, text: 'Change' }))));
+
+/** Zip the last build without rebuilding (core `package_existing`); the files on disk are what is packaged. */
+async function packageNow() {
+  const b = state.build;
+  if (b.running || !b.report) return;
+  try {
+    b.report = mergePackaged(b.report, await packageBuild(state.cfg));
+    toast('Distribution package written', 'success');
+  } catch (e) {
+    const err = asError(e);
+    toast(err.diagnostics[0]?.message ?? err.message, 'error', 7000);
+  }
+  emit('build');
+}
 
 const jumpOpts = () => ({ items: glyphItems(), onJump: (k) => { ctx.goto('glyphs'); selectGlyph(k); } });
 
@@ -199,6 +227,7 @@ function renderAction() {
   el.action.replaceChildren(
     h('button', { type: 'button', class: 'btn btn-primary btn-xl', id: 'build-btn', disabled: b.running, onclick: runBuild }, b.running ? 'Building…' : (b.report ? 'Build again' : 'Build font')),
     ...(b.report ? [h('button', { type: 'button', class: 'btn btn-xl', onclick: () => ctx.goto('test'), text: 'Try it in the tester' })] : []),
+    ...(b.report ? [h('button', { type: 'button', class: 'btn btn-xl', id: 'package-btn', disabled: b.running, title: 'Zip the files of this build with the license, a README and checksums, without building again', onclick: packageNow, text: zipArtifacts(b.report).length ? 'Package again' : 'Package now' })] : []),
     warnings ? h('p', { class: 'hint hint-warn', role: 'status', text: `${warnings} metadata warning${warnings === 1 ? '' : 's'} above. You can still build.` }) : null);
 }
 
@@ -214,6 +243,30 @@ function bumpNote(r, bump) {
     }
   })();
   return h('p', { class: `bump-note${bump?.state === 'unsaved' || bump?.state === 'skipped' ? ' hint-warn' : ''}`, role: 'status' }, used, next);
+}
+
+const artifactRow = (r, a) => h('li', { class: 'artifact' },
+  h('span', { class: 'art-name', text: a.file_name }),
+  a.format ? chip(a.format.toUpperCase(), 'format') : null,
+  h('span', { class: 'art-size', text: fmtBytes(a.size) }),
+  h('button', { type: 'button', class: 'btn btn-quiet btn-sm', 'aria-label': `Show ${a.file_name} in ${platformFileManager()}`, onclick: () => reveal(joinPath(r.output_dir, a.file_name)).catch((e) => toast(asError(e).message, 'error')), text: `Show in ${platformFileManager()}` }));
+
+/** The build's files: one list for an ordinary build; for a multi-weight family the variable font
+ *  first, then each style with its files, then the web files, each group with its total size. */
+function artifactLists(r) {
+  const g = groupArtifacts(r);
+  if (!g.multi) return [h('ul', { class: 'artifacts' }, r.artifacts.map((a) => artifactRow(r, a)))];
+  const group = (title, size, list) => h('section', { class: 'art-group' },
+    h('h4', { class: 'art-group-h' }, title, size != null ? h('span', { class: 'art-group-size', text: fmtBytes(size) }) : null),
+    h('ul', { class: 'artifacts' }, list.map((a) => artifactRow(r, a))));
+  const out = [];
+  if (g.variable.length) out.push(group('Variable font (all weights in one file)', g.variableBytes, g.variable));
+  if (g.instances.length) {
+    out.push(h('h4', { class: 'art-group-h art-group-top' }, 'Static styles', h('span', { class: 'art-group-size', text: fmtBytes(g.instanceBytes) })));
+    for (const i of g.instances) out.push(group(`${i.name} · ${i.weight}`, i.files.reduce((n, a) => n + a.size, 0), i.files));
+  }
+  if (g.other.length) out.push(group('Web files and manifest', null, g.other));
+  return out;
 }
 
 function renderDynamic() {
@@ -243,12 +296,10 @@ function renderDynamic() {
       bumpNote(r, b.bump),
       h('h3', { text: 'Files' }),
       h('p', { class: 'hint', text: `${r.glyph_count} glyphs${r.kerning_pairs != null ? ` and ${r.kerning_pairs} kerning pairs` : ''} written to ${r.output_dir}` }),
-      h('ul', { class: 'artifacts' }, r.artifacts.map((a) => h('li', { class: 'artifact' },
-        h('span', { class: 'art-name', text: a.file_name }),
-        a.format ? chip(a.format.toUpperCase(), 'format') : null,
-        h('span', { class: 'art-size', text: fmtBytes(a.size) }),
-        h('button', { type: 'button', class: 'btn btn-quiet btn-sm', 'aria-label': `Show ${a.file_name} in ${platformFileManager()}`, onclick: () => reveal(joinPath(r.output_dir, a.file_name)).catch((e) => toast(asError(e).message, 'error')), text: `Show in ${platformFileManager()}` })))),
+      ...artifactLists(r),
+      ...zipArtifacts(r).map((z) => h('p', { class: 'hint', role: 'status' }, 'Distribution package: ', h('strong', { text: z.file_name }), ` (${fmtBytes(z.size)}). Hand this one file out; it holds the fonts, web files, license, README and checksums.`)),
       h('div', { class: 'build-action' }, h('button', { type: 'button', class: 'btn', onclick: () => reveal(r.output_dir).catch((e) => toast(asError(e).message, 'error')), text: `Open output folder` })));
+    el.results.append(installSection(r, b.running));
     const all = [...r.diagnostics, ...b.validation];
     const c = countBySeverity(all);
     el.results.append(

@@ -6,10 +6,12 @@ use std::path::PathBuf;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand, ValueHint};
 use clap_complete::Shell;
-use myfonty_core::{DEPTH_RANGE, LOOSENESS_RANGE, ProjectFormat};
+use myfonty_core::{
+    DEPTH_RANGE, LOOSENESS_RANGE, ProjectFormat, SYNTH_MITER_RANGE, SYNTH_STRENGTH_RANGE, WEIGHT_RANGE,
+};
 use myfonty_model::{
-    BumpKind, ConflictPolicy, FontDisplay, Format, HorizontalMode, KernOverride, KerningMode, ScaleMode, SpacingMode,
-    VerticalMode,
+    BumpKind, ConflictPolicy, CornerStyle, FontDisplay, Format, HorizontalMode, InstanceConfig, KernOverride,
+    KerningMode, LicenseChoice, MasterConfig, ScaleMode, SpacingMode, VerticalMode,
 };
 use serde::de::IntoDeserializer;
 use serde::de::value::{Error as DeError, StrDeserializer};
@@ -85,8 +87,16 @@ pub enum Command {
     Wizard(WizardArgs),
     /// Print names, metrics, glyph count and tables of a font file.
     Info(InfoArgs),
+    /// Zip an existing build (fonts, web files, licence, README, checksums) without rebuilding.
+    Package(PackageArgs),
+    /// List the standard licences MyFonty knows (ids for `--package-license`, texts for names.license).
+    Licenses(LicensesArgs),
     /// Inspect, convert and migrate project files (myfonty.toml / .json / .myfonty).
     Project(ProjectArgs),
+    /// Install the built fonts for the current user (macOS, Windows, Linux; no admin rights).
+    Install(crate::cmd::install::InstallArgs),
+    /// Remove fonts that `myfonty install` installed (only those files).
+    Uninstall(crate::cmd::install::UninstallArgs),
     /// Generate shell completions on stdout.
     Completions {
         /// Target shell.
@@ -129,6 +139,9 @@ pub struct BuildArgs {
     /// Polling interval for --watch, in milliseconds.
     #[arg(long, value_name = "MS", default_value_t = 500, hide = true)]
     pub poll_interval: u64,
+
+    #[command(flatten)]
+    pub install: crate::cmd::install::BuildInstall,
 }
 
 #[derive(Debug, Args)]
@@ -171,6 +184,27 @@ pub struct InfoArgs {
     pub font: PathBuf,
 
     /// Print as JSON on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PackageArgs {
+    /// Project file, or the project / output folder to package (default: ./myfonty.toml).
+    #[arg(value_name = "DIR|CONFIG", value_hint = ValueHint::AnyPath)]
+    pub path: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub cfg: ConfigArgs,
+
+    /// Print the BuildReport (with the zip) as JSON on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct LicensesArgs {
+    /// Print the catalog as JSON on stdout.
     #[arg(long)]
     pub json: bool,
 }
@@ -407,6 +441,49 @@ pub struct ConfigArgs {
     #[arg(long, value_name = "LEFT,RIGHT=VALUE", help_heading = "Spacing & kerning", action = clap::ArgAction::Append, value_parser = parse_kern)]
     pub kern: Vec<KernOverride>,
 
+    // ---- weights --------------------------------------------------------------------------
+    /// Add a weight of the family (repeatable): `NAME:WEIGHT` synthesizes it from the base,
+    /// `NAME:WEIGHT:DIR` uses a folder of SVGs you drew (e.g. `--master Light:300:Light/`). The base is
+    /// your input folder at `--weight`. Given at least once, replaces `[[masters]]` of the project file.
+    #[arg(long, value_name = "NAME:WEIGHT[:DIR]", help_heading = "Weights", action = clap::ArgAction::Append, value_parser = parse_master)]
+    pub master: Vec<MasterConfig>,
+    /// Add a named weight between the masters (repeatable), e.g. `--instance Medium:500`. Given at
+    /// least once, replaces `[[instances]]` of the project file.
+    #[arg(long, value_name = "NAME:WEIGHT", help_heading = "Weights", action = clap::ArgAction::Append, value_parser = parse_instance)]
+    pub instance: Vec<InstanceConfig>,
+    /// With weights: do not write the variable font.
+    #[arg(long, help_heading = "Weights", overrides_with = "variable")]
+    pub no_variable: bool,
+    #[arg(long, hide = true, overrides_with = "no_variable")]
+    pub variable: bool,
+    /// With weights: do not write one static font per weight.
+    #[arg(long, help_heading = "Weights", overrides_with = "static_instances")]
+    pub no_static_instances: bool,
+    #[arg(long, hide = true, overrides_with = "no_static_instances")]
+    pub static_instances: bool,
+    /// Scale of synthesized weights, 0.1..=4 (1 = stems change by the weight difference).
+    #[arg(long, value_name = "N", help_heading = "Weights", value_parser = parse_synth_strength)]
+    pub synth_strength: Option<f32>,
+    /// How much less horizontal strokes change than vertical ones, 0..=1 (default: measured from the base).
+    #[arg(long, value_name = "N", help_heading = "Weights", value_parser = parse_synth_contrast)]
+    pub synth_contrast: Option<f32>,
+    /// Corner finish of synthesized weights.
+    #[arg(long, value_name = "STYLE", help_heading = "Weights", value_parser = enum_parser::<CornerStyle>(&["miter", "round", "bevel"]))]
+    pub synth_corners: Option<CornerStyle>,
+    /// Miter limit for `--synth-corners miter`, 1..=20.
+    #[arg(long, value_name = "N", help_heading = "Weights", value_parser = parse_synth_miter)]
+    pub synth_miter_limit: Option<f32>,
+    /// Let heavier synthesized weights grow taller instead of keeping baseline / x-height / cap height.
+    #[arg(long, help_heading = "Weights", overrides_with = "keep_heights")]
+    pub no_keep_heights: bool,
+    #[arg(long, hide = true, overrides_with = "no_keep_heights")]
+    pub keep_heights: bool,
+    /// Keep the base side bearings and kerning for synthesized weights instead of recomputing them.
+    #[arg(long, help_heading = "Weights", overrides_with = "respace")]
+    pub no_respace: bool,
+    #[arg(long, hide = true, overrides_with = "no_respace")]
+    pub respace: bool,
+
     // ---- features -------------------------------------------------------------------------
     /// Build `liga` from ligature files such as f_i.svg (default on).
     #[arg(long, help_heading = "Features", overrides_with = "no_ligatures")]
@@ -467,6 +544,26 @@ pub struct ConfigArgs {
     pub no_specimen: bool,
     #[arg(long, hide = true, overrides_with = "no_specimen")]
     pub specimen: bool,
+
+    // ---- package --------------------------------------------------------------------------
+    /// After the build, write a distribution zip (fonts, web files, licence, README, checksums).
+    #[arg(long, help_heading = "Package", overrides_with = "no_package")]
+    pub package: bool,
+    /// Do not write the distribution zip.
+    #[arg(long, help_heading = "Package", overrides_with = "package")]
+    pub no_package: bool,
+    /// Zip and top-level folder name without extension (default: <family>-<version>).
+    #[arg(long, value_name = "NAME", help_heading = "Package")]
+    pub package_name: Option<String>,
+    /// Licence text of the package: auto (follow names.license), ofl, apache2, mit, cc0 or none.
+    #[arg(long, value_name = "LICENSE", help_heading = "Package", value_parser = enum_parser::<LicenseChoice>(&["auto", "ofl", "apache2", "mit", "cc0", "none"]))]
+    pub package_license: Option<LicenseChoice>,
+    /// Use this file as the licence text of the package instead of a built-in one.
+    #[arg(long, value_name = "PATH", help_heading = "Package", value_hint = ValueHint::FilePath)]
+    pub package_license_file: Option<PathBuf>,
+    /// Add a file to the package (repeatable; adds to `package.extra`).
+    #[arg(long, value_name = "PATH", help_heading = "Package", action = clap::ArgAction::Append, value_hint = ValueHint::FilePath)]
+    pub package_extra: Vec<PathBuf>,
 }
 
 /// `--format` value: one font format, `all`, or (for `init` only) a project file format.
@@ -515,6 +612,58 @@ fn parse_depth(s: &str) -> Result<f32, String> {
         Ok(v) if v.is_finite() && DEPTH_RANGE.contains(&v) => Ok(v),
         _ => Err(format!("`{s}` is not a number between {} and {}", DEPTH_RANGE.start(), DEPTH_RANGE.end())),
     }
+}
+
+/// `NAME:WEIGHT[:DIR]`. NAME and WEIGHT are read from the left; everything after the second colon is
+/// the folder, so a Windows path (`Bold:700:C:\\fonts\\Bold`) works.
+pub fn parse_master(s: &str) -> Result<MasterConfig, String> {
+    let bad = || format!("`{s}` is not NAME:WEIGHT[:DIR] (for example `Light:300` or `Bold:700:Bold/`)");
+    let mut it = s.splitn(3, ':');
+    let name = it.next().map(str::trim).filter(|n| !n.is_empty()).ok_or_else(bad)?;
+    let weight = parse_weight(it.next().ok_or_else(bad)?)?;
+    let dir = match it.next() {
+        None => None,
+        Some(d) if d.trim().is_empty() => return Err(format!("`{s}`: the folder after the second `:` is empty")),
+        Some(d) => Some(PathBuf::from(d)),
+    };
+    Ok(MasterConfig { name: name.into(), weight, dir, grow: None })
+}
+
+/// `NAME:WEIGHT`.
+fn parse_instance(s: &str) -> Result<InstanceConfig, String> {
+    let bad = || format!("`{s}` is not NAME:WEIGHT (for example `Medium:500`)");
+    let (name, weight) = s.split_once(':').ok_or_else(bad)?;
+    let name = name.trim();
+    if name.is_empty() || weight.contains(':') {
+        return Err(bad());
+    }
+    Ok(InstanceConfig { name: name.into(), weight: parse_weight(weight)? })
+}
+
+fn parse_weight(w: &str) -> Result<u16, String> {
+    match w.trim().parse::<u16>() {
+        Ok(v) if WEIGHT_RANGE.contains(&v) => Ok(v),
+        _ => Err(format!("weight `{}` is not a whole number between 1 and 1000", w.trim())),
+    }
+}
+
+fn ranged(s: &str, range: &std::ops::RangeInclusive<f32>) -> Result<f32, String> {
+    match s.parse::<f32>() {
+        Ok(v) if v.is_finite() && range.contains(&v) => Ok(v),
+        _ => Err(format!("`{s}` is not a number between {} and {}", range.start(), range.end())),
+    }
+}
+
+fn parse_synth_strength(s: &str) -> Result<f32, String> {
+    ranged(s, &SYNTH_STRENGTH_RANGE)
+}
+
+fn parse_synth_contrast(s: &str) -> Result<f32, String> {
+    ranged(s, &(0.0..=1.0))
+}
+
+fn parse_synth_miter(s: &str) -> Result<f32, String> {
+    ranged(s, &SYNTH_MITER_RANGE)
 }
 
 /// A diagnostic code such as `MF051` (any case); stored upper-case.
@@ -580,6 +729,9 @@ mod tests {
         for v in ["auto", "block", "swap", "fallback", "optional"] {
             assert!(from_kebab::<FontDisplay>(v).is_ok(), "{v}");
         }
+        for v in ["miter", "round", "bevel"] {
+            assert!(from_kebab::<CornerStyle>(v).is_ok(), "{v}");
+        }
         assert!(from_kebab::<VerticalMode>("sideways").is_err());
     }
 
@@ -634,5 +786,47 @@ mod tests {
         assert!(b(&["--watch", "--bump-version", "patch"]).is_err());
         assert_eq!(parse_format_arg("JSON").unwrap(), FormatArg::Project(ProjectFormat::Json));
         assert_eq!(parse_format_arg("toml").unwrap(), FormatArg::Project(ProjectFormat::Toml));
+    }
+
+    #[test]
+    fn master_parser_reads_name_and_weight_from_the_left() {
+        let m = parse_master("Light:300").unwrap();
+        assert_eq!((m.name.as_str(), m.weight, m.dir.clone()), ("Light", 300, None));
+        let m = parse_master("Bold:700:Bold/").unwrap();
+        assert_eq!((m.name.as_str(), m.weight, m.dir), ("Bold", 700, Some(PathBuf::from("Bold/"))));
+        // Windows drive letters and further colons belong to the folder
+        let m = parse_master("Bold:700:C:\\fonts\\Bold").unwrap();
+        assert_eq!(m.dir, Some(PathBuf::from("C:\\fonts\\Bold")));
+        let m = parse_master(" Semi Bold :600:/a:b/c").unwrap();
+        assert_eq!((m.name.as_str(), m.dir), ("Semi Bold", Some(PathBuf::from("/a:b/c"))));
+        for bad in
+            ["", "Light", ":300", "Light:", "Light:abc", "Light:0", "Light:1001", "Light:-5", "Light:300:", "Light:3.5"]
+        {
+            assert!(parse_master(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn instance_parser() {
+        let i = parse_instance("Medium:500").unwrap();
+        assert_eq!((i.name.as_str(), i.weight), ("Medium", 500));
+        for bad in ["Medium", ":500", "Medium:0", "Medium:500:x", "Medium:1001"] {
+            assert!(parse_instance(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn synthesis_flag_parsers() {
+        assert_eq!(parse_synth_strength("1.5").unwrap(), 1.5);
+        assert!(
+            parse_synth_strength("0").is_err()
+                && parse_synth_strength("5").is_err()
+                && parse_synth_strength("x").is_err()
+        );
+        assert_eq!(parse_synth_contrast("0").unwrap(), 0.0);
+        assert!(parse_synth_contrast("1.1").is_err() && parse_synth_contrast("-0.1").is_err());
+        assert!(
+            parse_synth_miter("0.5").is_err() && parse_synth_miter("21").is_err() && parse_synth_miter("4").is_ok()
+        );
     }
 }

@@ -9,6 +9,8 @@ use myfonty_model::*;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::weights::{WeightSummary, weight_summaries};
+
 /// Version of the manifest layout. Bump when keys change incompatibly.
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -27,8 +29,24 @@ struct Manifest<'a> {
     encoded_glyph_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     kerning: Option<KerningOut>,
+    /// Variation axes of a multi-weight family (`wght`); absent for single-style fonts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    axes: Vec<AxisOut<'a>>,
+    /// Every named weight (masters, base and `[[instances]]`), sorted by weight; absent for
+    /// single-style fonts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    weights: Vec<WeightSummary>,
     glyphs: Vec<GlyphOut<'a>>,
     artifacts: Vec<ArtifactOut<'a>>,
+}
+
+#[derive(Serialize)]
+struct AxisOut<'a> {
+    tag: &'a str,
+    name: &'a str,
+    min: f32,
+    default: f32,
+    max: f32,
 }
 
 #[derive(Serialize)]
@@ -98,6 +116,14 @@ struct ArtifactOut<'a> {
     size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     sha256: Option<&'a str>,
+    /// Static instance (style) name, for fonts of a multi-weight family.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance: Option<&'a str>,
+    /// True for the variable font and its WOFF / WOFF2 conversions.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    variable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    weight: Option<u16>,
 }
 
 fn kind_and_mime(a: &Artifact) -> (&'static str, &'static str) {
@@ -149,7 +175,17 @@ pub fn manifest(font: &Font, artifacts: &[Artifact]) -> Result<String> {
         .into_iter()
         .map(|a| {
             let (kind, mime) = kind_and_mime(a);
-            ArtifactOut { file_name: &a.file_name, kind, format: a.format, mime, size: a.size, sha256: artifact_sha(a) }
+            ArtifactOut {
+                file_name: &a.file_name,
+                kind,
+                format: a.format,
+                mime,
+                size: a.size,
+                sha256: artifact_sha(a),
+                instance: a.instance.as_deref(),
+                variable: a.variable,
+                weight: a.weight,
+            }
         })
         .collect();
 
@@ -173,6 +209,13 @@ pub fn manifest(font: &Font, artifacts: &[Artifact]) -> Result<String> {
         glyph_count: font.glyphs.len(),
         encoded_glyph_count: encoded.len(),
         kerning: Some(crate::svgfont::kerning_pair_count(font)).filter(|n| *n > 0).map(|pairs| KerningOut { pairs }),
+        axes: font
+            .variation
+            .iter()
+            .flat_map(|v| &v.axes)
+            .map(|a| AxisOut { tag: &a.tag, name: &a.name, min: a.min, default: a.default, max: a.max })
+            .collect(),
+        weights: weight_summaries(font),
         glyphs,
         artifacts,
     };
@@ -200,7 +243,7 @@ mod tests {
     fn manifest_structure_and_ordering() {
         let font = testfont::font();
         let mut arts = testfont::artifacts(&[Format::Woff2, Format::Ttf]);
-        arts.push(Artifact { file_name: "TestSans-BoldItalic.css".into(), format: None, size: 12, sha256: None });
+        arts.push(Artifact { file_name: "TestSans-BoldItalic.css".into(), size: 12, ..Default::default() });
         let json = manifest(&font, &arts).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["schema"], 1);
@@ -259,5 +302,42 @@ mod tests {
         b.reverse();
         assert_eq!(manifest(&font, &a).unwrap(), manifest(&font, &b).unwrap());
         assert!(manifest(&font, &a).unwrap().ends_with("}\n"));
+    }
+
+    #[test]
+    fn multi_weight_manifest_lists_axes_weights_and_artifact_metadata() {
+        let font = testfont::weighted_font();
+        let arts = testfont::weighted_artifacts(&[Format::Ttf], true, true);
+        let v: serde_json::Value = serde_json::from_str(&manifest(&font, &arts).unwrap()).unwrap();
+        assert_eq!(v["axes"][0]["tag"], "wght");
+        assert_eq!(v["axes"][0]["min"], 300.0);
+        assert_eq!(v["axes"][0]["default"], 400.0);
+        assert_eq!(v["axes"][0]["max"], 700.0);
+        let w: Vec<_> = v["weights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| (w["name"].as_str().unwrap(), w["weight"].as_u64().unwrap(), w["synthetic"].as_bool().unwrap()))
+            .collect();
+        assert_eq!(w, [("Light", 300, true), ("Regular", 400, false), ("Medium", 500, false), ("Bold", 700, false)]);
+        let a =
+            |name: &str| v["artifacts"].as_array().unwrap().iter().find(|a| a["file_name"] == name).unwrap().clone();
+        assert_eq!(a("TestSans-VF.ttf")["variable"], true);
+        assert!(a("TestSans-VF.ttf").get("instance").is_none() && a("TestSans-VF.ttf").get("weight").is_none());
+        assert_eq!(a("TestSans-Bold.ttf")["instance"], "Bold");
+        assert_eq!(a("TestSans-Bold.ttf")["weight"], 700);
+        assert!(a("TestSans-Bold.ttf").get("variable").is_none());
+    }
+
+    #[test]
+    fn single_style_manifest_has_no_weight_keys() {
+        let v: serde_json::Value =
+            serde_json::from_str(&manifest(&testfont::font(), &testfont::artifacts(&[Format::Ttf])).unwrap()).unwrap();
+        for k in ["axes", "weights"] {
+            assert!(v.get(k).is_none());
+        }
+        for k in ["instance", "variable", "weight"] {
+            assert!(v["artifacts"][0].get(k).is_none());
+        }
     }
 }

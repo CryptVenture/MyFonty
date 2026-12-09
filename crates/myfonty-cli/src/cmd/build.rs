@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use myfonty_core::{BuildReport, BumpKind, Config, Error};
+use myfonty_core::{Artifact, BuildReport, BumpKind, Config, Error};
 use serde::Serialize;
 
 use super::{human_size, print_json};
@@ -20,6 +20,7 @@ pub fn default_args() -> BuildArgs {
         bump_version: None,
         watch: false,
         poll_interval: 500,
+        install: Default::default(),
     }
 }
 
@@ -59,9 +60,14 @@ pub fn run(args: BuildArgs, ui: &Ui) -> Result<(), CliError> {
     });
     let new_version = outcome.as_ref().ok().and_then(|r| r.new_version.clone());
     let old_version = outcome.as_ref().ok().map(|r| r.version.clone());
+    let installable = outcome.as_ref().ok().filter(|_| args.install.install).cloned();
     report(outcome, &config, args.json, ui)?;
     if let (Some(new), Some(old)) = (new_version, old_version) {
         save_bump(&old, &new, config_path.as_deref(), ui)?;
+    }
+    // `--install`: only after a successful, validated build (`report` failed above otherwise).
+    if let Some(rep) = installable {
+        super::install::after_build(&rep, &args.install, args.json, ui)?;
     }
     Ok(())
 }
@@ -116,20 +122,55 @@ pub fn report(outcome: Result<BuildReport, Error>, cfg: &Config, json: bool, ui:
 
 fn summarize(rep: &BuildReport, ui: &Ui) {
     let (_, warnings, _) = ui::counts(&rep.diagnostics);
+    let weights = if rep.weights.is_empty() { String::new() } else { format!(", {} weights", rep.weights.len()) };
     ui.success(format!(
-        "Built {} {}: {} glyphs, {} files in {}",
+        "Built {} {}: {} glyphs{weights}, {} files in {}",
         rep.family,
         rep.subfamily,
         rep.glyph_count,
         rep.artifacts.len(),
         rep.output_dir.display()
     ));
-    for a in &rep.artifacts {
-        ui.log(format!("  {:<32} {:>9}", a.file_name, human_size(a.size)));
+    for line in file_lines(rep) {
+        ui.log(line);
     }
     if warnings > 0 {
         ui.log(format!("{warnings} warning(s); rerun with -v for details or --strict to fail on them"));
     }
+}
+
+/// The artifact list: flat for a single-style build; for a multi-weight build grouped as the
+/// variable font, then each instance by weight, then the companion files.
+fn file_lines(rep: &BuildReport) -> Vec<String> {
+    let line = |indent: &str, a: &Artifact| format!("{indent}{:<32} {:>9}", a.file_name, human_size(a.size));
+    if rep.weights.is_empty() {
+        return rep.artifacts.iter().map(|a| line("  ", a)).collect();
+    }
+    let mut out = Vec::new();
+    let vf: Vec<&Artifact> = rep.artifacts.iter().filter(|a| a.variable).collect();
+    if !vf.is_empty() {
+        out.push("  Variable font".to_string());
+        out.extend(vf.into_iter().map(|a| line("    ", a)));
+    }
+    for w in &rep.weights {
+        let files: Vec<&Artifact> = rep
+            .artifacts
+            .iter()
+            .filter(|a| a.instance.as_deref() == Some(w.name.as_str()) && a.weight == Some(w.weight))
+            .collect();
+        if files.is_empty() {
+            continue;
+        }
+        let kind = if w.synthetic { ", synthesized" } else { "" };
+        out.push(format!("  {} ({}{kind})", w.name, w.weight));
+        out.extend(files.into_iter().map(|a| line("    ", a)));
+    }
+    let others: Vec<&Artifact> = rep.artifacts.iter().filter(|a| !a.variable && a.instance.is_none()).collect();
+    if !others.is_empty() {
+        out.push("  Other files".to_string());
+        out.extend(others.into_iter().map(|a| line("    ", a)));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -148,6 +189,7 @@ mod tests {
             output_dir: "dist".into(),
             artifacts: vec![],
             diagnostics: diags,
+            weights: vec![],
         }
     }
 
@@ -178,5 +220,41 @@ mod tests {
         assert_eq!(e.exit_code(), 1);
         let e = report(Err(Error::Config("bad".into())), &cfg, false, &ui).unwrap_err();
         assert_eq!(e.exit_code(), 2);
+    }
+
+    #[test]
+    fn multi_weight_files_are_grouped_variable_first() {
+        use myfonty_core::{Format, WeightSummary};
+        let art = |name: &str, f: Format, inst: Option<&str>, w: Option<u16>, var: bool| Artifact {
+            file_name: name.into(),
+            format: Some(f),
+            size: 2048,
+            instance: inst.map(Into::into),
+            weight: w,
+            variable: var,
+            ..Default::default()
+        };
+        let mut r = rep(vec![]);
+        r.weights = vec![
+            WeightSummary { name: "Light".into(), weight: 300, synthetic: true },
+            WeightSummary { name: "Regular".into(), weight: 400, synthetic: false },
+        ];
+        r.artifacts = vec![
+            art("F-VF.ttf", Format::Ttf, None, None, true),
+            art("F-Light.ttf", Format::Ttf, Some("Light"), Some(300), false),
+            art("F-Regular.ttf", Format::Ttf, Some("Regular"), Some(400), false),
+            Artifact { file_name: "F.css".into(), size: 10, ..Default::default() },
+        ];
+        let lines = file_lines(&r);
+        let pos = |needle: &str| {
+            lines.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle}: {lines:?}"))
+        };
+        assert!(pos("Variable font") < pos("F-VF.ttf") && pos("F-VF.ttf") < pos("Light (300, synthesized)"));
+        assert!(pos("F-Light.ttf") < pos("Regular (400)") && pos("F-Regular.ttf") < pos("Other files"));
+        assert!(pos("F.css") > pos("Other files"));
+        // single-style builds stay flat
+        let mut flat = rep(vec![]);
+        flat.artifacts = vec![art("F.ttf", Format::Ttf, None, None, false)];
+        assert_eq!(file_lines(&flat).len(), 1);
     }
 }

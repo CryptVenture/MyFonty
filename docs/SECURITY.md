@@ -70,7 +70,8 @@ dependency tree contains HTTP client crates for its development-server tooling; 
 not use them, the webview loads only bundled files, and the app's content security policy forbids remote
 resources.) Generated CSS and specimen pages reference only the font files you produce.
 
-**Memory safety.** The workspace contains no `unsafe` code, and it is written in safe Rust. Third-party
+**Memory safety.** The workspace is written in safe Rust, with one exception: the Windows font registration
+(`crates/myfonty-core/src/install/windows.rs`, raw Win32 calls behind `cfg(windows)`, see [INSTALL.md](INSTALL.md)). Third-party
 dependencies may use `unsafe` internally; they are limited to well-known, widely used crates and are
 audited in CI (see below).
 
@@ -91,6 +92,22 @@ for a build or open a project of its choosing, but cannot read arbitrary files o
 paths through these commands. Text
 shown in the UI that originates from files (file names, diagnostics) is escaped or set as text; even if a
 case were missed, the CSP blocks inline and remote script. Please report any such case.
+
+**Installing fonts (trust boundary).** `myfonty install` and the desktop **Install** button write outside the
+output folder, so they are deliberately narrow. The destination is always computed by `myfonty-core` from the
+platform (per-user folders only, never a system folder, never elevated); neither the desktop webview nor a
+project file can supply it (only the CLI's explicit `--dest DIR`, which copies and registers nothing). The desktop
+command takes no path at all: the fonts come from the build report of this session, whose output folder must be
+a trusted output folder, like `read_font_bytes`; `overwrite` is a plain boolean. Only `.ttf` / `.otf` regular files
+of at most 64 MiB are read (symbolic links, directories and other types are refused, never followed), each is
+validated first and refused on errors, the bytes that were validated are the bytes written, and files are
+replaced atomically (temp file + rename). An already installed copy is never replaced without confirmation.
+Uninstall deletes only files named in MyFonty's own install record, and refuses a record whose paths are not
+plain font file names inside the family's own folder, so a tampered record cannot delete other files. The record
+lives in the per-user app-data folder, never in the shared font folder. After a successful install the desktop
+app also lets "Show in Finder / File Explorer / Files" reveal the destination folder (taken from core's report,
+never from the webview); on macOS that is `~/Library/Fonts`, so the webview can reveal or open that folder (never
+files inside it as a launch).
 
 **Generated fonts.** Fonts contain only the outlines and metadata you supplied. Output is reproducible
 (`--timestamp` / `SOURCE_DATE_EPOCH`), so you can verify a release artefact by rebuilding it.

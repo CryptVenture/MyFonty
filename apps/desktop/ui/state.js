@@ -9,6 +9,7 @@ export const state = {
   view: 'welcome',       // welcome | glyphs | settings | build | test
   settingsSection: 'names',
 
+  weight: null,          // weight shown by the scrubber (null = the base master); only used with extra weights
   preview: null,         // Preview from core::preview
   previewError: null,
   previewBusy: false,

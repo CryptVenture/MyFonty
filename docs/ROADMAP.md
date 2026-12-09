@@ -28,8 +28,6 @@ output, CSS and specimen, CLI, desktop app, reproducible builds, CI and release 
 
 ## Later
 
-* **Variable fonts.** Interpolate two or more masters (folders with the same file names) into an
-  `fvar` / `gvar` (TrueType) or `CFF2` variable font; weight axis first. *Needs design.*
 * **Colour glyphs.** `COLR` / `CPAL` (v0 layered, then v1 gradients) and an optional `SVG ` table
   from multi-colour SVGs, with flat monochrome fallback outlines.
 * **GPOS marks and composition.** Mark-to-base and mark-to-mark attachment, automatic composition of
@@ -40,8 +38,9 @@ output, CSS and specimen, CLI, desktop app, reproducible builds, CI and release 
   formats, image tracing), glyph post-processors (stroke-contrast, rounding, outline simplification)
   and output formats without forking. Candidates: a Rust trait set in `myfonty-model`, plus an
   out-of-process JSON-over-stdio protocol for scripting languages. *Needs design.*
-* **Multiple styles per project.** Build a whole family (Regular, Bold, Italic) from one project file
-  with shared metrics, linked style names and a combined CSS.
+* **Italics and other axes.** Weight is done (see [WEIGHTS.md](WEIGHTS.md)); a second master set for
+  Italic with linked style names, and further axes (width, optical size), would complete the family.
+  Variable CFF2 output is also not available yet (OTF is written as static instances).
 * **Packaging.** Signed installers everywhere, Homebrew / winget / Scoop / AUR packages, a Docker
   image and a ready-made GitHub Action (`uses: CryptVenture/MyFonty-action`).
 * **Library API stabilisation** and publication of the crates on crates.io once the public types settle.

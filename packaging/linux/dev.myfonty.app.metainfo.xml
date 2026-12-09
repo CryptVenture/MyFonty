@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The <releases> block is regenerated from docs/CHANGELOG.md by packaging/scripts/prepare-bundle.sh. -->
+<component type="desktop-application">
+  <id>dev.myfonty.app</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>MyFonty</name>
+  <summary>Turn a folder of SVG glyphs into fonts</summary>
+  <description>
+    <p>MyFonty turns a folder of SVG drawings into a complete font family: TTF, OTF, WOFF, WOFF2, EOT and SVG fonts, plus CSS and a specimen page.</p>
+    <p>It places and spaces the glyphs optically, can build several weights and a variable font, checks the result and shows a live text tester. Everything runs locally; your files never leave your computer.</p>
+  </description>
+  <launchable type="desktop-id">myfonty-desktop.desktop</launchable>
+  <icon type="stock">myfonty-desktop</icon>
+  <url type="homepage">https://github.com/CryptVenture/MyFonty</url>
+  <url type="bugtracker">https://github.com/CryptVenture/MyFonty/issues</url>
+  <url type="vcs-browser">https://github.com/CryptVenture/MyFonty</url>
+  <url type="contact">https://github.com/CryptVenture/MyFonty/discussions</url>
+  <developer_name>MyFonty contributors</developer_name>
+  <categories>
+    <category>Graphics</category>
+    <category>Publishing</category>
+  </categories>
+  <keywords>
+    <keyword>font</keyword>
+    <keyword>typography</keyword>
+    <keyword>svg</keyword>
+    <keyword>ttf</keyword>
+    <keyword>otf</keyword>
+  </keywords>
+  <provides>
+    <binary>myfonty-desktop</binary>
+    <mediatype>application/x-myfonty-project</mediatype>
+  </provides>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">900</display_length>
+  </requires>
+  <!-- TODO: add screenshots (type="default", 16:9 PNG, hosted at a stable URL) before submitting to Flathub. -->
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.0.0" date="1970-01-01"/>
+  </releases>
+</component>

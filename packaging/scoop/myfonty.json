@@ -1,0 +1,24 @@
+{
+  "version": "@VERSION@",
+  "description": "Turn a folder of SVG glyphs into TTF, OTF, WOFF, WOFF2, EOT and SVG fonts",
+  "homepage": "https://github.com/CryptVenture/MyFonty",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/CryptVenture/MyFonty/releases/download/v@VERSION@/myfonty-@VERSION@-x86_64-pc-windows-msvc.zip",
+      "hash": "@SHA_CLI_WIN@",
+      "extract_dir": "myfonty-@VERSION@-x86_64-pc-windows-msvc"
+    }
+  },
+  "bin": "myfonty.exe",
+  "checkver": { "github": "https://github.com/CryptVenture/MyFonty" },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/CryptVenture/MyFonty/releases/download/v$version/myfonty-$version-x86_64-pc-windows-msvc.zip",
+        "extract_dir": "myfonty-$version-x86_64-pc-windows-msvc"
+      }
+    },
+    "hash": { "url": "$baseurl/SHA256SUMS" }
+  }
+}

@@ -383,6 +383,12 @@ pub fn scale_default_metrics(cfg: &MetricsConfig) -> (MetricsConfig, Option<Diag
 
 /// Place all glyphs. Never fails: problems become diagnostics and sensible fallbacks.
 pub fn place(cfg: &MetricsConfig, inputs: &[GlyphInput<'_>]) -> Placement {
+    place_with_scale(cfg, inputs, None)
+}
+
+/// [`place`] with an optional scale decided elsewhere (a weight master is placed with the scale of
+/// the base master so heavier and lighter weights line up, docs/WEIGHTS.md).
+pub fn place_with_scale(cfg: &MetricsConfig, inputs: &[GlyphInput<'_>], forced_scale: Option<f64>) -> Placement {
     let mut diagnostics = Vec::new();
     let heights = ink_heights(inputs);
 
@@ -431,6 +437,9 @@ pub fn place(cfg: &MetricsConfig, inputs: &[GlyphInput<'_>]) -> Placement {
     let tallest = inputs.iter().filter_map(|g| g.ink).map(|i| i.height()).fold(0.0f64, f64::max);
     let target_cap = f64::from(cfg.cap_height.max(1));
     let (scale, scale_why) = match cfg.scale {
+        _ if forced_scale.is_some_and(|s| s.is_finite() && s > 0.0) => {
+            (forced_scale.unwrap_or(1.0), "taken from the base master".to_string())
+        }
         ScaleMode::Fixed(s) if s.is_finite() && s > 0.0 => (f64::from(s), "fixed".to_string()),
         other => {
             if let ScaleMode::Fixed(s) = other {

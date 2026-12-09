@@ -23,7 +23,7 @@ use crate::common::{Flavor, GlyphBounds, Table, assemble, common_tables_with_bou
 pub const DEFAULT_TOLERANCE: f64 = 0.5;
 
 /// Standard "fontmake" control program: `SCANCTRL` (smart dropout control) + `SCANTYPE`.
-const PREP: [u8; 7] = [0xB8, 0x01, 0xFF, 0x85, 0xB0, 0x04, 0x8D];
+pub(crate) const PREP: [u8; 7] = [0xB8, 0x01, 0xFF, 0x85, 0xB0, 0x04, 0x8D];
 
 /// Coordinates are limited so every point delta fits the 16-bit `glyf` encoding.
 const COORD_LIMIT: f64 = 16383.0;
@@ -114,7 +114,7 @@ pub fn build_ttf_with_tolerance(font: &Font, tolerance: f64) -> Result<Vec<u8>> 
     Ok(assemble(tables, Flavor::TrueType))
 }
 
-fn clamp_u16(v: usize) -> u16 {
+pub(crate) fn clamp_u16(v: usize) -> u16 {
     v.min(u16::MAX as usize) as u16
 }
 
@@ -137,7 +137,7 @@ struct BuiltGlyph {
     contours: usize,
 }
 
-fn round_pt(p: Point, glyph: &str) -> Result<(i32, i32)> {
+pub(crate) fn round_pt(p: Point, glyph: &str) -> Result<(i32, i32)> {
     if !(p.x.is_finite() && p.y.is_finite()) || p.x.abs() > COORD_LIMIT || p.y.abs() > COORD_LIMIT {
         return Err(Error::Build(format!(
             "glyph `{glyph}`: point ({}, {}) is outside the supported coordinate range (+-{COORD_LIMIT})",
@@ -387,7 +387,7 @@ fn point_in_poly(pt: Point, poly: &Poly) -> bool {
 /// True when any contour crosses itself or another contour, or one contour nests inside another
 /// with the same winding direction (both fill under the non-zero rule, so rasterizers that
 /// would otherwise assume non-overlapping contours need the `OVERLAP_SIMPLE` hint).
-fn has_overlap(contours: &[Vec<Pt>]) -> bool {
+pub(crate) fn has_overlap(contours: &[Vec<Pt>]) -> bool {
     let polys: Vec<Poly> = contours.iter().map(|c| flatten(&points_to_path(c))).filter(|p| p.len() >= 3).collect();
     if polys.iter().map(Vec::len).sum::<usize>() > OVERLAP_SEGMENT_CAP {
         return true;

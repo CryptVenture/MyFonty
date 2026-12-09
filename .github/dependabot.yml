@@ -23,8 +23,12 @@ updates:
     commit-message:
       prefix: "deps(desktop)"
 
+  # Workflows and the local composite actions (Dependabot only scans composites listed explicitly).
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/setup-rust
+      - /.github/actions/linux-deps
     schedule:
       interval: weekly
     commit-message:

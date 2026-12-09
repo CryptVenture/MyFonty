@@ -8,6 +8,7 @@ import { mountBuild, runBuild } from './build.js';
 import { mountTester, showTester } from './tester.js';
 import { renderWelcome, remember, forget } from './welcome.js';
 import { allDiagnostics, countBySeverity } from './diagnostics.js';
+import { previewConfig, hasMasters, weightRange } from './weights.js';
 
 // In a plain browser (no Tauri) a mock backend makes the UI inspectable.
 const MOCK = !window.__TAURI__;
@@ -33,17 +34,26 @@ for (const id of ['welcome', ...VIEWS.map((v) => v.id)]) {
 let previewSeq = 0;
 let lastKey = '';
 const previewKey = () => {
-  const { input, style, metrics, features, glyphs, spacing, kerning } = state.cfg;
-  return JSON.stringify({ input, style, metrics, features, glyphs, spacing, kerning });
+  const { input, style, metrics, features, glyphs, spacing, kerning, masters, instances, synthesis } = state.cfg;
+  return JSON.stringify({ input, style, metrics, features, glyphs, spacing, kerning, masters, instances, synthesis });
 };
 
-async function runPreview() {
+/** `scan: false` re-reads only the glyph outlines (used while scrubbing the weight). */
+async function runPreview({ scan = true } = {}) {
   if (!state.cfg) return;
   lastKey = previewKey();
   const my = ++previewSeq;
   state.previewBusy = true;
   emit('preview-busy');
-  const [p, s] = await Promise.allSettled([api.previewFolder(state.cfg), api.scanFolder(state.cfg)]);
+  // Weight rows that are still incomplete are left out, so the glyphs stay visible while editing.
+  const cfg = previewConfig(state.cfg);
+  const range = hasMasters(cfg) ? weightRange(cfg, null) : null;
+  if (!range || (state.weight != null && (state.weight < range[0] || state.weight > range[1]))) state.weight = null;
+  const wanted = state.weight != null && state.weight !== cfg.style.weight ? state.weight : null;
+  const [p, s] = await Promise.allSettled([
+    wanted == null ? api.previewFolder(cfg) : api.previewWeight(cfg, wanted),
+    scan || !state.scan ? api.scanFolder(cfg) : Promise.resolve(state.scan),
+  ]);
   if (my !== previewSeq) return;
   if (p.status === 'fulfilled') { state.preview = p.value; state.previewError = null; } else state.previewError = api.asError(p.reason);
   if (s.status === 'fulfilled') { state.scan = s.value; state.scanError = null; } else state.scanError = api.asError(s.reason);
@@ -52,6 +62,7 @@ async function runPreview() {
   updateRail();
 }
 const schedulePreview = debounce(runPreview, 350);
+const schedulePreviewWeight = debounce(() => runPreview({ scan: false }), 120);
 
 // ---- document state -----------------------------------------------------------------------------------
 
@@ -75,6 +86,8 @@ const ctx = {
     if (previewKey() !== lastKey) schedulePreview();
   },
   refreshNow: () => runPreview(),
+  /** Show the glyphs at `weight` (null = the base master); synthesized weights are computed by the backend. */
+  setWeight(weight) { state.weight = weight; emit('weight'); schedulePreviewWeight(); },
   openSettings(id) { state.settingsSection = id; emit('settings-section'); setView('settings'); },
   goto: (v) => setView(v),
   runBuild: () => runBuild(),
@@ -101,6 +114,7 @@ function loadInfo(info, kind, rememberPath) {
   state.dirty = false;
   state.preview = null; state.previewError = null; state.scan = null; state.scanError = null;
   state.selected = null;
+  state.weight = null;
   state.settingsSection = 'names';
   remember(rememberPath, kind, info.name);
   emit('project');

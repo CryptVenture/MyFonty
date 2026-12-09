@@ -4,6 +4,7 @@ import { fontStack } from './fontstack.js';
 import { h, joinPath, toast, fmtBytes } from './ui.js';
 import { SAMPLES } from './schema.js';
 import { readFontBytes, asError } from './api.js';
+import { testerPlan, wghtSetting, faceWeight } from './weights.js';
 
 let ctx; // { goto, runBuild }
 let root;
@@ -12,7 +13,6 @@ let seq = 0;
 let face = null;
 let familyName = null; // the name we gave `new FontFace` (the face's own getter comes back quoted from WebKit, so it is never used)
 let loadedPath = null;
-const PREFER = ['ttf', 'otf', 'woff2', 'woff'];
 
 export function mountTester(container, context) {
   ctx = context;
@@ -30,7 +30,9 @@ function dropFace() {
   if (face) { document.fonts.delete(face); face = null; familyName = null; }
 }
 
-const fontArtifacts = () => (state.build.report?.artifacts ?? []).filter((a) => a.format && PREFER.includes(a.format)).sort((a, b) => PREFER.indexOf(a.format) - PREFER.indexOf(b.format));
+let plan = null;
+let weight = null; // variable font: current wght
+const fontArtifacts = () => (plan = testerPlan(state.build.report ?? { artifacts: [] }), plan.mode === 'single' ? plan.files : plan.mode === 'variable' ? plan.files : plan.instances.flatMap((i) => i.files));
 
 function render() {
   const arts = fontArtifacts();
@@ -48,12 +50,31 @@ function render() {
   el.size = h('input', { type: 'range', id: 'tester-size', min: 12, max: 240, step: 1, value: state.tester.size, 'aria-valuetext': `${state.tester.size} pixels`,
     oninput: (e) => { state.tester.size = Number(e.target.value); applySize(); } });
   el.sizeOut = h('output', { for: 'tester-size', class: 'mono' });
-  el.fmt = h('select', { id: 'tester-fmt', 'aria-label': 'Font file', onchange: () => load(arts.find((a) => a.file_name === el.fmt.value)) }, arts.map((a) => h('option', { value: a.file_name, text: `${a.format.toUpperCase()} · ${a.file_name}` })));
+  const fileOptions = (list) => list.map((a) => h('option', { value: a.file_name, text: `${a.format.toUpperCase()} · ${a.file_name}` }));
+  el.fmt = h('select', { id: 'tester-fmt', 'aria-label': 'Font file', onchange: () => load(arts.find((a) => a.file_name === el.fmt.value)) }, fileOptions(plan.mode === 'instances' ? plan.instances[0].files : arts));
+  el.weightRow = null;
+  if (plan.mode === 'variable') {
+    const [lo, hi] = plan.range;
+    weight = Math.min(hi, Math.max(lo, weight ?? state.cfg?.style.weight ?? lo));
+    el.wght = h('input', { type: 'range', id: 'tester-wght', min: lo, max: hi, step: 1, value: weight, 'aria-valuetext': `weight ${weight}`,
+      oninput: (e) => { weight = Number(e.target.value); applyWeight(); } });
+    el.wghtOut = h('output', { for: 'tester-wght', class: 'mono' });
+    el.weightRow = h('label', { class: 'inline', for: 'tester-wght' }, 'Weight', el.wght, el.wghtOut);
+  } else if (plan.mode === 'instances') {
+    el.inst = h('select', { id: 'tester-inst', 'aria-label': 'Style',
+      onchange: () => {
+        const i = plan.instances.find((x) => x.name === el.inst.value);
+        el.fmt.replaceChildren(...fileOptions(i.files));
+        load(i.files[0]);
+      } }, plan.instances.map((i) => h('option', { value: i.name, text: `${i.name} · ${i.weight}` })));
+    el.weightRow = h('label', { class: 'inline', for: 'tester-inst' }, 'Style', el.inst);
+  }
   el.status = h('p', { class: 'help', role: 'status', id: 'tester-status' });
   el.samples = h('div', { class: 'chips', role: 'group', 'aria-label': 'Sample text' });
   el.cmp = h('input', { type: 'checkbox', id: 'tester-cmp', onchange: () => { el.compare.hidden = !el.cmp.checked; applySize(); } });
   root.replaceChildren(h('div', { class: 'tester-layout' }, head,
     h('div', { class: 'tester-controls' },
+      el.weightRow,
       h('label', { class: 'inline', for: 'tester-fmt' }, 'Font', el.fmt),
       h('label', { class: 'inline', for: 'tester-size' }, 'Size', el.size, el.sizeOut),
       h('label', { class: 'check', for: 'tester-cmp' }, el.cmp, h('span', { text: 'Compare with a system font' }))),
@@ -61,7 +82,15 @@ function render() {
     h('div', { class: 'tester-stage' }, el.area, el.compare)));
   renderSamples();
   applySize();
-  load(arts[0]);
+  load(plan.mode === 'instances' ? plan.instances[0].files[0] : arts[0]);
+}
+
+/** Variable font: the slider sets the `wght` axis on the sample text (and the system-font comparison stays untouched). */
+function applyWeight() {
+  if (plan?.mode !== 'variable' || !el.wght) return;
+  el.area.style.fontVariationSettings = wghtSetting(weight);
+  el.wght.setAttribute('aria-valuetext', `weight ${weight}`);
+  el.wghtOut.textContent = String(weight);
 }
 
 function renderSamples() {
@@ -90,6 +119,7 @@ function setStatus(text, bad = false) {
 /** Point the sample text (and nothing else) at the loaded face. */
 function useFace(art, size = art.size) {
   el.area.style.fontFamily = fontStack(familyName);
+  applyWeight();
   setStatus(`Loaded ${art.file_name} (${fmtBytes(size)})`);
 }
 
@@ -103,7 +133,8 @@ async function load(art) {
     const bytes = await readFontBytes(path);
     if (my !== seq) return;
     const name = `MyFonty Test ${my}`;
-    const next = new FontFace(name, bytes);
+    // A variable file gets the whole axis as its weight range, so `font-weight` agrees with the slider.
+    const next = plan?.mode === 'variable' ? new FontFace(name, bytes, { weight: faceWeight(plan.range) }) : new FontFace(name, bytes);
     await next.load();
     if (my !== seq) return;
     dropFace();

@@ -17,6 +17,7 @@ apps/desktop/
     index.html app.css app.js     shell, routing, project lifecycle
     schema.js                     THE table settings forms are generated from (labels, ranges, help)
     settings.js glyphs.js build.js tester.js welcome.js   views
+    weights.js weightseditor.js   multi-weight helpers (pure, tested) and the Weights settings editor
     spacing.js kerning.js spacinglayout.js   spacing strip, kerning table/editor, pure layout (tested)
     api.js state.js ui.js glyphart.js diagnostics.js fontstack.js   thin helpers
     tests/*.test.mjs              `node --test ui/tests/*.test.mjs` (pure helpers only)
@@ -29,7 +30,7 @@ apps/desktop/
   path (`metrics.vertical`, `glyphs["U+0067"].bottom`, ...) and sends the whole object back.
   There is no option logic in JS beyond form binding and range checks taken from `schema.js`.
   Defaults come from `get_default_config`; they are only used for the per-field "Reset" button.
-* Changing anything that affects geometry (input, style, metrics, features, per-glyph overrides)
+* Changing anything that affects geometry (input, style, metrics, features, per-glyph overrides, weights, synthesis)
   re-runs `scan_folder` + `preview_folder` after a 350 ms debounce; stale results are dropped.
   Names, web and output settings never trigger a preview.
 * `Preview` glyphs carry y-flipped path data; `glyphart.js` draws them in a
@@ -52,16 +53,24 @@ apps/desktop/
 | `load_config_file(path)` / `save_config_file(path, config)` | `core::load_config` (`.toml`, `.json`, `.myfonty` only) / `core::save_config` (format by extension, in-folder paths relative, atomic); saving is limited to a project file that was opened or chosen in the save dialog |
 | `metadata_advice(config)` | `core::metadata_advice` (`MF050`-`MF059`), called on every edit for the Build view's live chips |
 | `update_project_version(path, version)` | `core::update_project_version`: writes only `names.version` (TOML edited in place); same save restriction |
-| `scan_folder(config)` | `core::scan` (as `ScanView`) |
+| `scan_folder(config)` | `core::scan` plus `core::scan_weights` (as `ScanView`; `masters[]` lists every weight folder with its file count and the stems missing from it, empty without extra weights) |
 | `preview_folder(config)` | `core::preview`, on a blocking thread |
+| `preview_weight(config, weight)` | `core::preview_weight`: the glyph outlines at `weight` (`null` = base master), interpolated or synthesized exactly as a build makes them. Used by the weight scrubber; nothing is cached |
 | `build_font(config)` | `core::build` with a `ProgressSink` that emits `progress`; after success also `core::apply_version_bump`, returned as `report.new_version` (the UI applies it) |
 | `validate_font(path)` | `core::validate_file`, only for fonts inside a known build output folder |
 | `read_font_bytes(path)` | raw bytes (`ArrayBuffer`), same restriction |
+| `install_fonts(format, variable, overwrite)` | `core::install` for the fonts of this session's last build (`format` `"ttf"`/`"otf"`/null, plain booleans, **no path**); returns `{status: installed\|up-to-date\|already-installed, ...}`. `already-installed` writes nothing: the UI shows a dialog (*Replace installed copy* / *Cancel*) and only on confirm calls again with `overwrite = true`. The build's output folder must be a trusted output folder |
+| `uninstall_fonts()`, `install_status()`, `platform_info()` | `core::uninstall` / `core::install_status` for that build's family; platform name, file-manager name and hint for the button label. See [INSTALL.md](INSTALL.md) |
 | `reveal_in_file_manager(path)` | `tauri-plugin-opener` (folder: open, file or `.app`-style folder: reveal); only inside the open project's folders |
-| `pick_folder`, `pick_project_file`, `pick_save_project(directory, fileName)` | `tauri-plugin-dialog` (called from Rust, so the webview needs no dialog permission). Open accepts `.toml`, `.json`, `.myfonty`; Save has a TOML and a JSON filter and appends `.toml` to a name without a project extension |
+| `pick_folder(title, start)`, `pick_project_file`, `pick_save_project(directory, fileName)` | `tauri-plugin-dialog` (called from Rust, so the webview needs no dialog permission). Open accepts `.toml`, `.json`, `.myfonty`; Save has a TOML and a JSON filter and appends `.toml` to a name without a project extension |
 | `path_kind(path)` | routes dropped paths (`dir` / `file` / `missing`) |
 | `set_document_state(title, dirty)` | window title + close-guard flag |
 | `quit_app()` | exit without the guard (after the UI asked) |
+
+**Trust.** Fonts are readable only inside build output folders; project and folder paths only after the user
+opened or picked them. Weight folders count as project folders: a master folder in an opened project, or one
+chosen with `pick_folder`, may be revealed in the file manager. `preview_weight` and `scan_folder` only read the
+folders named in the config they are given, like `preview_folder`.
 
 Errors reject with `{ kind, message, diagnostics[] }` (`kind`: `io`, `config`, `svg`, `build`,
 `not-implemented`, `diagnostics`, `busy`, `other`).
@@ -80,7 +89,8 @@ Events to the UI: `progress`, `menu` (payload = menu item id), `close-requested`
   cap height, x-height, baseline and descent, and writes `bottom`, `align`, `advance`, `scale`,
   `unicode`, `name`, `ignore` into `cfg.glyphs[<file stem>]`. The bottom panel lists diagnostics
   (severity chips, "Go to glyph") and a Files tab with the filename-to-Unicode mapping.
-* **Settings**: Names and license, Style, Metrics (auto / frame / tight / ink explained inline plus a
+  With extra weights, see **Weights** below.
+* **Settings**: Names and license, Style, Weights, Metrics (auto / frame / tight / ink explained inline plus a
   live metrics diagram), Spacing & kerning, Features, Source files, Output formats, Web.
 * **Spacing & kerning** (Settings): side-bearing mode (auto / uniform / keep, explained inline), a looseness
   slider (0.3 to 3, live readout), sampling depth, tracking, automatic kerning on/off with threshold and limit
@@ -96,18 +106,70 @@ Events to the UI: `progress`, `menu` (payload = menu item id), `close-requested`
   `glyphs.<stem>.lsb/rsb` (empty or "Reset to automatic" removes the override). A small "In context" strip
   shows the glyph between H and n. Diagnostics `MF060` to `MF063` use the generic list; `MF063` carries a
   glyph, so it gets "Go to glyph". The Build result mentions `kerning_pairs`.
+* **Weights** (Settings, see [WEIGHTS.md](WEIGHTS.md) and [VARIABLE.md](VARIABLE.md)): make a family with
+  more than one weight.
+  * *Base weight* is a read-only note: your SVG folder at `style.weight` (change it under Style).
+  * *Extra weights* is a list (`[[masters]]`): name, weight 1 to 1000 (number box plus presets Thin 100,
+    ExtraLight 200, Light 300, Regular 400, Medium 500, SemiBold 600, Bold 700, ExtraBold 800, Black 900), and a
+    source: **Synthesize from the base** (optional *growth per side* override, `grow`) or **Folder of SVGs**
+    (`dir`, chosen with the native folder dialog that opens next to the base folder; a folder picked this way can
+    be shown in the file manager like the input folder, and a project's master folders are trusted when it is
+    opened). Rows are checked as you type with the same rules as core (unique weights and names, whole numbers,
+    folders needed); a row that is still incomplete is left out of the preview but must be fixed before building.
+  * *Extra instances* (`[[instances]]`): named styles between the weights, such as Medium 500; they must lie
+    inside the range of the weights and may not repeat one.
+  * *What to build*: the variable font (`variable.enabled`) and/or one font file per style
+    (`variable.static_instances`); turning both off is an error.
+  * *Synthesized weights*: strength, contrast (empty = measured), corners (sharp / rounded / cut), sharp-corner
+    limit, keep baseline and heights, space each weight again; each with plain-language help.
+  * **Weight scrubber** (Glyphs, above the grid, shown when there are extra weights): a slider over the weight
+    range with the master names as ticks (italic = synthesized, accent mark = instance). Dragging it calls
+    `preview_weight` (debounced, outlines only, no re-scan), so you SEE a synthesized weight before building. It
+    is a preview only: glyph adjustments and spacing you set apply to every weight. *Back to base* returns to the base.
+  * **Coverage**: Files and mapping lists every weight folder (files found, glyphs missing) and adds one column
+    per drawn weight showing, for each glyph, `missing` (no drawing), `held flat` (the drawing does not match the
+    base, so the base shape is used) or `repaired`, taken from the importer diagnostics `MF071` to `MF073`
+    (matched by the master name in the message) and the folder comparison. The glyph detail pane shows the same
+    states under *Weight folders*; the "Only unmapped files" filter becomes "Only files with issues".
 * **Build**: a **Metadata** card (family, style, version, designer, vendor ID, copyright, license, license
   URL; the same controls and labels as Settings, built from `schema.js`, so editing marks the project edited)
   with live review chips from core (`MF050`-`MF059`) and an *Edit all in Settings* link; *After a successful
   build, increase the version*; the Build button (warnings never block it, they only show a notice); progress
   by stage; the version used and what the bump did; file sizes, "Show in Finder / File Explorer", validation
   summary. When a bump applies and a project file is open with no other unsaved changes, the file is updated
-  at once; otherwise the project is marked edited and the result says to save. **Test**: edit sample text with the built font and a size slider.
+  at once; otherwise the project is marked edited and the result says to save. With extra weights the This build
+  card has a Weights row and the Files list is grouped: the variable font first (`<Family>-VF.*`), then every
+  static style by weight with its files, then the web files and manifest, each group with its size (from
+  `Artifact.variable` / `instance` / `weight`).
+  **Install on this computer** (see [INSTALL.md](INSTALL.md)): a button (*this Mac / this PC / this computer*), a
+  format select (TTF default, remembered in `localStorage`; only formats that were built), a "Just for me" note
+  (no administrator rights), disabled while building. The result line says "Installed N fonts to <folder>" with
+  the OS hint (restart open apps) and **Uninstall**; an already installed, different copy first asks *Replace
+  installed copy / Cancel*, an identical one says "already up to date". "Show in Finder" works because the
+  server trusts the install destination for reveal after a successful install (see [SECURITY.md](SECURITY.md)).
+  Code: `src-tauri/src/install.rs` (commands; the last build report is kept in the app state), `ui/install.js`
+  (pure, tested), `ui/installview.js` (the block).
+  **Test**: edit sample text with the built font and a size slider. For a variable build the tester loads the
+  `-VF` file (`new FontFace(name, bytes, { weight: "min max" })`) and a **Weight** slider sets
+  `font-variation-settings: "wght" N` on the sample (the family is still built with `fontStack`); with static
+  styles only, a **Style** select picks the instance and the Font select its file.
 * **Save** writes the open project file (Cmd/Ctrl+S); *Save As* chooses TOML or JSON by extension. The window title shows the project and "Edited";
   closing or switching with unsaved changes asks first.
 
 Shortcuts: Open folder Cmd/Ctrl+Shift+O, Open project Cmd/Ctrl+O, Save Cmd/Ctrl+S, Build
 Cmd/Ctrl+B, views Cmd/Ctrl+1 to 4, shortcut list Cmd/Ctrl+/.
+
+## Licence and distribution package
+
+Names & license has a **License** drop-down above the license text and URL. The list, its texts and the
+recognition of what you typed come from `myfonty-core` (`license_options`, `recognize_license`); picking a
+standard license fills the two fields (after asking, if they hold text you wrote), "Custom" changes
+nothing. The same drop-down is in the Build view's Metadata card. Output formats > Distribution package
+switches the zip on (license, own license file, extra files, name). After a build the zip is listed with its
+size and a Show in Finder / File Explorer button; **Package now** zips the last build again without building
+(command `package_build`). Licence and extra files are chosen with `pick_file`; the app refuses paths
+that were not chosen in the dialog or listed in the project file. Not exercised in a real window: the
+visual layout of the new fields.
 
 ## Adding a setting
 
@@ -123,7 +185,8 @@ cargo run                      # debug app (loads ../ui directly)
 cargo test                     # helper tests; add MYFONTY_SAMPLE_DIR=... -- --ignored for the e2e smoke test
 cargo clippy --all-targets -- -D warnings
 cargo install tauri-cli --version '^2' --locked
-cargo tauri build              # installers for the host OS (dmg/app, msi/nsis, deb/rpm/AppImage)
+packaging/scripts/prepare-bundle.sh   # from the repo root: licences + metainfo into src-tauri/resources (needs cargo-about)
+cargo tauri build --config tauri.bundle.conf.json   # installers (Linux: omit --config) for the host OS (dmg/app, msi/nsis, deb/rpm/AppImage)
 ```
 
 Linux needs the usual Tauri prerequisites (`webkit2gtk-4.1`, `libayatana-appindicator3`, ...).

@@ -99,9 +99,37 @@ fn summary(file: &Path, cfg: &Config, format: ProjectFormat, declared: Option<u3
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();
     let _ = writeln!(s, "Bump version  {bump}");
+    if !cfg.masters.is_empty() {
+        let _ = writeln!(s, "Weights       {}", weights_line(cfg));
+        let outputs = [("variable font", cfg.variable.enabled), ("static instances", cfg.variable.static_instances)]
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(n, _)| *n)
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let _ = writeln!(s, "Weight output {outputs}");
+    }
     let _ = writeln!(s, "Overrides     {} per-glyph", cfg.glyphs.len());
     let _ = writeln!(s, "Strict        {}", if cfg.strict { "yes" } else { "no" });
     s
+}
+
+/// `Light 300 (synthesized), Regular 400 (base), Bold 700 (folder bold), Medium 500 (instance)`, by weight.
+fn weights_line(cfg: &Config) -> String {
+    let base = if cfg.names.subfamily.is_empty() { "Regular" } else { cfg.names.subfamily.as_str() };
+    let mut v: Vec<(u16, String)> = vec![(cfg.style.weight, format!("{base} {} (base)", cfg.style.weight))];
+    for m in &cfg.masters {
+        let how = match &m.dir {
+            Some(d) => format!("folder {}", d.display()),
+            None => "synthesized".into(),
+        };
+        v.push((m.weight, format!("{} {} ({how})", m.name, m.weight)));
+    }
+    for i in &cfg.instances {
+        v.push((i.weight, format!("{} {} (instance)", i.name, i.weight)));
+    }
+    v.sort_by_key(|(w, _)| *w);
+    v.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join(", ")
 }
 
 fn require_project_name(p: &Path, what: &str) -> Result<(), CliError> {
@@ -178,5 +206,25 @@ mod tests {
             assert!(s.contains(needle), "{needle} missing from\n{s}");
         }
         assert!(summary(Path::new("p.json"), &c, ProjectFormat::Json, None).contains("(JSON, no format_version)"));
+        assert!(!s.contains("Weights"), "single-style projects have no weights line");
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn summary_lists_the_weights() {
+        use myfonty_core::{InstanceConfig, MasterConfig};
+        let mut c = Config::default();
+        c.masters = vec![
+            MasterConfig { name: "Bold".into(), weight: 700, dir: Some("bold".into()), grow: None },
+            MasterConfig { name: "Light".into(), weight: 300, dir: None, grow: None },
+        ];
+        c.instances = vec![InstanceConfig { name: "Medium".into(), weight: 500 }];
+        c.variable.static_instances = false;
+        let s = summary(Path::new("p.toml"), &c, ProjectFormat::Toml, Some(1));
+        assert!(
+            s.contains("Weights       Light 300 (synthesized), Regular 400 (base), Medium 500 (instance), Bold 700 (folder bold)"),
+            "{s}"
+        );
+        assert!(s.contains("Weight output variable font\n"), "{s}");
     }
 }

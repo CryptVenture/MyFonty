@@ -66,6 +66,9 @@ pub fn open_project(path: &Path) -> Result<ProjectInfo> {
     let mut config = myfonty_core::load_config(path)?;
     config.input.dir = tidy(&config.input.dir);
     config.output.dir = tidy(&config.output.dir);
+    for dir in config.masters.iter_mut().filter_map(|m| m.dir.as_mut()) {
+        *dir = tidy(dir);
+    }
     let name = if config.names.family.is_empty() {
         family_from_dir(path.parent().unwrap_or(path))
     } else {
@@ -167,6 +170,9 @@ pub struct Trust {
     reveal_roots: BTreeSet<PathBuf>,
     /// Project files the UI may overwrite.
     save_targets: BTreeSet<PathBuf>,
+    /// Files the packaging may read (licence file, extras): picked in the native file dialog or
+    /// named by an opened project file.
+    read_files: BTreeSet<PathBuf>,
 }
 
 impl Trust {
@@ -201,10 +207,40 @@ impl Trust {
         }
     }
 
+    /// A file the user picked in the native dialog: packaging may read it.
+    pub fn trust_read_file(&mut self, path: &Path) {
+        if let Ok(c) = std::fs::canonicalize(path) {
+            self.read_files.insert(c);
+        }
+    }
+
+    /// Refuse a configuration whose licence file or extra files did not come from the file dialog
+    /// or the project file: the webview cannot make the app read an arbitrary path.
+    pub fn authorize_package_inputs(&self, cfg: &Config) -> Result<()> {
+        let files = cfg.package.license_file.iter().chain(cfg.package.extra.iter());
+        for f in files {
+            let ok = std::fs::canonicalize(f).is_ok_and(|c| self.read_files.contains(&c));
+            if !ok {
+                return Err(Error::Config(format!(
+                    "{} was not chosen in this app or listed in the project file; pick it again with Choose...",
+                    f.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Trust everything an opened project refers to.
     pub fn trust_project(&mut self, info: &ProjectInfo) {
+        for f in info.config.package.license_file.iter().chain(info.config.package.extra.iter()) {
+            self.trust_read_file(f);
+        }
         self.trust_output_dir(&info.config.output.dir);
         self.trust_reveal_dir(&info.config.input.dir);
+        // Weight folders of a multi-weight project are project folders too.
+        for dir in info.config.masters.iter().filter_map(|m| m.dir.as_deref()) {
+            self.trust_reveal_dir(dir);
+        }
         if let Some(p) = &info.project_path {
             self.trust_save_target(Path::new(p));
         }
@@ -306,6 +342,31 @@ mod tests {
         // Opening the folder picks the project file up.
         let via_folder = open_folder(&dir).unwrap();
         assert_eq!(via_folder.config, cfg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn master_folders_roundtrip_relative_and_are_trusted_with_the_project() {
+        use myfonty_core::MasterConfig;
+        let dir = scratch("masters");
+        let (svgs, bold) = (dir.join("Regular"), dir.join("Bold"));
+        std::fs::create_dir_all(&svgs).unwrap();
+        std::fs::create_dir_all(&bold).unwrap();
+        let mut cfg = config_for_folder(&svgs);
+        cfg.output.dir = dir.join("out");
+        cfg.masters = vec![
+            MasterConfig { name: "Bold".into(), weight: 700, dir: Some(bold.clone()), grow: None },
+            MasterConfig { name: "Light".into(), weight: 300, dir: None, grow: Some(-8.0) },
+        ];
+        let file = dir.join(PROJECT_FILE);
+        save_project(&cfg, &file).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("dir = \"Bold\""), "{text}");
+        let back = open_project(&file).unwrap();
+        assert_eq!(back.config, cfg);
+        let mut t = Trust::default();
+        t.trust_project(&back);
+        assert!(t.authorize_reveal(&bold).is_ok(), "master folders are project folders");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

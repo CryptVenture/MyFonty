@@ -14,6 +14,7 @@ use crate::generate::{self, ImportedGlyph};
 use crate::placement::{self, GlyphInput};
 use crate::spacing::{self, SpaceInput};
 use crate::svg::{self, ParseOutput};
+use crate::weights;
 use crate::{ImportResult, Mapping, ScanEntry, kerning};
 
 /// OpenType `unitsPerEm` limits.
@@ -47,14 +48,52 @@ fn is_whitespace_mapping(m: &Mapping) -> bool {
     matches!(m, Mapping::Codepoint(c) if c.is_whitespace())
 }
 
+/// Per-glyph facts that later stages (weight synthesis) need to re-space a glyph like the base was.
+#[derive(Debug, Clone)]
+pub(crate) struct GlyphMeta {
+    pub mapping: Mapping,
+    pub lsb: Option<f64>,
+    pub rsb: Option<f64>,
+    pub fixed_advance: bool,
+    pub scale_set: bool,
+}
+
+/// Everything one folder import produces.
+pub(crate) struct StageOut {
+    pub font: Font,
+    pub diags: Vec<Diagnostic>,
+    pub spacing: spacing::SpacingReport,
+    /// Aligned with `font.glyphs`; `None` for generated glyphs.
+    pub meta: Vec<Option<GlyphMeta>>,
+    pub scale: f64,
+    pub plan: placement::Plan,
+    pub sctx: spacing::Ctx,
+    /// The metrics the import used (default values already scaled to the em).
+    pub metrics: myfonty_model::MetricsConfig,
+}
+
 pub(crate) fn run(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportResult> {
     validate(cfg)?;
+    let mut out = stage(cfg, None, progress, "")?;
+    if !cfg.masters.is_empty() {
+        weights::attach(cfg, &mut out, progress)?;
+    }
+    Ok(ImportResult { font: out.font, diagnostics: out.diags, spacing: out.spacing })
+}
 
+/// Import one folder (`cfg.input.dir`). `forced_scale` is set for weight masters: they use the
+/// base master's scale and already-scaled default metrics. `label` prefixes progress messages.
+pub(crate) fn stage(
+    cfg: &Config,
+    forced_scale: Option<f64>,
+    progress: &dyn ProgressSink,
+    label: &str,
+) -> Result<StageOut> {
     progress.emit(ProgressEvent {
         stage: Stage::Scan,
         current: 0,
         total: 1,
-        message: format!("scanning {}", cfg.input.dir.display()),
+        message: format!("{label}scanning {}", cfg.input.dir.display()),
     });
     let scan = crate::scan(cfg)?;
     let mut diags = scan.diagnostics;
@@ -68,7 +107,7 @@ pub(crate) fn run(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportRes
         stage: Stage::Scan,
         current: 1,
         total: 1,
-        message: format!("{} SVG file(s)", entries.len()),
+        message: format!("{label}{} SVG file(s)", entries.len()),
     });
 
     if entries.is_empty() {
@@ -88,7 +127,10 @@ pub(crate) fn run(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportRes
                 stage: Stage::Import,
                 current: n,
                 total,
-                message: e.file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
+                message: format!(
+                    "{label}{}",
+                    e.file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+                ),
             });
             out
         })
@@ -115,7 +157,11 @@ pub(crate) fn run(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportRes
     }
 
     // Defaults are 1000-unit values: scale them to the configured em (explicit values are kept).
-    let (effective_metrics, scaled_note) = placement::scale_default_metrics(&cfg.metrics);
+    let (effective_metrics, scaled_note) = if forced_scale.is_some() {
+        (cfg.metrics.clone(), None)
+    } else {
+        placement::scale_default_metrics(&cfg.metrics)
+    };
     diags.extend(scaled_note);
     let effective_cfg = Config { metrics: effective_metrics, ..cfg.clone() };
     let cfg = &effective_cfg;
@@ -133,7 +179,7 @@ pub(crate) fn run(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportRes
             over: overrides.get(&e.stem.nfc().collect::<String>()).copied(),
         })
         .collect();
-    let mut placement = placement::place(&cfg.metrics, &inputs);
+    let mut placement = placement::place_with_scale(&cfg.metrics, &inputs, forced_scale);
     diags.extend(std::mem::take(&mut placement.diagnostics));
 
     // Spacing: optical side bearings (only where the placement stage chose `ink` bearings).
@@ -195,6 +241,7 @@ pub(crate) fn run(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportRes
     let glyphs = generate::assemble(cfg, imported, &metrics, &mut diags);
     let mut font = Font {
         kerning: Vec::new(),
+        variation: None,
         names: cfg.names.clone(),
         style: cfg.style.clone(),
         metrics,
@@ -208,7 +255,45 @@ pub(crate) fn run(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportRes
         stage: Stage::Import,
         current: total,
         total,
-        message: format!("{} glyphs", font.glyphs.len()),
+        message: format!("{label}{} glyphs", font.glyphs.len()),
     });
-    Ok(ImportResult { font, diagnostics: diags, spacing: spacing_report })
+
+    // Per-glyph facts for later re-spacing, aligned with the final glyph order: the first `.notdef`
+    // file becomes glyph 0, every other imported glyph follows its file order.
+    let meta_of = |e: &ScanEntry| {
+        let o = overrides.get(&e.stem.nfc().collect::<String>()).copied();
+        GlyphMeta {
+            mapping: e.mapping.clone(),
+            lsb: o.and_then(|o| o.lsb).filter(|v| v.is_finite()).map(f64::from),
+            rsb: o.and_then(|o| o.rsb).filter(|v| v.is_finite()).map(f64::from),
+            fixed_advance: o.is_some_and(|o| o.advance.is_some()),
+            scale_set: o.is_some_and(|o| o.scale.is_some()),
+        }
+    };
+    let first_notdef = ok.iter().position(|(e, _)| matches!(e.mapping, Mapping::NotDef));
+    let mut rest = ok.iter().enumerate().filter(|(i, _)| Some(*i) != first_notdef).map(|(_, (e, _))| meta_of(e));
+    let meta: Vec<Option<GlyphMeta>> = font
+        .glyphs
+        .iter()
+        .enumerate()
+        .map(|(gi, g)| {
+            if g.kind != myfonty_model::GlyphKind::Imported {
+                None
+            } else if gi == 0 {
+                first_notdef.map(|i| meta_of(ok[i].0))
+            } else {
+                rest.next()
+            }
+        })
+        .collect();
+    Ok(StageOut {
+        font,
+        diags,
+        spacing: spacing_report,
+        meta,
+        scale: placement.plan.scale,
+        plan: placement.plan,
+        sctx,
+        metrics: cfg.metrics.clone(),
+    })
 }

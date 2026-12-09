@@ -1,12 +1,14 @@
 // Settings: forms generated from schema.js. Values bind straight to the Config JSON.
 import { state, on, getPath, setPath } from './state.js';
-import { h, clear, svgEl, esc } from './ui.js';
+import { h, clear, svgEl, esc, modal } from './ui.js';
+import { needsOverwriteConfirm, presetFields, optionById } from './package.js';
 import { SECTIONS, FORMATS, findField } from './schema.js';
-import { pickFolder } from './api.js';
+import { pickFolder, pickFile, licenseOptions, recognizeLicense } from './api.js';
 import { GUIDES, metricsOf } from './glyphart.js';
 import { safePath } from './ui.js';
 import { spacingPanel } from './kerning.js';
 import { spacingStrip } from './spacing.js';
+import { weightsEditor } from './weightseditor.js';
 
 let ctx; // { edited(kind, path), openSettings }
 let root;
@@ -19,6 +21,7 @@ export function mountSettings(container, context) {
   on('project', render);
   on('settings-section', render);
   on('preview', refreshDiagram);
+  loadCatalog();
 }
 
 export function render() {
@@ -39,6 +42,7 @@ export function render() {
     h('header', { class: 'panel-head' }, h('h2', { text: sec.title }), h('p', { class: 'blurb', text: sec.blurb })));
   if (sec.diagram) panel.append(diagram());
   if (sec.custom === 'spacing') panel.append(spacingStrip({ ctx, id: 'sp-strip', title: 'Preview text' }));
+  if (sec.custom === 'weights') panel.append(weightsEditor(ctx));
   for (const g of sec.groups) {
     panel.append(h('fieldset', { class: 'group' }, h('legend', { text: g.title }), h('div', { class: 'fields' }, g.fields.map(field))));
   }
@@ -57,8 +61,22 @@ function write(path, value) {
   syncResets();
   refreshDiagram();
   ctx.edited('config', path);
+  if (path === 'names.license' || path === 'names.license_url') syncLicenses();
 }
 function syncResets() { for (const r of resetters) r(); }
+
+// ---- licence drop-down: the catalog and the recognition come from the backend (core) ------------------
+
+let catalog = null;
+const licenseSyncs = new Set();
+async function loadCatalog() {
+  catalog = await licenseOptions().catch(() => []);
+  syncLicenses();
+}
+function syncLicenses() {
+  for (const f of [...licenseSyncs]) { if (!f.el.isConnected) licenseSyncs.delete(f); else f(); }
+}
+
 
 /** The same field controls as the Settings forms, for other views (the Build view's metadata card).
  *  Edits go through the same `write()`, so they mark the project edited exactly like Settings does. */
@@ -199,6 +217,66 @@ function makeControl(spec, id) {
       }
       sync();
       return { el: h('div', {}, boxes, warn), focusId: `${id}-${FORMATS[0].value}`, input: null };
+    }
+    case 'license': {
+      let shown = 'custom';
+      let seq = 0;
+      const sel = h('select', { id });
+      const fill = () => {
+        const list = catalog?.length ? catalog : [{ id: 'custom', label: 'Custom (write my own text)' }];
+        sel.replaceChildren(...list.map((o) => h('option', { value: o.id, text: o.label })));
+        sel.value = shown;
+      };
+      const sync = async () => {
+        const my = ++seq;
+        const id_ = await recognizeLicense(read('names.license') ?? '', read('names.license_url') ?? '').catch(() => null);
+        if (my !== seq) return;
+        shown = id_ ?? 'custom';
+        fill();
+      };
+      sync.el = sel;
+      licenseSyncs.add(sync);
+      fill();
+      sync();
+      sel.onchange = async () => {
+        const next = optionById(catalog ?? [], sel.value);
+        const fields = presetFields(next);
+        if (!fields) { shown = sel.value; return; }
+        if (needsOverwriteConfirm(state.cfg.names, optionById(catalog, shown), next)) {
+          const ok = await modal({ title: 'Replace the license text?', body: h('p', { text: `The license text and URL you wrote are replaced by the standard ones for “${next.label}”.` }),
+            buttons: [{ label: 'Keep mine', value: 'no' }, { label: 'Replace', value: 'yes', primary: true }] });
+          if (ok !== 'yes') { fill(); return; }
+        }
+        shown = next.id;
+        write('names.license', fields.license);
+        write('names.license_url', fields.license_url);
+        for (const [name, v] of [['f-names-license', fields.license], ['f-names-license_url', fields.license_url]]) {
+          for (const pre of ['', 'b-']) { const el = document.getElementById(pre + name); if (el) el.value = v; }
+        }
+        sync();
+      };
+      return { el: sel, input: sel };
+    }
+    case 'file': {
+      const input = h('input', { id, type: 'text', readOnly: true, value: cur ?? '', placeholder: 'Built-in text' });
+      const set = (v) => { input.value = v ?? ''; write(path, v); };
+      return { el: h('div', { class: 'dir-row' }, input,
+        h('button', { type: 'button', class: 'btn', text: 'Choose…', onclick: async () => { const f = await pickFile(spec.label).catch(() => null); if (f) set(f); } }),
+        h('button', { type: 'button', class: 'btn btn-quiet', text: 'Clear', onclick: () => set(null) })), input };
+    }
+    case 'files': {
+      const list = h('ul', { class: 'artifacts', id });
+      const draw = () => {
+        const files = read(path) ?? [];
+        list.replaceChildren(...files.map((f, i) => h('li', { class: 'artifact' }, h('span', { class: 'art-name', title: f, text: f }),
+          h('button', { type: 'button', class: 'btn btn-quiet btn-sm', 'aria-label': `Remove ${f}`, text: 'Remove', onclick: () => { write(path, files.filter((_, j) => j !== i)); draw(); } }))));
+      };
+      draw();
+      const add = h('button', { type: 'button', class: 'btn', text: 'Add file…', onclick: async () => {
+        const f = await pickFile(spec.label).catch(() => null);
+        if (f && !(read(path) ?? []).includes(f)) { write(path, [...(read(path) ?? []), f]); draw(); }
+      } });
+      return { el: h('div', {}, list, add), focusId: id, input: null };
     }
     default:
       return { el: h('span', { text: `Unsupported field type ${spec.type}` }), input: null };

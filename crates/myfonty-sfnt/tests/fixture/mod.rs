@@ -107,6 +107,7 @@ pub fn sample_font() -> Font {
 
     Font {
         kerning: Vec::new(),
+        variation: None,
         names: FontNames {
             family: "Test Font".into(),
             copyright: "Copyright (c) Test".into(),

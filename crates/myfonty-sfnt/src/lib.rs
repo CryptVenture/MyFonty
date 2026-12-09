@@ -8,6 +8,9 @@ mod opentype;
 mod os2_data;
 mod truetype;
 mod validate;
+mod validate_var;
+mod variable;
+mod varmodel;
 
 pub use common::{
     Flavor, GlyphBounds, ResolvedNames, Table, assemble, common_tables, common_tables_with_bounds, maxp_cff,
@@ -16,6 +19,7 @@ pub use common::{
 pub use gpos::{KernLayout, KerningStats, LEGACY_KERN_MAX_PAIRS, kerning_stats};
 pub use truetype::{DEFAULT_TOLERANCE, build_ttf_with_tolerance};
 pub use validate::{describe, validate};
+pub use variable::{GlyphPoints, build_variable_ttf, compatible_master_points};
 
 /// TrueType (glyf) font bytes (cubic -> quadratic tolerance 0.5 font unit).
 pub fn build_ttf(font: &Font) -> Result<Vec<u8>> {

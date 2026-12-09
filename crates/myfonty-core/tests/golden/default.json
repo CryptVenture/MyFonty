@@ -86,6 +86,29 @@
     "unicode_range": false
   },
   "kerning": [],
+  "masters": [],
+  "instances": [],
+  "variable": {
+    "enabled": true,
+    "static_instances": true
+  },
+  "synthesis": {
+    "strength": 1.0,
+    "contrast": null,
+    "corners": "miter",
+    "miter_limit": 4.0,
+    "keep_heights": true,
+    "respace": true
+  },
+  "package": {
+    "enabled": false,
+    "name": null,
+    "license": "auto",
+    "license_file": null,
+    "readme": true,
+    "checksums": true,
+    "extra": []
+  },
   "glyphs": {},
   "strict": false,
   "ignore": []

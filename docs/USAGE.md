@@ -117,6 +117,8 @@ For a family called "Hand Drawn" (the base name is `HandDrawn-Regular`, change i
 | `HandDrawn-Regular-specimen.html` | Open in a browser: glyph grid and a live type tester |
 | `myfonty.json` | Manifest: files, sizes, hashes, glyph map (for scripts) |
 
+With extra weights the names and the set of files differ: see [4. Making a multi-weight family](#4-making-a-multi-weight-family).
+
 Use it on a web page:
 
 ```html
@@ -126,7 +128,109 @@ Use it on a web page:
 
 Installing on a computer or phone: see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#installing-the-fonts).
 
-## 4. Headless and CI
+
+### Installing the fonts on this computer
+
+Press **Install on this Mac / PC / computer** in the Build view, or run `myfonty install` (or
+`myfonty build --install`). The TTFs (or OTFs with `--format otf`) are installed for your user only, with no
+administrator rights; a family with weights installs its static instances (`--variable` installs the variable
+font instead). If the fonts are already installed you are asked before the installed copy is replaced. Restart
+apps that were already open. Details, locations and removal: [INSTALL.md](INSTALL.md).
+
+## 4. Making a multi-weight family
+
+One family with several weights (Light, Regular, Bold ...) becomes a **variable font** (one file that
+holds every weight and everything in between) plus ordinary **static fonts** for each weight. Your folder
+is the **base master**; you add weights either by drawing them or by letting MyFonty synthesize them. The
+design background is in [WEIGHTS.md](WEIGHTS.md), the variable font in [VARIABLE.md](VARIABLE.md).
+
+**A. Draw every weight.** One folder per weight, **the same file names in each**:
+
+```
+my-font/
+  Regular/   A.svg  B.svg  ...  myfonty.toml
+  Light/     A.svg  B.svg  ...
+  Bold/      A.svg  B.svg  ...
+```
+
+```toml
+# my-font/Regular/myfonty.toml  (or a myfonty.toml next to the three folders)
+[input]
+dir = "."                      # the Regular folder is the base master
+[style]
+weight = 400
+
+[[masters]]
+name = "Light"
+weight = 300
+dir = "../Light"
+
+[[masters]]
+name = "Bold"
+weight = 700
+dir = "../Bold"
+```
+
+```sh
+myfonty build my-font/Regular -c my-font/Regular/myfonty.toml
+# or without a project file
+myfonty build my-font/Regular --master Light:300:my-font/Light --master Bold:700:my-font/Bold
+```
+
+**B. Synthesize.** Draw only the Regular and let MyFonty grow and thin the outlines:
+
+```sh
+myfonty build my-font/Regular --master Light:300 --master Bold:700 --instance Medium:500
+```
+
+Tune the result with `--synth-strength`, `--synth-corners round` (soft shapes) or per master `grow`; the
+desktop app previews the synthesized weights with a slider before you build. Mix both: drawn Bold, synthesized
+Light.
+
+**What you get** (for the family "Hand Drawn"; spaces are dropped from file names):
+
+| File | Use |
+|---|---|
+| `HandDrawn-VF.woff2` / `.woff` / `.ttf` | The variable font: every weight in one file |
+| `HandDrawn-Light.ttf` ... `HandDrawn-Bold.woff2` | One static font per weight, in every selected format |
+| `HandDrawn.css`, `HandDrawn-specimen.html`, `myfonty.json` | `@font-face` rules, specimen with a weight slider, manifest |
+
+Switch parts off with `--no-variable` or `--no-static-instances`. EOT, OTF and SVG have no variable form, so
+for those formats you only get the static instances (info `MF080`-`MF082`). Static `.otf` and `.eot` files
+are written per weight like any other format.
+
+**Use it on a page.** The stylesheet declares one variable `@font-face` with a weight range and, for old
+browsers, the static fonts:
+
+```css
+@import url("HandDrawn.css");
+h1 { font-family: "Hand Drawn"; font-weight: 300; }   /* a named weight */
+p  { font-family: "Hand Drawn"; font-weight: 450; }   /* any value in the range works with the variable font */
+.fine { font-variation-settings: "wght" 350; }        /* same axis, low level; font-weight is preferred */
+```
+
+Prefer `font-weight`: it also picks the right static file when only static instances are served.
+`font-variation-settings` always overrides it, so mixing them is confusing. Details in
+[WEB-USAGE.md](WEB-USAGE.md#variable-fonts-and-weights).
+
+**When something is off:**
+
+* *A diagnostic about a missing glyph in a master* (importer diagnostics `MF070`-`MF079`): the Bold folder
+  lacks a file or has a different file name. The glyph is held flat or repaired from the base so the build goes
+  on; fix the name or add the file. `myfonty scan` lists missing glyphs per weight folder, and the desktop
+  glyph table shows them per master.
+* A master whose outline has a different structure from the base (other number of contours or points) cannot
+  be interpolated; draw it with the same structure or synthesize that weight.
+* Configuration errors (duplicate weight, an instance outside the masters, an empty name) stop the build
+  with exit code 2 before anything is written; see [CONFIG.md](CONFIG.md#masters-extra-weights).
+
+### Hand the font to others: the distribution package
+
+`myfonty build ./svgs --package` (or Settings > Output formats > Distribution package) adds one zip
+to the output folder with every font and web file, the licence, a README and checksums. See
+[PACKAGING.md](PACKAGING.md).
+
+## 5. Headless and CI
 
 ### Reproducible builds
 
@@ -203,7 +307,7 @@ jq '.diagnostics[] | select(.severity != "info")' report.json
 
 Shell completions and man pages: `myfonty completions zsh`, `myfonty man --out ./man`.
 
-## 5. Where to go next
+## 6. Where to go next
 
 | Question | Document |
 |---|---|
@@ -212,4 +316,5 @@ Shell completions and man pages: `myfonty completions zsh`, `myfonty man --out .
 | How are spacing and kerning made, and how do I adjust them? | [SPACING.md](SPACING.md), [CONFIG.md](CONFIG.md#spacing) |
 | Why is my `g` floating? | [PLACEMENT.md](PLACEMENT.md), [TROUBLESHOOTING.md](TROUBLESHOOTING.md) |
 | What is inside the files? | [FORMATS.md](FORMATS.md) |
+| Several weights, variable fonts? | [WEIGHTS.md](WEIGHTS.md), [VARIABLE.md](VARIABLE.md) |
 | How is it built? | [ARCHITECTURE.md](ARCHITECTURE.md) |

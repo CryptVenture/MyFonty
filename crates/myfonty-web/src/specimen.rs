@@ -11,6 +11,7 @@ use myfonty_model::*;
 
 use crate::css::{css, unicode_range};
 use crate::escape::{base64, css_string, html, url_path};
+use crate::weights::{Groups, fmt_weight, weight_range, weight_summaries};
 
 /// Fonts are embedded in this preference order.
 const EMBED_ORDER: [Format; 4] = [Format::Woff2, Format::Woff, Format::Ttf, Format::Otf];
@@ -20,15 +21,43 @@ const MAX_EMBED_BYTES: u64 = 6 * 1024 * 1024;
 const SAMPLE: &str = "The quick brown fox jumps over the lazy dog 0123456789";
 
 /// Generate the specimen page. The font file chosen for embedding is read from
-/// `cfg.output.dir` (where the build has already written it); see [`specimen_with_font`] for the
-/// I/O-free variant.
+/// `cfg.output.dir` (where the build has already written it); see [`specimen_with_font`] and
+/// [`specimen_embedded`] for the I/O-free variants.
 pub fn specimen(font: &Font, cfg: &Config, artifacts: &[Artifact]) -> Result<String> {
+    if !Groups::of(artifacts).is_plain() {
+        let files: Vec<(String, Vec<u8>)> = artifacts
+            .iter()
+            .filter(|a| a.format.is_some() && a.size <= MAX_EMBED_BYTES)
+            .filter_map(|a| {
+                Some((a.file_name.clone(), std::fs::read(Path::new(&cfg.output.dir).join(&a.file_name)).ok()?))
+            })
+            .collect();
+        let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+        return specimen_embedded(font, cfg, artifacts, &refs);
+    }
     let embedded = EMBED_ORDER.iter().find_map(|&f| {
         let a = artifacts.iter().find(|a| a.format == Some(f) && a.size <= MAX_EMBED_BYTES)?;
         let bytes = std::fs::read(Path::new(&cfg.output.dir).join(&a.file_name)).ok()?;
         Some((f, bytes))
     });
     specimen_with_font(font, cfg, artifacts, embedded.as_ref().map(|(f, b)| (*f, b.as_slice())))
+}
+
+/// Like [`specimen`] for a multi-weight family (artifacts carrying `instance` / `variable`), with
+/// the bytes of the font files supplied by the caller as `(artifact file name, bytes)`. The variable
+/// font (or, without one, each static instance) is inlined as a `data:` URI when its bytes are given
+/// and the page stays below the embedding budget; otherwise it is referenced by relative URL.
+/// A single-style build behaves like [`specimen_with_font`] with the best listed file.
+pub fn specimen_embedded(font: &Font, cfg: &Config, artifacts: &[Artifact], files: &[(&str, &[u8])]) -> Result<String> {
+    if Groups::of(artifacts).is_plain() {
+        let embed = EMBED_ORDER.iter().find_map(|&f| {
+            let a = artifacts.iter().find(|a| a.format == Some(f))?;
+            let bytes = files.iter().find(|(n, _)| *n == a.file_name)?.1;
+            Some((f, bytes))
+        });
+        return specimen_with_font(font, cfg, artifacts, embed);
+    }
+    page(font, cfg, artifacts, Faces::Multi(multi_faces(font, artifacts, files)))
 }
 
 /// Like [`specimen`], with the font bytes to embed supplied by the caller (`None` = reference the
@@ -39,29 +68,113 @@ pub fn specimen_with_font(
     artifacts: &[Artifact],
     embed: Option<(Format, &[u8])>,
 ) -> Result<String> {
+    page(font, cfg, artifacts, Faces::Single(embed))
+}
+
+/// How the page's `mf-specimen` font is supplied.
+enum Faces<'a> {
+    /// One face (`embed` = inline bytes of the best artifact, `None` = relative URL).
+    Single(Option<(Format, &'a [u8])>),
+    /// Multi-weight family: the ready-to-use `@font-face` rules.
+    Multi(String),
+}
+
+/// `@font-face` rules of a multi-weight specimen: one range face for the variable font, otherwise
+/// one face per static instance. `files` supplies bytes to inline (within one shared size budget).
+fn multi_faces(font: &Font, artifacts: &[Artifact], files: &[(&str, &[u8])]) -> String {
+    let groups = Groups::of(artifacts);
+    let mut budget = MAX_EMBED_BYTES as usize;
+    let mut pick = |arts: &[&Artifact]| -> Option<String> {
+        let a = EMBED_ORDER.iter().find_map(|&f| arts.iter().find(|a| a.format == Some(f)).copied())?;
+        let fmt = a.format?;
+        let bytes = files.iter().find(|(n, _)| *n == a.file_name).map(|(_, b)| *b).filter(|b| b.len() <= budget);
+        Some(match bytes {
+            Some(b) => {
+                budget -= b.len();
+                format!("url(\"data:{};base64,{}\") format(\"{}\")", fmt.mime(), base64(b), fmt.css_format())
+            }
+            None => format!("url(\"{}\") format(\"{}\")", css_string(&url_path(&a.file_name)), fmt.css_format()),
+        })
+    };
+    let mut o = String::new();
+    if !groups.variable.is_empty() {
+        let weight = weight_range(font)
+            .map_or_else(|| "normal".to_string(), |(lo, hi)| format!("{} {}", fmt_weight(lo), fmt_weight(hi)));
+        if let Some(src) = pick(&groups.variable) {
+            let _ = writeln!(
+                o,
+                "@font-face{{font-family:\"mf-specimen\";src:{src};font-weight:{weight};font-style:normal;font-display:block}}"
+            );
+        }
+    } else {
+        for (_, weight, arts) in &groups.instances {
+            if let Some(src) = pick(arts) {
+                let _ = writeln!(
+                    o,
+                    "@font-face{{font-family:\"mf-specimen\";src:{src};font-weight:{weight};font-style:normal;font-display:block}}"
+                );
+            }
+        }
+    }
+    o
+}
+
+fn page(font: &Font, cfg: &Config, artifacts: &[Artifact], faces: Faces<'_>) -> Result<String> {
+    let embed = match &faces {
+        Faces::Single(e) => *e,
+        Faces::Multi(_) => None,
+    };
+    let weights = weight_summaries(font);
+    let multi = matches!(faces, Faces::Multi(_));
     let family = html(&font.names.family);
-    let style = font.subfamily();
+    let style = if multi { "Variable".to_string() } else { font.subfamily() };
     let mut o = String::with_capacity(32 * 1024 + embed.map_or(0, |e| e.1.len() * 4 / 3));
 
     o.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
     o.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     o.push_str("<meta name=\"color-scheme\" content=\"light dark\">\n");
-    let _ = writeln!(o, "<title>{family} {} \u{2013} type specimen</title>", html(&style));
+    if multi {
+        let _ = writeln!(o, "<title>{family} \u{2013} type specimen</title>");
+    } else {
+        let _ = writeln!(o, "<title>{family} {} \u{2013} type specimen</title>", html(&style));
+    }
     o.push_str("<style>\n");
-    o.push_str(&font_face_rule(artifacts, embed));
+    match &faces {
+        Faces::Single(e) => o.push_str(&font_face_rule(artifacts, *e)),
+        Faces::Multi(rules) => o.push_str(rules),
+    }
     o.push_str(&STYLE.replace("/*DARK*/", DARK_VARS));
+    if multi {
+        o.push_str(WEIGHT_STYLE);
+    }
     o.push_str("</style>\n</head>\n<body>\n");
 
     // Header
     o.push_str("<a class=\"skip\" href=\"#glyphs\">Skip to glyph grid</a>\n<header class=\"top\">\n<div>\n");
     let _ = writeln!(o, "<h1 class=\"family\">{family}</h1>");
-    let _ = writeln!(o, "<p class=\"sub\">{} \u{b7} version {}</p>", html(&style), html(&font.names.version));
+    if multi {
+        let list: Vec<String> = weights.iter().map(|w| format!("{} {}", html(&w.name), w.weight)).collect();
+        let _ =
+            writeln!(o, "<p class=\"sub\">{} \u{b7} version {}</p>", list.join(" \u{b7} "), html(&font.names.version));
+    } else {
+        let _ = writeln!(o, "<p class=\"sub\">{} \u{b7} version {}</p>", html(&style), html(&font.names.version));
+    }
     o.push_str("</div>\n<button type=\"button\" id=\"theme\" class=\"btn\">Theme: auto</button>\n</header>\n<main>\n");
-    if embed.is_none() && !artifacts.iter().any(|a| a.format.is_some_and(|f| EMBED_ORDER.contains(&f))) {
+    let any_face = match &faces {
+        Faces::Single(_) => {
+            embed.is_some() || artifacts.iter().any(|a| a.format.is_some_and(|f| EMBED_ORDER.contains(&f)))
+        }
+        Faces::Multi(rules) => !rules.is_empty(),
+    };
+    if !any_face {
         o.push_str("<p class=\"notice\" role=\"status\">No web font file was produced for this build, so glyphs are shown in a fallback font.</p>\n");
     }
 
-    tester(&mut o, font);
+    tester(
+        &mut o,
+        font,
+        multi.then(|| WeightUi { variable: !Groups::of(artifacts).variable.is_empty(), weights: &weights }),
+    );
     metrics(&mut o, font);
     glyph_grid(&mut o, font);
     ligatures_and_alternates(&mut o, font);
@@ -70,7 +183,11 @@ pub fn specimen_with_font(
 
     o.push_str("</main>\n<footer class=\"foot\"><p>Generated by MyFonty.</p></footer>\n");
     o.push_str("<script>\n");
-    o.push_str(SCRIPT);
+    if multi {
+        o.push_str(&SCRIPT.replace("})();\n", &format!("{WEIGHT_SCRIPT}}})();\n")));
+    } else {
+        o.push_str(SCRIPT);
+    }
     o.push_str("</script>\n</body>\n</html>\n");
     Ok(o)
 }
@@ -136,16 +253,52 @@ fn cp_label(c: char) -> String {
     format!("U+{:04X}", c as u32)
 }
 
-fn tester(o: &mut String, font: &Font) {
+/// What the type tester needs to offer weight choices.
+struct WeightUi<'a> {
+    /// A variable font is on the page: a slider can reach any weight, not only the instances.
+    variable: bool,
+    weights: &'a [crate::WeightSummary],
+}
+
+fn tester(o: &mut String, font: &Font, weights: Option<WeightUi<'_>>) {
     o.push_str("<section aria-labelledby=\"tester-h\" class=\"card\">\n<h2 id=\"tester-h\">Type tester</h2>\n");
     o.push_str("<div class=\"controls\"><label for=\"size\">Size</label><input type=\"range\" id=\"size\" min=\"8\" max=\"240\" value=\"64\"><output id=\"size-out\" for=\"size\">64 px</output></div>\n");
+    if let Some(w) = &weights {
+        let (lo, hi) = weight_range(font).unwrap_or((400.0, 400.0));
+        let default = w.weights.iter().find(|x| x.weight == font.style.weight).map_or(font.style.weight, |x| x.weight);
+        if w.variable {
+            let _ = writeln!(
+                o,
+                "<div class=\"controls\"><label for=\"weight\">Weight</label><input type=\"range\" id=\"weight\" min=\"{}\" max=\"{}\" step=\"1\" value=\"{default}\" data-variable=\"1\"><output id=\"weight-out\" for=\"weight\">{default}</output></div>",
+                fmt_weight(lo),
+                fmt_weight(hi),
+            );
+        }
+        o.push_str("<div class=\"controls insts\" role=\"group\" aria-label=\"Named weights\">");
+        for x in w.weights {
+            let _ = write!(
+                o,
+                "<button type=\"button\" class=\"btn inst\" data-weight=\"{}\">{} <span class=\"count\">{}</span></button>",
+                x.weight,
+                html(&x.name),
+                x.weight
+            );
+        }
+        o.push_str("</div>\n");
+    }
     o.push_str("<label for=\"tester\" class=\"sr\">Editable sample text</label>\n");
     let _ = writeln!(
         o,
         "<textarea id=\"tester\" class=\"tester\" rows=\"3\" spellcheck=\"false\" style=\"font-size:64px\">{}</textarea>",
         html(&sample_text(font))
     );
-    o.push_str("<p class=\"hint\">Edit the text above to preview it in this font. Weight is fixed: this specimen shows a single style.</p>\n</section>\n");
+    if weights.as_ref().is_some_and(|w| w.variable) {
+        o.push_str("<p class=\"hint\">Edit the text above to preview it in this font. Drag the weight slider or pick a named weight: the page uses one variable font, so every weight in between is available.</p>\n</section>\n");
+    } else if weights.is_some() {
+        o.push_str("<p class=\"hint\">Edit the text above to preview it in this font. Pick a named weight: each one is its own static font file.</p>\n</section>\n");
+    } else {
+        o.push_str("<p class=\"hint\">Edit the text above to preview it in this font. Weight is fixed: this specimen shows a single style.</p>\n</section>\n");
+    }
 }
 
 fn metrics(o: &mut String, font: &Font) {
@@ -421,6 +574,24 @@ a{color:var(--accent)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 "#;
 
+/// Extra rules for a multi-weight page: the chosen weight (`--mf-w`) drives every sample.
+const WEIGHT_STYLE: &str = r#".family,.tester,.g,.detail .big{font-weight:var(--mf-w,400)}
+.insts{flex-wrap:wrap}
+.inst[aria-pressed=true]{border-color:var(--accent);border-width:2px}
+"#;
+
+/// Weight controls: slider (variable font) and named-weight buttons. Runs inside the main IIFE.
+const WEIGHT_SCRIPT: &str = r#"var w=d.getElementById('weight'),wo=d.getElementById('weight-out'),insts=d.querySelectorAll('.inst');
+function setw(v){v=String(v);r.style.setProperty('--mf-w',v);
+if(w){t.style.fontVariationSettings='"wght" '+v;}
+insts.forEach(function(b){if(b.dataset.weight===v)b.setAttribute('aria-pressed','true');else b.removeAttribute('aria-pressed');});
+if(w){w.value=v;wo.textContent=v;}}
+if(w)w.addEventListener('input',function(){setw(w.value);});
+insts.forEach(function(b){b.addEventListener('click',function(){setw(b.dataset.weight);});});
+var first=insts.length?insts[0].dataset.weight:'400';
+setw(w?w.value:(d.querySelector('.inst[data-weight="400"]')?'400':first));
+"#;
+
 const SCRIPT: &str = r#"(function(){
 var d=document,r=d.documentElement;
 var t=d.getElementById('tester'),s=d.getElementById('size'),out=d.getElementById('size-out');
@@ -613,5 +784,65 @@ mod tests {
         assert!(display(&[' ']).is_none());
         assert!(display(&['\u{200B}']).is_none());
         assert_eq!(display(&['f', 'i']).unwrap(), "fi");
+    }
+
+    fn weighted_page(variable: bool, statics: bool, files: &[(&str, &[u8])]) -> String {
+        let arts = testfont::weighted_artifacts(&[Format::Woff2, Format::Ttf], variable, statics);
+        specimen_embedded(&testfont::weighted_font(), &Config::default(), &arts, files).unwrap()
+    }
+
+    #[test]
+    fn variable_specimen_embeds_the_variable_font_and_has_a_weight_slider() {
+        let s = weighted_page(true, true, &[("TestSans-VF.woff2", b"vfbytes"), ("TestSans-Bold.woff2", b"bold")]);
+        assert!(s.contains("data:font/woff2;base64,dmZieXRlcw=="), "variable font inlined");
+        assert!(!s.contains("base64,Ym9sZA=="), "static instances are not inlined next to a variable font");
+        assert!(s.contains("font-weight:300 700;font-style:normal;font-display:block"));
+        assert!(s.contains("<input type=\"range\" id=\"weight\" min=\"300\" max=\"700\" step=\"1\" value=\"400\""));
+        assert!(s.contains("<label for=\"weight\">Weight</label>"));
+        for name in ["Light", "Regular", "Medium", "Bold"] {
+            assert!(s.contains("class=\"btn inst\" data-weight=") && s.contains(name));
+        }
+        assert!(s.contains("fontVariationSettings='\"wght\" '+v") && s.contains("--mf-w"));
+        // strict-CSP friendly: still one inline script, no external requests, nothing but our own tags
+        assert_eq!(s.matches("<script>").count(), 1);
+        for needle in ["<link", "<img", "<iframe", "<script src", "@import", "url(http", "<base"] {
+            assert!(!s.contains(needle), "found `{needle}`");
+        }
+        assert!(s.contains("Light 300 \u{b7} Regular 400 \u{b7} Medium 500 \u{b7} Bold 700"));
+    }
+
+    #[test]
+    fn static_only_specimen_has_one_face_per_instance_and_no_slider() {
+        let s = weighted_page(false, true, &[("TestSans-Bold.woff2", b"bold")]);
+        assert_eq!(s.matches("@font-face{font-family:\"mf-specimen\"").count(), 4);
+        assert!(
+            s.contains("base64,Ym9sZA==")
+                && s.contains("src:url(\"TestSans-Light.woff2\") format(\"woff2\");font-weight:300")
+        );
+        assert!(!s.contains("id=\"weight\""));
+        assert!(s.contains("data-weight=\"700\""));
+    }
+
+    #[test]
+    fn multi_weight_specimen_references_files_when_bytes_are_missing() {
+        let s = weighted_page(true, false, &[]);
+        assert!(s.contains("src:url(\"TestSans-VF.woff2\") format(\"woff2\");font-weight:300 700"));
+        assert!(!s.contains("data:font"));
+    }
+
+    #[test]
+    fn plain_specimen_is_unchanged_by_the_multi_weight_code() {
+        let s = page(None);
+        assert!(!s.contains("--mf-w") && !s.contains("id=\"weight\"") && !s.contains("insts"));
+        assert!(s.contains("Weight is fixed"));
+    }
+
+    #[test]
+    fn instance_names_are_escaped_in_the_specimen() {
+        let mut font = testfont::weighted_font();
+        font.variation.as_mut().unwrap().instances[1].name = "<b>Reg\"</b>".into();
+        let arts = testfont::weighted_artifacts(&[Format::Woff2], true, false);
+        let s = specimen_embedded(&font, &Config::default(), &arts, &[]).unwrap();
+        assert!(!s.contains("<b>Reg") && s.contains("&lt;b&gt;Reg&quot;&lt;/b&gt;"));
     }
 }

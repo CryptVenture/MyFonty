@@ -1,0 +1,40 @@
+# DRAFT / EXPERIMENTAL - not built in CI and not tested. Starting point for a Flathub submission.
+# Flathub needs: a verified app id (dev.myfonty.app requires control of the myfonty.dev domain, otherwise use
+# io.github.cryptventure.MyFonty everywhere), screenshots in the metainfo, offline cargo sources
+# (flatpak-cargo-generator.py on both Cargo.lock files) and a release tarball URL + sha256.
+# Local try:  flatpak-builder --user --install --force-clean build packaging/flatpak/dev.myfonty.app.yml
+app-id: dev.myfonty.app
+runtime: org.gnome.Platform
+runtime-version: "48"
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: myfonty-desktop
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Users open SVG folders and write fonts anywhere they choose: use the file chooser portal where possible,
+  # fall back to the home directory because projects reference sibling folders by relative path.
+  - --filesystem=home
+  # No --share=network: MyFonty never opens network connections (docs/SECURITY.md).
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/myfonty/cargo
+modules:
+  - name: myfonty
+    buildsystem: simple
+    build-commands:
+      - cargo --offline build --release --manifest-path apps/desktop/src-tauri/Cargo.toml --features custom-protocol
+      - install -Dm755 apps/desktop/src-tauri/target/release/myfonty-desktop /app/bin/myfonty-desktop
+      - install -Dm644 packaging/linux/dev.myfonty.app.metainfo.xml /app/share/metainfo/dev.myfonty.app.metainfo.xml
+      - install -Dm644 packaging/linux/dev.myfonty.app.xml /app/share/mime/packages/dev.myfonty.app.xml
+      - install -Dm644 apps/desktop/src-tauri/icons/icon.png /app/share/icons/hicolor/512x512/apps/dev.myfonty.app.png
+      - install -Dm644 LICENSE /app/share/licenses/dev.myfonty.app/LICENSE
+    sources:
+      - type: git
+        url: https://github.com/CryptVenture/MyFonty.git
+        tag: v0.1.0   # TODO: pin tag + commit for each release
+      # - generated-sources.json   (flatpak-cargo-generator output)

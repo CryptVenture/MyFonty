@@ -88,7 +88,6 @@ fn preview_json_is_additive() {
 }
 
 #[test]
-#[ignore = "needs the kerning pipeline (myfonty-import merges [[kerning]] into Font.kerning); remove once it lands"]
 fn kerning_off_leaves_only_manual_pairs_in_preview_and_report() {
     let t = tempfile::tempdir().unwrap();
     let mut c = project(t.path());

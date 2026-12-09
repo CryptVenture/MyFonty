@@ -1,264 +1,600 @@
 name: Release
 
-# Push a tag such as `v0.1.0` to build everything and attach it to a DRAFT GitHub release.
-# Review the draft, edit the notes, then publish it by hand. See docs/RELEASING.md.
+# Pushing a tag `vX.Y.Z` builds every installer, smoke-tests them and creates a DRAFT GitHub release.
+# A maintainer reviews the draft and clicks Publish; nothing here publishes a release by itself.
+# Manual runs (workflow_dispatch) with `dry_run: true` (default) build and test everything and keep the
+# result as workflow artifacts only. See docs/RELEASING.md (steps, secrets, first-run checklist).
 #
-# Signing is OPTIONAL. Without the secrets below the workflow still produces working (unsigned)
-# installers; macOS will show a Gatekeeper warning and Windows SmartScreen will warn on first run.
-#
-#   macOS (Developer ID + notarisation)
-#     APPLE_CERTIFICATE            base64 of the exported .p12 Developer ID Application certificate
-#     APPLE_CERTIFICATE_PASSWORD   password of that .p12
-#     APPLE_SIGNING_IDENTITY       e.g. "Developer ID Application: Example Ltd (TEAMID1234)"
-#     APPLE_ID, APPLE_PASSWORD     Apple ID and an app-specific password (notarisation)
-#     APPLE_TEAM_ID                10-character team id
-#   Windows
-#     Configure `bundle.windows.signCommand` / `certificateThumbprint` in
-#     apps/desktop/src-tauri/tauri.conf.json (Azure Trusted Signing, a code-signing certificate
-#     or an HSM) and provide whatever credentials that command needs as repository secrets.
+# Optional signing secrets (all steps skip cleanly when they are absent):
+#   macOS    APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
+#            APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID        (or APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_P8)
+#   Windows  WINDOWS_CERTIFICATE (base64 .pfx) WINDOWS_CERTIFICATE_PASSWORD
+#            or Azure Trusted Signing: AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET
+#            + variables TRUSTED_SIGNING_ENDPOINT TRUSTED_SIGNING_ACCOUNT TRUSTED_SIGNING_PROFILE
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Existing tag to (re)build, e.g. v0.1.0"
-        required: true
+      ref:
+        description: "Tag, branch or SHA to build (empty = the ref this run was started on)"
+        type: string
+        default: ""
+      dry_run:
+        description: "Build and test everything but do not create a release"
+        type: boolean
+        default: true
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.ref || github.ref }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  TAG: ${{ github.event.inputs.tag || github.ref_name }}
-  GH_TOKEN: ${{ github.token }}
+  CARGO_NET_RETRY: 10
+  REF: ${{ inputs.ref || github.ref }}
 
 jobs:
-  prepare:
-    name: Create draft release
-    runs-on: ubuntu-latest
+  # ---------------------------------------------------------------------------------------------
+  plan:
+    name: Verify versions and plan
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
     outputs:
-      version: ${{ steps.meta.outputs.version }}
-      release_id: ${{ steps.release.outputs.release_id }}
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      publish: ${{ steps.v.outputs.publish }}
+      arm: ${{ steps.v.outputs.arm }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
-      - name: Check that the tag matches the crate versions
-        id: meta
-        run: |
-          version="${TAG#v}"
-          ws=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -n1)
-          app=$(sed -n 's/^version *= *"\(.*\)"/\1/p' apps/desktop/src-tauri/Cargo.toml | head -n1)
-          echo "tag=$TAG workspace=$ws desktop=$app"
-          test "$version" = "$ws" || { echo "::error::tag $TAG != workspace version $ws"; exit 1; }
-          test "$version" = "$app" || { echo "::error::tag $TAG != desktop app version $app"; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Create (or find) the draft release
-        id: release
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Check that tag, Cargo.toml files, tauri.conf.json and the changelog agree
+        id: v
+        env:
+          IS_PRIVATE: ${{ github.event.repository.private }}
+          ARM_VAR: ${{ vars.ENABLE_ARM_RUNNERS }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          version="${TAG#v}"
-          # Release notes: the matching section of docs/CHANGELOG.md, else GitHub's generated notes.
-          awk -v v="$version" '
-            $0 ~ "^## \\[" v "\\]" { on=1; next }
-            on && /^## \[/ { exit }
-            on { print }
-          ' docs/CHANGELOG.md > notes.md || true
-          id=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.tag_name==\"${TAG}\") | .id" | head -n1)
-          if [ -z "$id" ]; then
-            if [ -s notes.md ]; then
-              gh release create "$TAG" --draft --verify-tag --title "MyFonty ${version}" --notes-file notes.md
-            else
-              gh release create "$TAG" --draft --verify-tag --title "MyFonty ${version}" --generate-notes
-            fi
-            id=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.tag_name==\"${TAG}\") | .id" | head -n1)
+          short="${REF#refs/tags/}"; short="${short#refs/heads/}"
+          is_tag=false; case "$REF" in refs/tags/v*|v[0-9]*) is_tag=true ;; esac
+          if [ "$is_tag" = true ]; then
+            version=$(packaging/scripts/check-versions.sh "$short")
+          else
+            version=$(ALLOW_UNRELEASED=1 packaging/scripts/check-versions.sh)
           fi
-          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+          publish=false
+          if [ "$is_tag" = true ] && [ "${DRY_RUN:-false}" != true ]; then publish=true; fi
+          # GitHub-hosted Arm runners are free for public repositories only.
+          arm=false
+          if [ "$IS_PRIVATE" = false ] || [ "$ARM_VAR" = true ]; then arm=true; fi
+          { echo "version=$version"; echo "tag=v$version"; echo "publish=$publish"; echo "arm=$arm"; } >> "$GITHUB_OUTPUT"
+          echo "### Release plan" >> "$GITHUB_STEP_SUMMARY"
+          echo "version \`$version\`, ref \`$REF\`, publish draft: \`$publish\`, Arm runners: \`$arm\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Extract the changelog section (release notes)
+        run: |
+          mkdir -p dist-release
+          packaging/scripts/changelog-section.sh "${{ steps.v.outputs.version }}" > dist-release/changelog-section.md
+          if [ ! -s dist-release/changelog-section.md ]; then echo "_No changelog section found for this version._" > dist-release/changelog-section.md; fi
+          cat dist-release/changelog-section.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: dist-release/changelog-section.md
+          retention-days: 7
 
+  # fmt, clippy, tests on 3 OSes, MSRV, rustdoc, desktop app, cargo-deny (reused from ci.yml)
+  ci:
+    name: CI
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ inputs.ref || github.ref }}
+    permissions:
+      contents: read
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-audit
+      - run: cargo audit --file Cargo.lock
+      - run: cargo audit --file apps/desktop/src-tauri/Cargo.lock
+
+  # Licences + man pages + completions are architecture independent: build them once.
+  assets:
+    name: Licences, man pages, completions
+    needs: plan
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: assets
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-about
+      - name: THIRD-PARTY-LICENSES (fails on any licence not accepted in packaging/licenses/about.toml)
+        run: packaging/scripts/gen-licenses.sh
+      - name: Man pages and shell completions
+        run: |
+          cargo build --release --locked -p myfonty-cli
+          packaging/scripts/gen-cli-assets.sh target/release/myfonty target/assets
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: common-assets
+          path: |
+            target/assets
+            packaging/licenses/out
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------------------------
   cli:
-    name: CLI ${{ matrix.name }}
-    needs: prepare
+    name: CLI ${{ matrix.label }}
+    needs: [plan, assets]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: linux-x64
-            os: ubuntu-latest
-            targets: x86_64-unknown-linux-gnu
-            archive: tar.gz
-          - name: linux-arm64
-            os: ubuntu-latest
-            targets: aarch64-unknown-linux-gnu
-            archive: tar.gz
-          - name: macos-universal
-            os: macos-latest
-            targets: x86_64-apple-darwin,aarch64-apple-darwin
-            archive: tar.gz
-          - name: windows-x64
-            os: windows-latest
-            targets: x86_64-pc-windows-msvc
-            archive: zip
+          - { label: macos-universal, os: macos-14, triple: universal-apple-darwin, rust: "aarch64-apple-darwin x86_64-apple-darwin", experimental: false }
+          # musl = statically linked, runs on any distribution regardless of glibc (cargo-zigbuild supplies the cross linker).
+          - { label: linux-x64-musl, os: ubuntu-22.04, triple: x86_64-unknown-linux-musl, rust: x86_64-unknown-linux-musl, zig: true, pkgs: true, experimental: false }
+          - { label: linux-arm64-musl, os: ubuntu-22.04, triple: aarch64-unknown-linux-musl, rust: aarch64-unknown-linux-musl, zig: true, pkgs: true, experimental: false }
+          - { label: windows-x64, os: windows-latest, triple: x86_64-pc-windows-msvc, rust: x86_64-pc-windows-msvc, experimental: false }
+          # Cross build with the MSVC ARM64 tools of the runner image; cannot be run in CI, so experimental.
+          - { label: windows-arm64, os: windows-latest, triple: aarch64-pc-windows-msvc, rust: aarch64-pc-windows-msvc, experimental: true }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
-      - uses: dtolnay/rust-toolchain@stable
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          targets: ${{ matrix.targets }}
-      - uses: Swatinem/rust-cache@v2
+          name: common-assets
+          path: .
+      - uses: ./.github/actions/setup-rust
         with:
-          key: cli-${{ matrix.name }}
-
-      - name: Install the arm64 cross linker
-        if: matrix.name == 'linux-arm64'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
-
+          targets: ${{ matrix.rust }}
+          cache-key: cli-${{ matrix.label }}
+      - name: Install zig + cargo-zigbuild
+        if: matrix.zig
+        run: python3 -m pip install --user ziglang cargo-zigbuild && echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
       - name: Build
         shell: bash
         run: |
-          for t in $(echo "${{ matrix.targets }}" | tr ',' ' '); do
-            cargo build --release --locked -p myfonty-cli --target "$t"
-          done
-
-      - name: Package
-        shell: bash
-        run: |
           set -euo pipefail
-          version="${{ needs.prepare.outputs.version }}"
-          stage="myfonty-${version}-${{ matrix.name }}"
-          mkdir -p "$stage" dist
-          exe=myfonty
-          [ "${{ runner.os }}" = "Windows" ] && exe=myfonty.exe
-          if [ "${{ matrix.name }}" = "macos-universal" ]; then
-            lipo -create -output "$stage/$exe" \
-              target/x86_64-apple-darwin/release/$exe target/aarch64-apple-darwin/release/$exe
-            lipo -info "$stage/$exe"
+          if [ "${{ matrix.zig }}" = true ]; then
+            cargo zigbuild --release --locked -p myfonty-cli --target "${{ matrix.triple }}"
           else
-            cp "target/${{ matrix.targets }}/release/$exe" "$stage/$exe"
+            for t in ${{ matrix.rust }}; do cargo build --release --locked -p myfonty-cli --target "$t"; done
           fi
-          cp LICENSE README.md "$stage/"
-          cp docs/USAGE.md docs/CONFIG.md docs/GLYPH-NAMING.md docs/PLACEMENT.md docs/TROUBLESHOOTING.md "$stage/"
-          if [ "${{ matrix.archive }}" = "zip" ]; then
-            7z a -tzip "dist/$stage.zip" "$stage" >/dev/null
-            file="dist/$stage.zip"
-          else
-            tar -czf "dist/$stage.tar.gz" "$stage"
-            file="dist/$stage.tar.gz"
-          fi
-          (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$(basename "$file")"; else shasum -a 256 "$(basename "$file")"; fi > "$(basename "$file").sha256")
-          cat "$file.sha256"
-          echo "ASSET=$file" >> "$GITHUB_ENV"
-
-      - name: Smoke-test the native binary
-        if: matrix.name != 'linux-arm64'
+      - name: Combine universal binary (macOS)
+        if: matrix.triple == 'universal-apple-darwin'
+        run: |
+          mkdir -p target/universal-apple-darwin/release
+          lipo -create -output target/universal-apple-darwin/release/myfonty \
+            target/aarch64-apple-darwin/release/myfonty target/x86_64-apple-darwin/release/myfonty
+          lipo -info target/universal-apple-darwin/release/myfonty
+      - name: Archive (binary, LICENSE, THIRD-PARTY-LICENSES, man pages, completions)
         shell: bash
         run: |
-          exe=myfonty
-          [ "${{ runner.os }}" = "Windows" ] && exe=myfonty.exe
-          "myfonty-${{ needs.prepare.outputs.version }}-${{ matrix.name }}/$exe" --version
+          exe=myfonty; case "${{ matrix.triple }}" in *windows*) exe=myfonty.exe ;; esac
+          packaging/scripts/stage-cli.sh "${{ needs.plan.outputs.version }}" "${{ matrix.triple }}" \
+            "target/${{ matrix.triple }}/release/$exe" dist-release
+      - name: CLI-only .deb and .rpm
+        if: matrix.pkgs
+        run: |
+          rpm_arch=$([ "${{ matrix.triple }}" = x86_64-unknown-linux-musl ] && echo x86_64 || echo aarch64)
+          cargo install cargo-deb cargo-generate-rpm --locked
+          cargo deb -p myfonty-cli --no-build --no-strip --target "${{ matrix.triple }}" -o dist-release/
+          cargo generate-rpm -p crates/myfonty-cli --target "${{ matrix.triple }}" --arch "$rpm_arch" -o dist-release/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ matrix.label }}
+          path: |
+            dist-release/*.tar.gz
+            dist-release/*.zip
+            dist-release/*.deb
+            dist-release/*.rpm
+          if-no-files-found: error
+          retention-days: 7
 
-      - name: Upload to the draft release
-        shell: bash
-        run: gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
-
+  # ---------------------------------------------------------------------------------------------
   desktop:
-    name: Desktop ${{ matrix.name }}
-    needs: prepare
+    name: App ${{ matrix.label }}
+    needs: [plan, assets]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: macos-universal
-            os: macos-latest
-            targets: aarch64-apple-darwin,x86_64-apple-darwin
-            args: --target universal-apple-darwin
-          - name: linux-x64
-            os: ubuntu-22.04
-            targets: ""
-            args: ""
-          - name: windows-x64
-            os: windows-latest
-            targets: ""
-            args: ""
+          - { label: macos-universal, os: macos-14, rust: "aarch64-apple-darwin x86_64-apple-darwin", args: "--target universal-apple-darwin --bundles dmg", bundle: "target/universal-apple-darwin/release/bundle" }
+          - { label: windows-x64, os: windows-latest, rust: "", args: "--bundles nsis,msi", bundle: "target/release/bundle" }
+          - { label: linux-x64, os: ubuntu-22.04, rust: "", args: "--bundles deb,rpm,appimage", bundle: "target/release/bundle" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
-      - name: Install Linux system libraries
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: common-assets
+          path: .
+      - uses: ./.github/actions/linux-deps
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential curl wget file patchelf libxdo-dev libssl-dev \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
         with:
-          targets: ${{ matrix.targets }}
-      - uses: Swatinem/rust-cache@v2
-        with:
+          targets: ${{ matrix.rust }}
           workspaces: apps/desktop/src-tauri
-          key: desktop-${{ matrix.name }}
+          cache-key: desktop-${{ matrix.label }}
       - name: Install the Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
-
-      # Optional macOS signing + notarisation: only enabled when the secrets exist, so forks and
-      # unsigned releases keep working.
-      - name: Enable macOS signing and notarisation (if configured)
-        if: runner.os == 'macOS'
+      - name: Generate bundle resources (LICENSE, THIRD-PARTY-LICENSES, AppStream releases from the changelog)
         shell: bash
+        run: SKIP_LICENSES=1 packaging/scripts/prepare-bundle.sh
+
+      # Windows signing is optional: with a certificate in the secrets, an extra config file adds the thumbprint.
+      - name: Windows signing setup (skipped without secrets)
+        id: winsign
+        if: runner.os == 'Windows'
+        shell: pwsh
         env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          TS_ENDPOINT: ${{ vars.TRUSTED_SIGNING_ENDPOINT }}
+          TS_ACCOUNT: ${{ vars.TRUSTED_SIGNING_ACCOUNT }}
+          TS_PROFILE: ${{ vars.TRUSTED_SIGNING_PROFILE }}
+        run: |
+          $cfg = "$env:RUNNER_TEMP\tauri.signing.conf.json"
+          if ($env:WINDOWS_CERTIFICATE) {
+            $pfx = "$env:RUNNER_TEMP\cert.pfx"
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+            $pw = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+            $thumb = (Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw).Thumbprint
+            Remove-Item $pfx
+            '{"bundle":{"windows":{"certificateThumbprint":"' + $thumb + '"}}}' | Set-Content $cfg
+            "config=$cfg" >> $env:GITHUB_OUTPUT
+            Write-Host "Authenticode signing enabled (certificate from secrets)."
+          } elseif ($env:AZURE_CLIENT_ID -and $env:TS_ENDPOINT) {
+            cargo install trusted-signing-cli --locked
+            '{"bundle":{"windows":{"signCommand":{"cmd":"trusted-signing-cli","args":["-e","' + $env:TS_ENDPOINT + '","-a","' + $env:TS_ACCOUNT + '","-c","' + $env:TS_PROFILE + '","-d","MyFonty","%1"]}}}}' | Set-Content $cfg
+            "config=$cfg" >> $env:GITHUB_OUTPUT
+            Write-Host "Authenticode signing enabled (Azure Trusted Signing)."
+          } else {
+            Write-Host "::notice::No Windows signing credentials: building UNSIGNED installers (SmartScreen will warn)."
+          }
+
+      - name: Build installers
+        shell: bash
+        working-directory: apps/desktop/src-tauri
+        env:
+          # Secrets exist only for this step. Empty values are unset below so Tauri skips signing.
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
-            echo "Signing enabled"
-            for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do
-              echo "$v=${!v}" >> "$GITHUB_ENV"
-            done
-            if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
-              echo "Notarisation enabled"
-              for v in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
-            fi
-          else
-            echo "::notice::No Apple signing secrets: building an UNSIGNED app (Gatekeeper will warn)."
-          fi
-
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        with:
-          projectPath: apps/desktop
-          tauriScript: cargo tauri
-          releaseId: ${{ needs.prepare.outputs.release_id }}
-          args: ${{ matrix.args }}
-
-  checksums:
-    name: Checksums for all assets
-    needs: [cli, desktop]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Generate SHA256SUMS.txt
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          WIN_SIGN_CONFIG: ${{ steps.winsign.outputs.config }}
         run: |
           set -euo pipefail
-          mkdir assets && cd assets
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*' --skip-existing
-          rm -f SHA256SUMS.txt *.sha256
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          gh release upload "$TAG" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          extra=()
+          if [ "$RUNNER_OS" = macOS ]; then
+            if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+              echo "::notice::No Apple signing secrets: building an UNSIGNED app (Gatekeeper will warn)."
+              unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            fi
+            if [ -z "${APPLE_API_KEY:-}" ]; then unset APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_P8; else
+              printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"; export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"; fi
+            [ -n "${APPLE_ID:-}" ] || unset APPLE_ID APPLE_PASSWORD
+          fi
+          # LICENSE + THIRD-PARTY-LICENSES as app resources (macOS Contents/Resources, Windows install dir). They are
+          # not in the base config because tauri-build needs every listed resource to exist, even for `cargo check`.
+          if [ "$RUNNER_OS" != Linux ]; then extra+=(--config tauri.bundle.conf.json); fi
+          if [ -n "${WIN_SIGN_CONFIG:-}" ]; then extra+=(--config "$WIN_SIGN_CONFIG"); fi
+          cargo tauri build ${{ matrix.args }} "${extra[@]}"
+      - name: Collect installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          b="apps/desktop/src-tauri/${{ matrix.bundle }}"
+          find "$b" -type f \( -name '*.dmg' -o -name '*-setup.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
+            -exec cp -v {} dist-release/ \;
+          ls -l dist-release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-${{ matrix.label }}
+          path: dist-release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Arm64 Linux desktop packages: only where GitHub offers free Arm runners (public repositories) or ENABLE_ARM_RUNNERS=true.
+  desktop-arm:
+    name: App linux-arm64
+    needs: [plan, assets]
+    if: needs.plan.outputs.arm == 'true'
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: common-assets
+          path: .
+      - uses: ./.github/actions/linux-deps
+      - uses: ./.github/actions/setup-rust
+        with:
+          workspaces: apps/desktop/src-tauri
+          cache-key: desktop-linux-arm64
+      - run: cargo install tauri-cli --version "^2" --locked
+      - run: SKIP_LICENSES=1 packaging/scripts/prepare-bundle.sh
+      - name: Build deb, rpm, AppImage
+        working-directory: apps/desktop/src-tauri
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: cargo tauri build --bundles deb,rpm,appimage
+      - run: |
+          mkdir -p dist-release
+          find apps/desktop/src-tauri/target/release/bundle -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec cp -v {} dist-release/ \;
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-linux-arm64
+          path: dist-release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------------------------
+  smoke-macos:
+    name: Smoke macOS
+    needs: [plan, cli, desktop]
+    runs-on: macos-14
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{cli-macos-universal,app-macos-universal}"
+          merge-multiple: true
+          path: dist-release
+      - name: CLI archive
+        run: |
+          v="${{ needs.plan.outputs.version }}"
+          mkdir x && tar -xzf "dist-release/myfonty-$v-universal-apple-darwin.tar.gz" -C x
+          lipo -archs "x/myfonty-$v-universal-apple-darwin/myfonty"
+          test -f "x/myfonty-$v-universal-apple-darwin/THIRD-PARTY-LICENSES.txt"
+          packaging/scripts/smoke-cli.sh "x/myfonty-$v-universal-apple-darwin/myfonty" "$v"
+      - name: DMG contents and Info.plist
+        run: |
+          v="${{ needs.plan.outputs.version }}"
+          hdiutil attach -nobrowse -readonly -mountpoint /Volumes/mf "dist-release/MyFonty_${v}_universal.dmg"
+          app=/Volumes/mf/MyFonty.app
+          lipo -archs "$app/Contents/MacOS/myfonty-desktop"
+          plutil -p "$app/Contents/Info.plist" | tee plist.txt
+          grep -q 'public.app-category.graphics-design' plist.txt
+          grep -q 'dev.myfonty.app' plist.txt
+          grep -q 'dev.myfonty.project' plist.txt
+          test -f "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"
+          codesign -dv "$app" 2>&1 | head -n 5 || true
+          hdiutil detach /Volumes/mf
+
+  smoke-linux:
+    name: Smoke Linux ${{ matrix.image }}
+    needs: [plan, cli, desktop]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "ubuntu:22.04", "ubuntu:24.04", "fedora:latest"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{cli-linux-x64-musl,app-linux-x64}"
+          merge-multiple: true
+          path: dist-release
+      - name: Install the packages in a clean container and run them
+        run: |
+          docker run --rm -v "$PWD:/w:ro" -e VERSION="${{ needs.plan.outputs.version }}" "${{ matrix.image }}" \
+            bash /w/packaging/scripts/smoke-linux-container.sh /w
+      - name: Static CLI tarball on this runner
+        run: |
+          v="${{ needs.plan.outputs.version }}"
+          mkdir x && tar -xzf "dist-release/myfonty-$v-x86_64-unknown-linux-musl.tar.gz" -C x
+          packaging/scripts/smoke-cli.sh "x/myfonty-$v-x86_64-unknown-linux-musl/myfonty" "$v"
+          file "x/myfonty-$v-x86_64-unknown-linux-musl/myfonty"
+
+  smoke-windows:
+    name: Smoke Windows
+    needs: [plan, cli, desktop]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{cli-windows-x64,app-windows-x64}"
+          merge-multiple: true
+          path: dist-release
+      - name: CLI zip
+        shell: bash
+        run: |
+          v="${{ needs.plan.outputs.version }}"
+          7z x -oX "dist-release/myfonty-$v-x86_64-pc-windows-msvc.zip" >/dev/null
+          test -f "X/myfonty-$v-x86_64-pc-windows-msvc/THIRD-PARTY-LICENSES.txt"
+          packaging/scripts/smoke-cli.sh "X/myfonty-$v-x86_64-pc-windows-msvc/myfonty.exe" "$v"
+      - name: NSIS installer (silent, per user, no admin) and uninstall
+        shell: pwsh
+        run: |
+          $v = "${{ needs.plan.outputs.version }}"
+          Start-Process -Wait -FilePath "dist-release\MyFonty_${v}_x64-setup.exe" -ArgumentList '/S'
+          $dir = "$env:LOCALAPPDATA\MyFonty"
+          Get-ChildItem $dir | Format-Table Name
+          if (-not (Test-Path "$dir\myfonty-desktop.exe")) { throw "app not installed under $dir" }
+          if (-not (Test-Path "$dir\uninstall.exe")) { throw "no uninstaller" }
+          Start-Process -Wait -FilePath "$dir\uninstall.exe" -ArgumentList '/S'
+          Start-Sleep -Seconds 3
+          if (Test-Path "$dir\myfonty-desktop.exe") { throw "uninstall left the app behind" }
+      - name: MSI (per machine) install and uninstall
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem dist-release\*.msi | Select-Object -First 1).FullName
+          Start-Process -Wait msiexec -ArgumentList "/i `"$msi`" /qn /l*v msi-install.log"
+          if (-not (Test-Path "$env:ProgramFiles\MyFonty\myfonty-desktop.exe")) { Get-Content msi-install.log -Tail 40; throw "msi did not install the app" }
+          Start-Process -Wait msiexec -ArgumentList "/x `"$msi`" /qn"
+
+  smoke-linux-arm:
+    name: Smoke Linux arm64
+    needs: [plan, cli, desktop-arm]
+    if: needs.plan.outputs.arm == 'true' && needs.desktop-arm.result == 'success'
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{cli-linux-arm64-musl,app-linux-arm64}"
+          merge-multiple: true
+          path: dist-release
+      - run: |
+          docker run --rm -v "$PWD:/w:ro" -e VERSION="${{ needs.plan.outputs.version }}" ubuntu:24.04 bash /w/packaging/scripts/smoke-linux-container.sh /w
+
+  # ---------------------------------------------------------------------------------------------
+  # Collects everything into ONE bundle (checksums, notes, package-manager manifests). Unprivileged,
+  # so dry runs get the same reviewable result as real releases.
+  bundle:
+    name: Collect release bundle
+    needs: [plan, ci, audit, cli, desktop, smoke-macos, smoke-linux, smoke-windows]
+    if: always() && needs.plan.result == 'success' && needs.ci.result == 'success' && needs.audit.result == 'success' && needs.cli.result != 'failure' && needs.desktop.result == 'success' && needs.smoke-macos.result == 'success' && needs.smoke-linux.result == 'success' && needs.smoke-windows.result == 'success'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{cli-*,app-*}"
+          merge-multiple: true
+          path: dist-release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+          path: notes
+      - name: Checksums, notes, manifests
+        run: |
+          set -euo pipefail
+          v="${{ needs.plan.outputs.version }}"
+          cp packaging/install.sh packaging/install.ps1 dist-release/
+          (cd dist-release && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS.pre")
+          # Templates need the hashes of the primary assets; the manifests then become assets themselves.
+          if packaging/scripts/render-manifests.sh "$v" "$RUNNER_TEMP/SHA256SUMS.pre" "$PWD/manifests"; then
+            tar -czf "dist-release/myfonty-$v-package-manifests.tar.gz" -C manifests .
+          else
+            echo "::warning::could not render package-manager manifests (a platform asset is missing)"
+          fi
+          (cd dist-release && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          packaging/scripts/render-notes.sh "$v" notes/changelog-section.md > "$RUNNER_TEMP/RELEASE_NOTES.md"
+          cp "$RUNNER_TEMP/RELEASE_NOTES.md" dist-release-notes.md
+          { echo "### Release bundle"; echo '```'; cat dist-release/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bundle
+          path: |
+            dist-release/*
+            dist-release-notes.md
+          if-no-files-found: error
+          retention-days: 14
+
+  # The only job with write permissions; only for real tags, behind the `release` environment
+  # (Settings > Environments > release: add yourself as a required reviewer). Creates a DRAFT.
+  publish:
+    name: Create draft release
+    needs: [plan, bundle]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-bundle
+          path: .
+      - name: Build provenance attestation (SLSA)
+        # Free for public repositories; private repositories need GitHub Enterprise Cloud, so a failure is not fatal.
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist-release/*
+      - name: Create or update the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          pre=(); case "$VERSION" in *-*) pre=(--prerelease) ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]; then
+              echo "::error::release $TAG is already published; refusing to modify it. Fix forward with a new version."; exit 1
+            fi
+            gh release edit "$TAG" --notes-file dist-release-notes.md --title "MyFonty $VERSION" "${pre[@]}"
+            gh release upload "$TAG" dist-release/* --clobber
+          else
+            gh release create "$TAG" dist-release/* --draft --verify-tag --title "MyFonty $VERSION" \
+              --notes-file dist-release-notes.md "${pre[@]}"
+          fi
+          echo "Draft release created: review and publish it at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" >> "$GITHUB_STEP_SUMMARY"

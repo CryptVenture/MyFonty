@@ -1,7 +1,7 @@
 //! Wire types that exist only because a core type is not `Serialize`
 //! (`ScanResult`, `Error`). Everything else crosses the boundary as the model type.
 
-use myfonty_core::{Diagnostic, Error, Mapping, ScanEntry, ScanResult};
+use myfonty_core::{Diagnostic, Error, Mapping, MasterScan, ScanEntry, ScanResult};
 use serde::Serialize;
 
 /// Flattened [`Mapping`] so the UI never has to understand a recursive enum.
@@ -57,15 +57,58 @@ impl From<&ScanEntry> for ScanEntryView {
     }
 }
 
+/// One weight of a multi-weight project and how complete its folder is (the file table shows it).
+#[derive(Debug, Serialize, PartialEq)]
+pub struct MasterView {
+    pub name: String,
+    pub weight: u16,
+    /// The base master (`input.dir`).
+    pub base: bool,
+    /// Folder of a drawn weight; `None` for synthesized ones.
+    pub dir: Option<String>,
+    pub synthetic: bool,
+    pub files: usize,
+    /// Stems the base folder has and this one lacks.
+    pub missing: Vec<String>,
+    /// Stems this folder has that the base lacks.
+    pub extra: Vec<String>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl From<MasterScan> for MasterView {
+    fn from(m: MasterScan) -> Self {
+        Self {
+            name: m.name,
+            weight: m.weight,
+            base: m.base,
+            dir: m.dir.map(|d| d.to_string_lossy().into_owned()),
+            synthetic: m.synthetic,
+            files: m.files,
+            missing: m.missing,
+            extra: m.extra,
+            diagnostics: m.diagnostics,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct ScanView {
     pub entries: Vec<ScanEntryView>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Weight folders sorted by weight (base included); empty for a single-style project.
+    pub masters: Vec<MasterView>,
 }
 
 impl From<ScanResult> for ScanView {
     fn from(r: ScanResult) -> Self {
-        Self { entries: r.entries.iter().map(Into::into).collect(), diagnostics: r.diagnostics }
+        Self { entries: r.entries.iter().map(Into::into).collect(), diagnostics: r.diagnostics, masters: Vec::new() }
+    }
+}
+
+impl ScanView {
+    pub fn with_masters(mut self, masters: Vec<MasterScan>) -> Self {
+        self.masters = masters.into_iter().map(Into::into).collect();
+        self
     }
 }
 
@@ -118,6 +161,27 @@ mod tests {
         assert_eq!(v.base_kind, Some("codepoint"));
         assert_eq!(MappingView::from(&Mapping::Ligature(vec!['f', 'i'])).codepoints, vec![0x66, 0x69]);
         assert_eq!(MappingView::from(&Mapping::Unmapped).kind, "unmapped");
+    }
+
+    #[test]
+    fn scan_view_carries_weight_folder_coverage() {
+        let base = ScanView::from(ScanResult::default());
+        assert!(base.masters.is_empty());
+        let m = MasterScan {
+            name: "Bold".into(),
+            weight: 700,
+            base: false,
+            dir: Some("/x/Bold".into()),
+            synthetic: false,
+            files: 2,
+            missing: vec!["B".into()],
+            extra: vec![],
+            diagnostics: vec![],
+        };
+        let v = base.with_masters(vec![m]);
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["masters"][0]["missing"][0], "B");
+        assert_eq!(json["masters"][0]["dir"], "/x/Bold");
     }
 
     #[test]

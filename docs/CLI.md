@@ -13,6 +13,8 @@ Commands:
   validate     Structurally validate existing font files
   init         Write a commented myfonty.toml (or myfonty.json) template
   project      Show, convert and migrate project files (show | convert | migrate)
+  install      Install the built fonts for the current user (see INSTALL.md)
+  uninstall    Remove fonts that `myfonty install` installed
   wizard       Guided prompts, then save myfonty.toml and build   (alias: interactive)
   info         Print names, metrics, glyph count and tables of a font file
   completions  Generate shell completions on stdout
@@ -86,6 +88,9 @@ override file values; unset flags never touch them.
 | `--kerning auto\|off`, `--kern-threshold N`, `--kern-limit N` | `spacing.kerning`, `kern_threshold`, `kern_limit` |
 | `--kern LEFT,RIGHT=VALUE` (repeatable) | adds to `[[kerning]]`; a pair given again replaces the file's value |
 | `--ligatures` / `--no-ligatures`, `--alternates` / `--no-alternates` | `features.ligatures`, `features.alternates` |
+| `--master NAME:WEIGHT[:DIR]` (repeatable), `--instance NAME:WEIGHT` (repeatable) | `[[masters]]`, `[[instances]]` (see [Weights](#weights)) |
+| `--no-variable`, `--no-static-instances` | `variable.enabled = false`, `variable.static_instances = false` |
+| `--synth-strength N`, `--synth-contrast N`, `--synth-corners miter\|round\|bevel`, `--synth-miter-limit N`, `--no-keep-heights`, `--no-respace` | `synthesis.strength`, `contrast`, `corners`, `miter_limit`, `keep_heights`, `respace` |
 | `-o, --out DIR`, `--basename NAME` | `output.dir`, `output.basename` |
 | `-f, --format ttf,otf,woff,woff2,eot,svg\|all` (comma separated or repeated; replaces the set) | `output.formats` |
 | `--timestamp SECONDS` | `output.timestamp` (default `SOURCE_DATE_EPOCH`, else now) |
@@ -110,6 +115,41 @@ myfonty build ./glyphs --kerning off          # no automatic pairs; manual pairs
 myfonty build ./glyphs --spacing keep         # keep the spacing drawn in the artboards
 ```
 
+### Weights
+
+A project with extra weights (see [WEIGHTS.md](WEIGHTS.md) and [CONFIG.md](CONFIG.md#masters-extra-weights))
+builds a variable font and one static font per weight. The base master is the folder `DIR` / `input.dir` at
+`--weight` (default 400). The flags are shared by `build`, `scan` and `init`, and only override fields:
+
+* `--master NAME:WEIGHT[:DIR]` adds a weight. `NAME` and `WEIGHT` are read from the left, everything after
+  the second `:` is the folder, so Windows paths work (`--master Bold:700:C:\fonts\Bold`). Without `DIR`
+  the weight is synthesized from the base; with it, the folder holds the SVGs you drew for that weight, with
+  the same file names as the base. A relative `DIR` is relative to the working directory.
+* `--instance NAME:WEIGHT` adds a named weight between the masters (for example `Medium:500`).
+* **Replacement rule:** when at least one `--master` is given it **replaces** the whole `[[masters]]` list
+  of the project file; likewise `--instance` replaces `[[instances]]`. Without these flags the lists from the
+  file are used unchanged. (Replacing keeps the weights unique and the result predictable; repeat the
+  flag for every master you want.)
+* `--no-variable` skips `<Family>-VF.*`; `--no-static-instances` skips the per-weight files. Switching both
+  off with masters present is an error.
+* `--synth-strength N` (0.1 to 4), `--synth-contrast N` (0 to 1), `--synth-corners miter|round|bevel`,
+  `--synth-miter-limit N` (1 to 20), `--no-keep-heights`, `--no-respace` tune synthesized weights.
+
+An invalid value (`--master Bold` without a weight, weight 0 or 1001, a duplicate weight or name, an
+instance outside the masters, a missing master folder, `--synth-contrast 2`) is a usage error, exit 2, and
+nothing is built.
+
+```sh
+myfonty build ./Regular --master Light:300:./Light --master Bold:700:./Bold   # drawn Light and Bold
+myfonty build ./Regular --master Light:300 --master Bold:700 --instance Medium:500   # all synthesized
+myfonty build ./Regular --master Bold:700 --synth-corners round --no-static-instances
+```
+
+Output: the variable font `<Family>-VF.ttf` (+ `.woff`, `.woff2` when selected), then one static font per
+weight `<Family>-<Instance>.<ext>` in every selected format. With `--format` containing `eot`, `otf` or `svg`
+the variable font is skipped for that format with an info diagnostic (`MF080` EOT, `MF081` OTF, `MF082` SVG)
+and the static instances are still written.
+
 CLI-only options: `--json` (print core's `BuildReport` on stdout), `--watch`, `--bump-version`.
 
 **`--bump-version none|patch|minor|major`.** Overrides `output.bump_version`. After a **successful** build
@@ -120,7 +160,7 @@ other flags are never saved into the file. If no project file was loaded, nothin
 version is printed. The build itself uses the version before the bump.
 
 **`--json`.** On success stdout is exactly the serde form of `BuildReport`
-(`family`, `subfamily`, `version`, `new_version`, `glyph_count`, `kerning_pairs`, `output_dir`, `artifacts[]`, `diagnostics[]`; `new_version` is `null` unless a bump was applied). On failure
+(`family`, `subfamily`, `version`, `new_version`, `glyph_count`, `kerning_pairs`, `output_dir`, `artifacts[]`, `diagnostics[]`, `weights[]`; `new_version` is `null` unless a bump was applied). With extra weights, `weights` is `[{name, weight, synthetic}]` sorted by weight (empty otherwise) and font artifacts carry `variable: true` (the variable font and its WOFF/WOFF2) or `instance` and `weight` (static fonts); those keys are absent for ordinary builds. On failure
 stdout is `{"error": "<message>", "diagnostics": [Diagnostic...]}` and the exit code is non-zero.
 `Diagnostic` is `{severity: "info"|"warning"|"error", code, message, file, glyph}`.
 
@@ -129,6 +169,10 @@ stdout is `{"error": "<message>", "diagnostics": [Diagnostic...]}` and the exit 
 hidden), rebuilds on change, re-reads `myfonty.toml` (flags still apply), and keeps running after
 failed builds. The output folder is excluded so an SVG font written into it cannot retrigger a
 build. Stop with Ctrl-C.
+
+**Output listing.** After a successful build the files are listed on stderr, grouped: the variable font
+first, then the static fonts by weight, then the CSS, specimen and manifest. The summary line mentions the
+number of weights for a multi-weight family.
 
 ## `myfonty scan [DIR] [-c FILE] [config flags] [--json]`
 
@@ -147,6 +191,11 @@ Exit 1 when there are error diagnostics (or warnings with `--strict`).
   "diagnostics": []
 }
 ```
+
+With extra weights (`--master` or `[[masters]]`) the summary also lists the weight folders: for each weight
+its name, weight, folder (or `synthesized`), file count and which glyphs of the base folder it lacks. A
+missing glyph is held flat or repaired from the base when building (diagnostics `MF070`-`MF079`, see
+[WEIGHTS.md](WEIGHTS.md)).
 
 `mapping.kind` is one of `notdef`, `codepoint` (`codepoint`, `text`), `ligature`
 (`codepoints[]`, `text`), `alternate` (`base` = another mapping, `tag`), `unmapped`.
@@ -178,7 +227,9 @@ Thin wrappers over `myfonty-core`'s project API ([PROJECT-FILE.md](PROJECT-FILE.
 
 * `myfonty project show FILE [--json] [--strict]` loads the file (migrating in memory), prints a summary
   on stdout (project, font and version, designer, copyright, license, vendor ID, input, output and formats,
-  bump setting, number of per-glyph overrides) and the metadata review (`MF050`-`MF059`, infos included) on
+  bump setting, number of per-glyph overrides, and a **Weights** section for multi-weight projects: base
+  weight, each master with its weight and folder or `synthesized`, the instances and the variable /
+  static switches) and the metadata review (`MF050`-`MF059`, infos included) on
   stderr. Exit 0, or 1 with `--strict` when the review has warnings. `--json` prints
   `{file, format, declared_format_version, current_format_version, needs_migration, config, advice[]}` where
   `config` is the resolved configuration (relative paths made absolute).
@@ -190,10 +241,49 @@ Thin wrappers over `myfonty-core`'s project API ([PROJECT-FILE.md](PROJECT-FILE.
 
 Errors use the usual codes: 2 for an invalid or too-new project file, 3 for a missing or unwritable one.
 
+## `myfonty package [DIR|CONFIG] [config flags] [--json]`
+
+Zips an existing build (found through the `myfonty.json` in its output folder) without rebuilding: fonts,
+web files, licence, README, checksums. `DIR` is a project folder or an output folder; `CONFIG` a project
+file. Honours `--package-license`, `--package-license-file`, `--package-extra`, `--package-name`, `--strict`.
+`myfonty build --package` does the same after building. See [PACKAGING.md](PACKAGING.md). Exit 2 for a bad
+`[package]` setting, 1 when a file changed since the build (`MF124`).
+
+## `myfonty licenses [--json]`
+
+Lists the licence catalog: id, name, SPDX id and the matching `--package-license` value.
+
+## `myfonty install [DIR|CONFIG|FONT...]` and `myfonty uninstall [DIR|CONFIG]`
+
+Per-user install of the built TTF/OTF fonts; no administrator rights, never the system font folders. Full
+behaviour per platform: [INSTALL.md](INSTALL.md).
+
+| Option | Meaning |
+|---|---|
+| `DIR\|CONFIG\|FONT...` | a folder of fonts, a project folder / project file (its `output.dir`), or font files; none = the project in the working folder |
+| `-f, --format ttf\|otf` | one format only (default: TTF, OTF for a style without TTF; never both) |
+| `--variable` | install the variable font instead of the static fonts |
+| `-y, --yes` | replace an installed copy without asking |
+| `--dest DIR` | only copy into `DIR` (no `fc-cache`, no registry); also the folder of its install record |
+| `--json` | stdout: `{"status": "installed"\|"up-to-date"\|"already-installed", ...}` |
+
+If the fonts are already installed and identical: "already up to date", exit 0. If they differ, a terminal gets
+`Replace the installed copy? [y/N]`; without a terminal or with `--json` nothing is replaced and the exit code is 1
+unless `--yes`. Refused fonts (`MF133`), nothing to install (`MF136`) and write failures (`MF134`) exit 1; a bad
+argument exits 2. `uninstall` removes only the files listed in the install record (`--family NAME`, repeatable,
+needs no build output; `--dest DIR` for a copy-only install) and says so when nothing was installed.
+
+`myfonty build ... --install` (with `--install-format ttf|otf`, `--install-variable`, `--yes`) installs after a
+successful, validated build; exit code 1 when the install fails. Not combinable with `--watch`. With `--json`
+stdout carries the build report followed by the install result.
+
 ## `myfonty wizard [DIR] [-c FILE]` (alias `interactive`)
 
 Scans `DIR` (default `.`), reports what it found, then asks for family, style, version,
-designer, copyright, license, formats, output folder, ligatures and PUA, optionally advanced
+designer, copyright, license, formats, output folder, ligatures and PUA, "Add more weights? (none /
+synthesize / folders)" (it asks for a comma separated `NAME:WEIGHT` list such as `Light:300,Bold:700`; with
+`folders` each weight's SVGs are expected in a folder named like it next to the input folder unless you give
+`NAME:WEIGHT:DIR`), optionally advanced
 metrics and web options; then offers to save `myfonty.toml` and to build immediately. Enter
 accepts the `[default]`. An existing project file can be used as the starting point.
 
@@ -205,7 +295,8 @@ message pointing to `init` + `build` instead of hanging.
 Reads a TTF/OTF with `read-fonts` and prints file size, flavour (`truetype`/`cff`), family,
 style, full and PostScript names, version, designer, copyright, license, glyph count, units per
 em, ascent/descent/line gap, cap height, x-height, weight/width class, italic angle and the
-table directory. WOFF/WOFF2 files are compressed, so only the container header is summarised
+table directory. For a **variable font** it also lists the axes (`wght` minimum, default, maximum) and the
+named instances. WOFF/WOFF2 files are compressed, so only the container header is summarised
 (flavour, table count, WOFF table tags); run `info` on the TTF/OTF. Exit 3 if unreadable, 1 if
 it is not a font.
 
@@ -230,6 +321,7 @@ myfonty build --watch                                   # rebuild while you draw
 myfonty validate dist/*.ttf && myfonty info dist/HandDrawn-Regular.ttf
 myfonty build --looseness 1.1 --kern A,V=-60            # airier spacing and one manual kerning pair
 myfonty build --bump-version patch                      # 1.000 -> 1.001 in myfonty.toml after success
+myfonty build ./Regular --master Light:300 --master Bold:700   # variable font + static Light/Regular/Bold
 myfonty project show myfonty.toml --strict              # review the metadata without building
 myfonty project convert myfonty.toml myfonty.json
 ```

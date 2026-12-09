@@ -642,15 +642,18 @@ dependencies = [
 name = "myfonty-core"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "myfonty-import",
  "myfonty-model",
  "myfonty-sfnt",
  "myfonty-web",
  "rayon",
+ "read-fonts",
  "serde",
  "serde_json",
  "tempfile",
  "toml",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -662,6 +665,7 @@ dependencies = [
  "myfonty-import",
  "myfonty-model",
  "myfonty-sfnt",
+ "myfonty-web",
  "serde_json",
  "skrifa",
  "tempfile",
@@ -673,6 +677,7 @@ version = "0.1.0"
 dependencies = [
  "kurbo",
  "myfonty-model",
+ "myfonty-sfnt",
  "rayon",
  "tempfile",
  "unicode-normalization",

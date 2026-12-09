@@ -6,6 +6,7 @@ import { glyphSvg, metricsOf, GUIDES } from './glyphart.js';
 import { GLYPH_FIELDS, ALIGN_CLASSES } from './schema.js';
 import { allDiagnostics, countBySeverity, targetKey, diagList } from './diagnostics.js';
 import { reveal } from './api.js';
+import { hasMasters, weightStops, weightRange, tickPercent, describeWeight, coverageMap, coverageOf, drawnMasters, COVERAGE } from './weights.js';
 
 let ctx; // { edited(kind), refreshNow(), openSettings(sectionId) }
 let root;
@@ -55,6 +56,7 @@ export function mountGlyphs(container, context) {
     oninput: (e) => el.grid.style.setProperty('--cell', `${e.target.value}px`) });
   el.busy = h('span', { class: 'busy', role: 'status', 'aria-live': 'polite' });
   el.banner = h('div', { class: 'banner-slot' });
+  el.weightBar = h('div', { class: 'weight-bar', hidden: true });
   el.grid = h('div', { class: 'grid', role: 'listbox', 'aria-label': 'Glyphs', 'aria-orientation': 'horizontal', onclick: onGridClick, onkeydown: onGridKey });
   el.gridWrap = h('div', { class: 'grid-wrap' }, el.banner, el.grid);
   el.detail = h('aside', { class: 'detail', 'aria-label': 'Glyph details' });
@@ -69,20 +71,66 @@ export function mountGlyphs(container, context) {
     h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => ctx.refreshNow(), title: 'Re-read the folder', text: 'Refresh' }),
   );
   root.replaceChildren(h('div', { class: 'glyphs-layout' },
-    h('div', { class: 'glyphs-main' }, toolbar, el.gridWrap, el.diag),
+    h('div', { class: 'glyphs-main' }, toolbar, el.weightBar, el.gridWrap, el.diag),
     el.detail));
   el.grid.style.setProperty('--cell', '140px');
 
   on('preview', onPreview);
   on('preview-busy', renderBusy);
+  on('cfg-changed', renderWeightBar);
+  on('weight', syncWeightBar);
   on('selection', () => { markSelected(); renderDetail(true); });
   on('diag-toggle', renderDiagPanel);
-  on('project', () => { items = []; state.filter = { query: '', kind: 'all' }; el.search.value = ''; });
+  on('project', () => { items = []; state.filter = { query: '', kind: 'all' }; el.search.value = ''; weightSig = ''; renderWeightBar(); });
   renderDiagPanel();
   renderDetail(true);
 }
 
+// ---- weight scrubber ----------------------------------------------------------------------------
+
+let weightSig = '';
+const weightNow = () => state.weight ?? state.cfg?.style.weight;
+
+/** Slider over the weight axis with the master names as ticks. Rebuilt only when the weights change,
+ *  so dragging is never interrupted by the preview coming back. */
+function renderWeightBar() {
+  const cfg = state.cfg;
+  if (!cfg || !hasMasters(cfg)) { el.weightBar.hidden = true; weightSig = ''; el.weightBar.replaceChildren(); return; }
+  const range = weightRange(cfg, state.preview);
+  const stops = weightStops(cfg);
+  const sig = JSON.stringify([range, stops]);
+  el.weightBar.hidden = false;
+  if (sig === weightSig && el.weightBar.firstChild) { syncWeightBar(); return; }
+  weightSig = sig;
+  el.wRange = h('input', { type: 'range', id: 'weight-scrub', min: range[0], max: range[1], step: 1, value: weightNow(),
+    'aria-describedby': 'weight-caption',
+    oninput: (e) => { const v = Number(e.target.value); ctx.setWeight(v === cfg.style.weight ? null : v); } });
+  el.wCaption = h('p', { class: 'weight-caption', id: 'weight-caption', role: 'status' });
+  el.wReset = h('button', { type: 'button', class: 'btn btn-quiet btn-sm', text: 'Back to base', onclick: () => { ctx.setWeight(null); } });
+  const ticks = h('div', { class: 'weight-ticks' }, stops.map((t) => {
+    const b = h('button', { type: 'button', class: `tick tick-${t.kind}`, title: `${t.name} ${t.weight}${t.kind === 'synthetic' ? ' (synthesized)' : ''}`,
+      onclick: () => ctx.setWeight(t.weight === cfg.style.weight ? null : t.weight) },
+    h('span', { class: 'tick-name', text: t.name }), h('span', { class: 'tick-w', text: t.weight }));
+    b.style.setProperty('--pos', `${tickPercent(t.weight, range)}%`);
+    return b;
+  }));
+  el.weightBar.replaceChildren(
+    h('div', { class: 'weight-row' }, h('label', { for: 'weight-scrub', text: 'Weight' }), h('div', { class: 'weight-track' }, el.wRange, ticks), el.wReset),
+    el.wCaption);
+  syncWeightBar();
+}
+
+function syncWeightBar() {
+  if (!el.wRange || !state.cfg || !hasMasters(state.cfg)) return;
+  const w = weightNow();
+  if (document.activeElement !== el.wRange) el.wRange.value = String(w);
+  const base = w === state.cfg.style.weight;
+  el.wCaption.textContent = `${describeWeight(state.cfg, w)}${base ? '' : '. Preview only: your adjustments and spacing apply to every weight.'}`;
+  el.wReset.hidden = base;
+}
+
 function onPreview() {
+  renderWeightBar();
   items = glyphItems();
   renderKinds();
   renderBanner();
@@ -271,6 +319,11 @@ function updateDetail(it) {
   fact('Advance', it.stub ? null : `${g.advance} units`);
   if (!it.stub && g.path_d && g.lsb != null) { fact('Left bearing', `${g.lsb} units`); fact('Right bearing', `${g.rsb} units`); }
   if (entry) fact('Mapping', mappingLabel(entry.mapping));
+  const drawn = drawnMasters(state.scan?.masters);
+  if (drawn.length && !it.stub) {
+    const cov = coverageOf(coverageMap(allDiagnostics(), state.scan.masters), it.stem, g.name);
+    fact('Weight folders', h('span', { class: 'cov-list' }, drawn.map((m) => covChip(m.name, cov.find(([n]) => n === m.name)?.[1]))));
+  }
   fact('Source', g.source ? h('span', { class: 'src' }, h('span', { class: 'src-name', title: g.source, text: basename(g.source) }), h('button', { type: 'button', class: 'btn btn-quiet btn-sm', onclick: () => reveal(g.source).catch(() => {}), text: 'Show file' })) : (it.generated ? 'Generated' : null));
 
   dyn.strip.replaceChildren();
@@ -377,7 +430,7 @@ function renderDiagPanel() {
       type: 'button', class: `chip chip-${s} chip-btn`, 'aria-pressed': String(diagUi.sev.has(s)),
       onclick: () => { diagUi.sev.has(s) ? diagUi.sev.delete(s) : diagUi.sev.add(s); renderDiagPanel(); },
     }, `${SEV_PLURAL[s]} ${counts[s]}`))) : h('label', { class: 'check check-sm' },
-      h('input', { type: 'checkbox', checked: diagUi.onlyUnmapped, onchange: (e) => { diagUi.onlyUnmapped = e.target.checked; renderDiagPanel(); } }), h('span', { text: 'Only unmapped files' })),
+      h('input', { type: 'checkbox', checked: diagUi.onlyUnmapped, onchange: (e) => { diagUi.onlyUnmapped = e.target.checked; renderDiagPanel(); } }), h('span', { text: drawnMasters(state.scan?.masters).length ? 'Only files with issues' : 'Only unmapped files' })),
     h('span', { class: 'toolbar-spacer' }),
     h('button', { type: 'button', class: 'btn btn-quiet btn-sm', 'aria-expanded': String(state.diagOpen), onclick: () => { state.diagOpen = !state.diagOpen; renderDiagPanel(); }, text: state.diagOpen ? 'Hide' : 'Show' }));
 
@@ -389,18 +442,48 @@ function renderDiagPanel() {
   el.diag.replaceChildren(head, body);
 }
 
+const COV_KIND = { missing: 'warning', flat: 'warning', repaired: 'info' };
+const COV_BY_ID = Object.fromEntries(Object.values(COVERAGE).map((c) => [c.id, c]));
+
+/** One master's state for one glyph: a chip when something is off, a quiet "ok" otherwise. */
+function covChip(master, stateId) {
+  if (!stateId) return h('span', { class: 'cov cov-ok', title: `${master}: drawn and used`, text: `${master}: ok` });
+  const c = COV_BY_ID[stateId];
+  return h('span', { class: `chip chip-${COV_KIND[stateId]} cov`, title: c.help, text: `${master}: ${c.label}` });
+}
+
+/** The weight folders as a small table: files found and glyphs missing per weight. */
+function weightFolders(masters) {
+  if (!masters.length) return null;
+  return h('table', { class: 'files weight-folders', 'aria-label': 'Weight folders' },
+    h('thead', {}, h('tr', {}, ['Weight', 'Source', 'Files', 'Missing glyphs'].map((t) => h('th', { scope: 'col', text: t })))),
+    h('tbody', {}, masters.map((m) => h('tr', {},
+      h('td', {}, `${m.name} ${m.weight}`, m.base ? chip('base', 'format') : null),
+      h('td', { class: 'mono', title: m.dir ?? '', text: m.synthetic ? 'synthesized from the base' : basename(m.dir ?? '') }),
+      h('td', { text: m.synthetic ? '–' : m.files }),
+      h('td', {}, m.synthetic || m.base ? '–' : (m.missing.length ? chip(`${m.missing.length} missing`, 'warning') : chip('complete', 'ok')), m.missing.length ? h('span', { class: 'cov-missing', title: m.missing.join(', '), text: ` ${m.missing.slice(0, 6).join(', ')}${m.missing.length > 6 ? ', …' : ''}` }) : null)))));
+}
+
 function filesTable(entries) {
-  const rows = diagUi.onlyUnmapped ? entries.filter((e) => e.mapping.kind === 'unmapped') : entries;
   if (!entries.length) return h('p', { class: 'empty-note', text: state.scanError ? state.scanError.message : 'No files scanned yet.' });
-  if (!rows.length) return h('p', { class: 'empty-note', text: 'Every file maps to a character.' });
-  return h('table', { class: 'files' },
-    h('thead', {}, h('tr', {}, h('th', { scope: 'col', text: 'File' }), h('th', { scope: 'col', text: 'Maps to' }), h('th', { scope: 'col', text: 'Glyph name' }), h('th', { scope: 'col' }, h('span', { class: 'sr-only', text: 'Actions' })))),
+  const masters = state.scan?.masters ?? [];
+  const drawn = drawnMasters(masters);
+  const cov = coverageMap(allDiagnostics(), masters);
+  const issue = (e) => e.mapping.kind === 'unmapped' || coverageOf(cov, e.stem, e.glyph_name).length > 0;
+  const rows = diagUi.onlyUnmapped ? entries.filter(issue) : entries;
+  const folders = weightFolders(masters);
+  if (!rows.length) return h('div', {}, folders, h('p', { class: 'empty-note', text: drawn.length ? 'Every file maps to a character and every weight has its drawing.' : 'Every file maps to a character.' }));
+  return h('div', {}, folders, h('table', { class: 'files' },
+    h('thead', {}, h('tr', {}, h('th', { scope: 'col', text: 'File' }), h('th', { scope: 'col', text: 'Maps to' }), h('th', { scope: 'col', text: 'Glyph name' }),
+      drawn.map((m) => h('th', { scope: 'col', text: `${m.name} ${m.weight}` })), h('th', { scope: 'col' }, h('span', { class: 'sr-only', text: 'Actions' })))),
     h('tbody', {}, rows.map((e) => {
       const key = items.find((i) => i.stem === e.stem)?.key ?? (state.cfg.glyphs[e.stem]?.ignore ? e.stem : null);
+      const mine = coverageOf(cov, e.stem, e.glyph_name);
       return h('tr', { class: e.mapping.kind === 'unmapped' ? 'row-warn' : '' },
         h('td', { class: 'mono', title: e.file, text: basename(e.file) }),
         h('td', {}, e.mapping.kind === 'unmapped' ? chip('Unmapped', 'warning') : null, ' ', mappingLabel(e.mapping)),
         h('td', { class: 'mono', text: e.glyph_name }),
+        drawn.map((m) => h('td', {}, covChip(m.name, mine.find(([n]) => n === m.name)?.[1]))),
         h('td', {}, key ? h('button', { type: 'button', class: 'btn btn-quiet btn-sm', onclick: () => selectGlyph(key), 'aria-label': `Go to glyph ${e.stem}`, text: 'Go to glyph' }) : null));
-    })));
+    }))));
 }
