@@ -1,0 +1,10 @@
+/target
+**/target/
+node_modules/
+.DS_Store
+*.swp
+/out/
+/dist/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/target/
+.openbrain/
