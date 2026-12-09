@@ -27,7 +27,7 @@ Never move or delete a published tag. Fix forward with a patch version and say s
 | Job | Does |
 |---|---|
 | `plan` | tag = workspace = desktop version = changelog section (`packaging/scripts/check-versions.sh`); decides publish / Arm runners; extracts the release notes |
-| `ci` | the whole `ci.yml` (fmt, clippy, tests on 3 OSes, MSRV, rustdoc, desktop app, cargo-deny) via `workflow_call` |
+| `ci` | the whole `ci.yml` (fmt, clippy, tests on 3 OSes with python/fontTools/OTS and `hb-shape` installed on each (see TESTING.md, "CI environment"), MSRV, rustdoc, desktop app, cargo-deny) via `workflow_call` |
 | `audit` | `cargo audit` on both lock files |
 | `assets` | `cargo about` THIRD-PARTY-LICENSES for CLI and desktop (fails on a licence not in `packaging/licenses/about.toml`, kept equal to `deny.toml`), man pages and completions from the CLI |
 | `cli` | static CLI archives for macOS universal, Linux x86_64 and aarch64 (musl, via cargo-zigbuild), Windows x64 and arm64 (arm64 experimental), CLI-only `.deb`/`.rpm` for Linux |

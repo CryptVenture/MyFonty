@@ -1,0 +1,5 @@
+# Python tools used by the cross-validation tests in this crate (see docs/TESTING.md).
+# CI installs exactly these into a virtualenv and points MYFONTY_PYTHON at it.
+fonttools==4.69.1
+brotli==1.2.1
+opentype-sanitizer==9.2.0

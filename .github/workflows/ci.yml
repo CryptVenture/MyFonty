@@ -70,11 +70,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # fontTools (+ brotli for WOFF2) and OTS back the cross-validation tests in
-      # crates/myfonty-e2e. MYFONTY_REQUIRE_PYTHON turns "skipped" into "failed" in CI.
+      # The cross-validation tests in crates/myfonty-e2e need python3 + fontTools (+ brotli for
+      # WOFF2, + OTS) and HarfBuzz's `hb-shape`. MYFONTY_REQUIRE_PYTHON turns "skipped" into
+      # "failed", so every runner must provide all of them (docs/TESTING.md, "CI environment").
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: crates/myfonty-e2e/requirements.txt
       - name: Create fontTools virtualenv
         shell: bash
         run: |
@@ -85,15 +88,45 @@ jobs:
             PY="$RUNNER_TEMP/fontvenv/bin/python"
           fi
           "$PY" -m pip install --quiet --upgrade pip
-          "$PY" -m pip install --quiet fonttools brotli opentype-sanitizer
+          "$PY" -m pip install --quiet -r crates/myfonty-e2e/requirements.txt
+          "$PY" -c "import fontTools, brotli, ots; print('fontTools', fontTools.version)"
           if command -v cygpath >/dev/null; then PY="$(cygpath -w "$PY")"; fi
           echo "MYFONTY_PYTHON=$PY" >> "$GITHUB_ENV"
           echo "MYFONTY_REQUIRE_PYTHON=1" >> "$GITHUB_ENV"
 
+      # hb-shape (HarfBuzz CLI): apt on Linux, brew on macOS, the pinned upstream release on Windows.
+      - name: Install hb-shape (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libharfbuzz-bin
+      - name: Install hb-shape (macOS)
+        if: runner.os == 'macOS'
+        run: command -v hb-shape || brew install harfbuzz
+      - name: Install hb-shape (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          HB_VERSION: "15.2.0"
+          HB_SHA256: 43c087782785cb87eb487e4347daa48952983551ab66a497fef680717c43f671
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "harfbuzz-win64.zip"
+          Invoke-WebRequest -Uri "https://github.com/harfbuzz/harfbuzz/releases/download/$env:HB_VERSION/harfbuzz-win64-$env:HB_VERSION.zip" -OutFile $zip
+          $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          if ($got -ne $env:HB_SHA256) { throw "harfbuzz-win64 checksum mismatch: $got" }
+          Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:RUNNER_TEMP "harfbuzz-win64")
+      - name: Show the test tools
+        shell: bash
+        run: |
+          hb-shape --version
+          "$MYFONTY_PYTHON" --version
+
       - name: Build
         run: cargo build --workspace --all-targets --locked
+      # --no-fail-fast: one failing test binary must not hide the results of the others.
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
   msrv:
     name: MSRV

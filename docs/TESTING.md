@@ -156,6 +156,25 @@ MYFONTY_PYTHON=$PWD/venv/bin/python MYFONTY_REQUIRE_PYTHON=1 PATH=$PATH:/opt/hom
 
 `hb-shape` (HarfBuzz) must be on the PATH for the pair checks; without it they are skipped with a note.
 
+## CI environment
+
+The `test` job of `.github/workflows/ci.yml` (reused by `release.yml` through `workflow_call`) runs the whole
+workspace on Ubuntu, macOS and Windows with `MYFONTY_REQUIRE_PYTHON=1`, so a missing tool fails the job
+instead of silently skipping the cross-validation. Every runner therefore installs the same set:
+
+| Tool | Used by | Ubuntu | macOS | Windows |
+|---|---|---|---|---|
+| python 3.12 | all `MYFONTY_PYTHON` tests | `actions/setup-python` | same | same |
+| `fonttools`, `brotli`, `opentype-sanitizer` (module `ots`) | `crossval`, `weights`, `italic`, `install`, `font_types`, `vf_parity`, `kerning_sanity`, `weight_quality`, `myfonty-web` round trip | `pip install -r crates/myfonty-e2e/requirements.txt` into a virtualenv (pinned versions) | same | same |
+| `hb-shape` | `weights.rs` (kerning and variable-font parity), pair checks of `weight_quality.py` | `apt-get install libharfbuzz-bin` | `brew install harfbuzz` if not preinstalled | pinned upstream release `harfbuzz-win64-<version>.zip` (SHA-256 checked, added to `PATH`) |
+| `unzip` | `package.rs` (optional, skipped when absent) | preinstalled | preinstalled | not installed, the check is skipped |
+
+`hb-view`, headless Chrome and `qlmanage` are only used by the manual `render_weights.py` and are not needed in CI.
+To reproduce CI locally: `python3 -m venv venv && venv/bin/pip install -r crates/myfonty-e2e/requirements.txt`, install
+HarfBuzz's command line tools, then run the command above. When you bump a pinned Python package or the HarfBuzz
+version, change it in `requirements.txt` / the `HB_VERSION` and `HB_SHA256` of the Windows step in `ci.yml` together.
+`cargo test` runs with `--no-fail-fast` in CI so one failing test binary does not hide the others.
+
 ## Reading a finding
 
 `FAIL w=700 h_dev x-height flat: -23` means: in weight 700 the flat x-height letters (x z v w) sit 23 units
