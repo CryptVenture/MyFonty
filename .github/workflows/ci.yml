@@ -57,7 +57,7 @@ jobs:
 
       # fontTools (+ brotli for WOFF2) and OTS back the cross-validation tests in
       # crates/myfonty-e2e. MYFONTY_REQUIRE_PYTHON turns "skipped" into "failed" in CI.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Create fontTools virtualenv
