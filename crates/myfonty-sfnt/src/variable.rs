@@ -544,9 +544,9 @@ pub fn compatible_master_points(font: &Font, tolerance: f64) -> Result<Vec<Vec<G
 }
 
 /// Every glyph converted to quadratic contours for every master of a multi-master font, with one
-/// point structure per glyph ([`convert_compatible`]). The variable font writes the default master
+/// point structure per glyph (`convert_compatible`). The variable font writes the default master
 /// and the others as deltas; a static instance is the same points evaluated at its weight
-/// ([`QuadMasters::at`]), so the static font and the variable font at that weight agree on every
+/// (`QuadMasters::at`), so the static font and the variable font at that weight agree on every
 /// coordinate. Master 0 is the default, then `font.variation.masters` in order.
 pub struct QuadMasters {
     /// `[glyph][master][contour]`; an error is the reason a glyph's masters cannot be paired.
@@ -556,7 +556,7 @@ pub struct QuadMasters {
 impl QuadMasters {
     /// Convert every glyph (tolerance in font units, as for the static builder). Glyphs whose masters
     /// do not share contours and segments are kept as errors: [`build_variable_ttf_with_quads`] refuses
-    /// them, a static instance builds them from their own outline instead ([`QuadMasters::at`] is
+    /// them, a static instance builds them from their own outline instead (`QuadMasters::at` is
     /// `None`). Errors when the font has no variation data.
     pub fn convert(font: &Font, tolerance: f64) -> Result<Self> {
         let tol = if tolerance.is_finite() && tolerance > 0.0 { tolerance.min(50.0) } else { crate::DEFAULT_TOLERANCE };
