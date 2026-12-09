@@ -1,0 +1,128 @@
+// Browser-only stand-in for the Tauri backend, so ui/index.html can be opened in any browser
+// (`python3 -m http.server -d apps/desktop/ui`) to check layout. Never loaded inside the app.
+const listeners = new Map();
+const emit = (event, payload) => (listeners.get(event) ?? []).forEach((cb) => cb({ event, payload }));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const DEFAULTS = {
+  input: { dir: '', recursive: false, prefer: 'error', pua: false },
+  names: { family: 'MyFont', subfamily: '', full_name: null, postscript_name: null, version: '1.000', copyright: '', trademark: '', license: '', license_url: '', description: '', designer: '', designer_url: '', manufacturer: '', vendor_url: '', vendor_id: 'NONE' },
+  style: { weight: 400, width: 5, italic: false, italic_angle: 0 },
+  metrics: { units_per_em: 1000, ascent: 800, descent: 200, line_gap: 0, cap_height: 700, scale: 'auto', vertical: 'auto', horizontal: 'auto', frame_baseline: 0.8, side_bearing: 50, space_width: null, tolerance: 0.5 },
+  features: { ligatures: true, alternates: true },
+  output: { dir: 'dist', basename: null, formats: ['ttf', 'otf', 'woff', 'woff2'], timestamp: null },
+  web: { css: true, specimen: true, font_display: 'swap', url_prefix: '', unicode_range: false },
+  glyphs: {},
+  strict: false,
+};
+
+const stems = [];
+for (let c = 0x41; c <= 0x5a; c++) stems.push('U+' + c.toString(16).toUpperCase().padStart(4, '0'));
+for (let c = 0x61; c <= 0x7a; c++) stems.push('U+' + c.toString(16).toUpperCase().padStart(4, '0'));
+for (const d of '0123456789') stems.push(d);
+stems.push('f_i', 'g.alt', 'logo');
+
+const cpOf = (stem) => (stem.startsWith('U+') ? parseInt(stem.slice(2), 16) : stem.length === 1 ? stem.codePointAt(0) : null);
+const rect = (x, y, w, h) => `M${x} ${y}h${w}v${h}h${-w}Z`;
+const oval = (cx, cy, rx, ry, rev) => `M${cx - rx} ${cy}a${rx} ${ry} 0 1 ${rev ? 1 : 0} ${2 * rx} 0a${rx} ${ry} 0 1 ${rev ? 1 : 0} ${-2 * rx} 0Z`;
+
+function shape(cp, bottomShift = 0) {
+  const ch = String.fromCodePoint(cp);
+  const desc = 'gjpqy'.includes(ch);
+  const lower = /[a-z]/.test(ch);
+  const top = lower ? 500 : 700;
+  const bot = desc ? -200 : 0;
+  const w = 'mw'.includes(ch.toLowerCase()) ? 640 : 'il1'.includes(ch) ? 90 : 460;
+  const x = 60, st = 80;
+  const y0 = -top + bottomShift, hh = top - bot;
+  let d;
+  if ('oOcCeQ0'.includes(ch) || 'aGDS8369'.includes(ch)) d = oval(x + w / 2, y0 + hh / 2, w / 2, hh / 2) + oval(x + w / 2, y0 + hh / 2, w / 2 - st, hh / 2 - st, true);
+  else if ('Il1i'.includes(ch)) d = rect(x, y0, st, hh);
+  else if ('TtY'.includes(ch)) d = rect(x + w / 2 - st / 2, y0, st, hh) + rect(x, y0, w, st);
+  else if ('LEF'.includes(ch)) d = rect(x, y0, st, hh) + rect(x, y0 + hh - st, w, st) + (ch === 'L' ? '' : rect(x, y0, w, st) + rect(x, y0 + hh / 2 - st / 2, w * 0.8, st));
+  else d = rect(x, y0, st, hh) + rect(x + w - st, y0, st, hh) + rect(x, y0 + hh / 2 - st / 2, w, st) + (desc ? oval(x + w / 2, y0 + hh * 0.3, w / 2, hh * 0.3) : '');
+  return { d, advance: Math.round(w + 2 * x) };
+}
+
+const base = (p) => p.split('/').filter(Boolean).pop() || 'Folder';
+
+function makePreview(cfg) {
+  const pv = { family: cfg.names.family, units_per_em: 1000, ascent: cfg.metrics.ascent, descent: cfg.metrics.descent, cap_height: cfg.metrics.cap_height, x_height: 500, glyphs: [], diagnostics: [] };
+  pv.glyphs.push({ name: '.notdef', codepoints: [], generated: true, advance: 600, path_d: rect(60, -700, 480, 700) + rect(120, -640, 360, 580), source: null });
+  pv.glyphs.push({ name: 'space', codepoints: [0x20], generated: true, advance: 250, path_d: '', source: null });
+  for (const stem of stems) {
+    const ov = cfg.glyphs[stem] ?? {};
+    if (ov.ignore) continue;
+    const cp = cpOf(stem);
+    const mapped = cp != null;
+    const s = mapped ? shape(cp, -(ov.bottom ?? 0)) : { d: oval(300, -350, 280, 280) + oval(300, -350, 200, 200, true), advance: 660 };
+    pv.glyphs.push({ name: ov.name || (mapped ? String.fromCodePoint(cp) : stem), codepoints: mapped ? [cp] : [], generated: false, advance: ov.advance ?? s.advance, path_d: s.d, source: `${cfg.input.dir}/${stem}.svg` });
+  }
+  pv.diagnostics.push(
+    { severity: 'warning', code: 'MF013', message: '`logo.svg` has no Unicode mapping; kept unencoded', file: `${cfg.input.dir}/logo.svg`, glyph: null },
+    { severity: 'info', code: 'MF030', message: 'Vertical mode resolved to tight (62% share one viewBox height)', file: null, glyph: null },
+    { severity: 'warning', code: 'MF021', message: 'Gradient fill flattened to its first stop', file: `${cfg.input.dir}/U+0047.svg`, glyph: null },
+  );
+  return pv;
+}
+
+function makeScan(cfg) {
+  const mapOf = (stem) => {
+    if (stem === 'f_i') return { kind: 'ligature', codepoints: [0x66, 0x69], tag: null, base_kind: null };
+    if (stem === 'g.alt') return { kind: 'alternate', codepoints: [0x67], tag: 'alt', base_kind: 'codepoint' };
+    const cp = cpOf(stem);
+    return cp == null ? { kind: 'unmapped', codepoints: [], tag: null, base_kind: null } : { kind: 'codepoint', codepoints: [cp], tag: null, base_kind: null };
+  };
+  return { entries: stems.map((stem) => ({ file: `${cfg.input.dir}/${stem}.svg`, stem, glyph_name: stem, mapping: mapOf(stem) })), diagnostics: [] };
+}
+
+const handlers = {
+  get_default_config: () => structuredClone(DEFAULTS),
+  open_folder: ({ dir }) => { const c = structuredClone(DEFAULTS); c.input.dir = dir; c.output.dir = `${dir}/dist`; c.names.family = base(dir); return { config: c, project_path: null, name: base(dir) }; },
+  load_config_file: ({ path }) => { const c = structuredClone(DEFAULTS); c.input.dir = path.replace(/\/[^/]*$/, ''); c.names.family = 'Saved Project'; return { config: c, project_path: path, name: 'Saved Project' }; },
+  save_config_file: ({ path }) => path,
+  path_kind: ({ path }) => (path.endsWith('.toml') ? 'file' : path.includes('missing') ? 'missing' : 'dir'),
+  scan_folder: async ({ config }) => { await sleep(120); return makeScan(config); },
+  preview_folder: async ({ config }) => { await sleep(250); return makePreview(config); },
+  build_font: async ({ config }) => {
+    const steps = [['import', 'Importing SVG glyphs'], ['build', 'Building font tables'], ['validate', 'Validating'], ['encode', 'Encoding formats'], ['write', 'Writing files'], ['done', 'Done']];
+    for (const [stage, message] of steps) { emit('progress', { stage, current: 0, total: 1, message }); await sleep(450); emit('progress', { stage, current: 1, total: 1, message }); }
+    const base_ = config.names.family.replace(/\s+/g, '') + '-Regular';
+    const sizes = { ttf: 18432, otf: 15200, woff: 8800, woff2: 6400, eot: 18700, svg: 52000 };
+    const artifacts = config.output.formats.map((f) => ({ file_name: `${base_}.${f}`, format: f, size: sizes[f] }));
+    artifacts.push({ file_name: `${base_}.css`, format: null, size: 512 }, { file_name: `${base_}-specimen.html`, format: null, size: 9420 }, { file_name: 'myfonty.json', format: null, size: 700 });
+    return { family: config.names.family, subfamily: 'Regular', glyph_count: 91, output_dir: config.output.dir, artifacts, diagnostics: [{ severity: 'info', code: 'MF100', message: 'OS/2 xAvgCharWidth computed from 90 glyphs', file: null, glyph: null }] };
+  },
+  validate_font: async () => { await sleep(100); return [{ severity: 'warning', code: 'MF210', message: 'name table: license text is empty', file: null, glyph: null }]; },
+  read_font_bytes: () => { throw { kind: 'io', message: 'No font bytes in the browser mock.', diagnostics: [] }; },
+  reveal_in_file_manager: () => null,
+  pick_folder: () => '/Users/you/Design/WebVentures',
+  pick_project_file: () => '/Users/you/Design/WebVentures/myfonty.toml',
+  pick_save_project: () => '/Users/you/Design/WebVentures/myfonty.toml',
+  set_document_state: ({ title }) => { document.title = title; },
+  quit_app: () => null,
+};
+
+// `?real=1` replays JSON captured from the real backend (see the ignored e2e test in src-tauri:
+// MYFONTY_DUMP_DIR=... writes config/scan/preview/report/validation .json and font.ttf).
+// Put them in ui/dev/real/ (git-ignored by convention) to inspect real data in a browser.
+if (new URLSearchParams(location.search).has('real')) {
+  const get = async (n) => (await fetch(`./dev/real/${n}`)).json();
+  Object.assign(handlers, {
+    open_folder: async () => { const config = await get('config.json'); return { config, project_path: null, name: config.names.family }; },
+    scan_folder: () => get('scan.json'),
+    preview_folder: () => get('preview.json'),
+    validate_font: () => get('validation.json'),
+    read_font_bytes: async () => (await fetch('./dev/real/font.ttf')).arrayBuffer(),
+    build_font: async () => {
+      for (const stage of ['import', 'build', 'validate', 'encode', 'write', 'done']) { emit('progress', { stage, current: 1, total: 1, message: stage }); await sleep(250); }
+      return get('report.json');
+    },
+  });
+}
+
+window.__TAURI__ = {
+  core: { invoke: async (cmd, args) => { const f = handlers[cmd]; if (!f) throw { kind: 'other', message: `mock: unknown command ${cmd}` }; return f(args ?? {}); } },
+  event: { listen: async (event, cb) => { if (!listeners.has(event)) listeners.set(event, new Set()); listeners.get(event).add(cb); return () => listeners.get(event).delete(cb); } },
+};
+window.__mockEmit = emit;

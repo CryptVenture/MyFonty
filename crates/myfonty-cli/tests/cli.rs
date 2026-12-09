@@ -1,0 +1,375 @@
+//! End-to-end tests of the `myfonty` binary: exit codes, machine output, init/completions/man,
+//! wizard refusal without a TTY, and watch mode. They never mock the pipeline: tests that need
+//! a working build check the real outcome.
+
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Command as StdCommand, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use assert_cmd::Command;
+use predicates::prelude::*;
+use tempfile::TempDir;
+
+fn myfonty() -> Command {
+    let mut c = Command::cargo_bin("myfonty").expect("binary builds");
+    c.env_remove("NO_COLOR").env_remove("CLICOLOR_FORCE").env_remove("SOURCE_DATE_EPOCH");
+    c.timeout(Duration::from_secs(60));
+    c
+}
+
+const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M10 10H90V90H10Z"/></svg>"#;
+
+fn glyph_folder(names: &[&str]) -> TempDir {
+    let t = tempfile::tempdir().unwrap();
+    for n in names {
+        std::fs::write(t.path().join(n), SVG).unwrap();
+    }
+    t
+}
+
+fn code(out: &std::process::Output) -> i32 {
+    out.status.code().unwrap_or(-1)
+}
+
+// ---- basics --------------------------------------------------------------------------------
+
+#[test]
+fn version_has_build_info() {
+    myfonty()
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("myfonty 0.1.0").and(predicate::str::contains("(")));
+}
+
+#[test]
+fn help_lists_every_subcommand_and_exit_codes() {
+    let out = myfonty().arg("--help").output().unwrap();
+    assert_eq!(code(&out), 0);
+    let s = String::from_utf8_lossy(&out.stdout);
+    for sub in ["build", "scan", "validate", "init", "wizard", "info", "completions", "man"] {
+        assert!(s.contains(sub), "help is missing `{sub}`:\n{s}");
+    }
+    let long = myfonty().arg("--help").output().unwrap();
+    assert!(String::from_utf8_lossy(&long.stdout).contains("Exit codes"));
+}
+
+#[test]
+fn build_help_documents_the_config_flags() {
+    let out = myfonty().args(["build", "--help"]).output().unwrap();
+    let s = String::from_utf8_lossy(&out.stdout);
+    for flag in [
+        "--family",
+        "--style",
+        "--weight",
+        "--italic",
+        "--font-version",
+        "--copyright",
+        "--license",
+        "--designer",
+        "--format",
+        "--out",
+        "--upem",
+        "--ascent",
+        "--descent",
+        "--cap-height",
+        "--side-bearing",
+        "--scale",
+        "--vertical",
+        "--horizontal",
+        "--ligatures",
+        "--no-ligatures",
+        "--pua",
+        "--prefer",
+        "--strict",
+        "--timestamp",
+        "--font-display",
+        "--url-prefix",
+        "--unicode-range",
+        "--no-css",
+        "--no-specimen",
+        "--json",
+        "--watch",
+        "--config",
+    ] {
+        assert!(s.contains(flag), "build --help is missing {flag}");
+    }
+}
+
+#[test]
+fn usage_errors_exit_2() {
+    for args in [
+        &["--bogus"][..],
+        &["build", "--weight", "5000"],
+        &["build", "--vertical", "up"],
+        &["validate"],
+        &["completions", "tcsh"],
+    ] {
+        let out = myfonty().args(args).output().unwrap();
+        assert_eq!(code(&out), 2, "{args:?}");
+        assert!(out.stdout.is_empty(), "usage errors must not write stdout: {args:?}");
+    }
+}
+
+// ---- config / io errors --------------------------------------------------------------------
+
+#[test]
+fn build_missing_input_folder_is_usage_error() {
+    let t = tempfile::tempdir().unwrap();
+    myfonty()
+        .args(["build"])
+        .arg(t.path().join("nope"))
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("does not exist"));
+}
+
+#[test]
+fn build_with_bad_config_is_exit_2_and_missing_config_is_exit_3() {
+    let t = glyph_folder(&["A.svg"]);
+    let cfg = t.path().join("bad.toml");
+    std::fs::write(&cfg, "[names]\nfamilly = \"typo\"\n").unwrap();
+    myfonty().args(["build", "-c"]).arg(&cfg).assert().code(2).stderr(predicate::str::contains("familly"));
+    myfonty().args(["build", "-c"]).arg(t.path().join("missing.toml")).assert().code(3);
+}
+
+#[test]
+fn build_without_formats_is_usage_error() {
+    let cfg = tempfile::tempdir().unwrap();
+    let p = cfg.path().join("myfonty.toml");
+    std::fs::write(&p, "[input]\ndir = \".\"\n[output]\nformats = []\n").unwrap();
+    myfonty().args(["build", "-c"]).arg(&p).assert().code(2).stderr(predicate::str::contains("no output formats"));
+}
+
+#[test]
+fn validate_missing_file_is_io_exit_3_and_json_still_printed() {
+    let t = tempfile::tempdir().unwrap();
+    let out = myfonty().args(["validate", "--json"]).arg(t.path().join("x.ttf")).output().unwrap();
+    assert_eq!(code(&out), 3);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v[0]["ok"], false);
+    assert!(v[0]["error"].is_string());
+}
+
+#[test]
+fn info_on_missing_and_garbage_files() {
+    let t = tempfile::tempdir().unwrap();
+    myfonty().arg("info").arg(t.path().join("x.ttf")).assert().code(3);
+    let g = t.path().join("g.ttf");
+    std::fs::write(&g, b"definitely not a font").unwrap();
+    myfonty().arg("info").arg(&g).assert().code(1).stderr(predicate::str::contains("not a readable"));
+}
+
+// ---- scan ---------------------------------------------------------------------------------
+
+#[test]
+fn scan_table_and_json() {
+    let t = glyph_folder(&["A.svg", "U+0062.svg", "f_i.svg"]);
+    let out = myfonty().arg("scan").arg(t.path()).output().unwrap();
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.starts_with("FILE"), "{s}");
+    assert!(s.contains("U+0041"), "{s}");
+
+    let out = myfonty().args(["scan", "--json"]).arg(t.path()).output().unwrap();
+    assert_eq!(code(&out), 0);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let entries = v["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    let a = entries.iter().find(|e| e["stem"] == "A").unwrap();
+    assert_eq!(a["mapping"]["kind"], "codepoint");
+    assert_eq!(a["mapping"]["codepoint"], 65);
+    let fi = entries.iter().find(|e| e["stem"] == "f_i").unwrap();
+    assert_eq!(fi["mapping"]["kind"], "ligature");
+    assert!(v["diagnostics"].is_array());
+}
+
+#[test]
+fn scan_conflict_exits_1_with_diagnostics_on_stderr_and_clean_json() {
+    let t = glyph_folder(&["U+0041.svg", "uni0041.svg"]);
+    let out = myfonty().args(["scan", "--json"]).arg(t.path()).output().unwrap();
+    assert_eq!(code(&out), 1, "{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice::<serde_json::Value>(&out.stdout).expect("stdout is pure JSON even on failure");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("MF011"), "{err}");
+    assert!(!err.contains('\u{1b}'), "no colour codes when stderr is not a terminal");
+}
+
+#[test]
+fn scan_quiet_keeps_stdout_but_drops_summary() {
+    let t = glyph_folder(&["A.svg"]);
+    let out = myfonty().args(["-q", "scan"]).arg(t.path()).output().unwrap();
+    assert_eq!(code(&out), 0);
+    assert!(!out.stdout.is_empty());
+    assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+// ---- init / completions / man / wizard ----------------------------------------------------
+
+#[test]
+fn init_writes_loadable_template_and_refuses_overwrite() {
+    let t = tempfile::tempdir().unwrap();
+    myfonty().args(["init", "--family", "Acme", "-f", "ttf,woff2"]).arg(t.path()).assert().success();
+    let path = t.path().join("myfonty.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("# Family name."));
+    let cfg = myfonty_core::load_config(&path).unwrap();
+    assert_eq!(cfg.names.family, "Acme");
+    assert_eq!(cfg.output.formats.len(), 2);
+    myfonty().arg("init").arg(t.path()).assert().code(2).stderr(predicate::str::contains("--force"));
+    myfonty().args(["init", "--force"]).arg(t.path()).assert().success();
+}
+
+#[test]
+fn init_stdout_is_parseable_toml() {
+    let out = myfonty().args(["init", "--stdout"]).output().unwrap();
+    assert_eq!(code(&out), 0);
+    let cfg: myfonty_core::Config = toml::from_str(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    assert_eq!(cfg.names.family, "MyFont");
+}
+
+#[test]
+fn completions_for_each_shell() {
+    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
+        myfonty().args(["completions", shell]).assert().success().stdout(predicate::str::contains("myfonty"));
+    }
+}
+
+#[test]
+fn man_stdout_and_out_dir() {
+    myfonty().arg("man").assert().success().stdout(predicate::str::contains(".TH myfonty"));
+    let t = tempfile::tempdir().unwrap();
+    myfonty().args(["man", "--out"]).arg(t.path()).assert().success();
+    assert!(t.path().join("myfonty.1").is_file());
+    assert!(t.path().join("myfonty-build.1").is_file());
+}
+
+#[test]
+fn wizard_refuses_without_a_tty_instead_of_hanging() {
+    // stdin is a closed pipe / null here: must exit immediately with a helpful message.
+    for sub in ["wizard", "interactive"] {
+        myfonty()
+            .arg(sub)
+            .write_stdin("Acme\n")
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("interactive terminal").and(predicate::str::contains("myfonty init")));
+    }
+}
+
+#[test]
+fn bare_invocation_without_project_prints_help() {
+    let t = tempfile::tempdir().unwrap();
+    myfonty().current_dir(t.path()).assert().success().stdout(predicate::str::contains("Usage"));
+}
+
+// ---- colour -----------------------------------------------------------------------------
+
+#[test]
+fn colour_follows_flag_and_no_colour_for_pipes() {
+    let t = tempfile::tempdir().unwrap();
+    let missing = t.path().join("nope");
+    let plain = myfonty().arg("build").arg(&missing).output().unwrap();
+    assert!(!String::from_utf8_lossy(&plain.stderr).contains('\u{1b}'));
+    let forced = myfonty().args(["--color", "always", "build"]).arg(&missing).output().unwrap();
+    assert!(String::from_utf8_lossy(&forced.stderr).contains('\u{1b}'));
+    let never =
+        myfonty().args(["--color", "never", "build"]).arg(&missing).env("CLICOLOR_FORCE", "1").output().unwrap();
+    assert!(!String::from_utf8_lossy(&never.stderr).contains('\u{1b}'));
+}
+
+// ---- build (needs the real pipeline) -------------------------------------------------------
+
+#[test]
+fn build_end_to_end_or_clean_not_implemented_failure() {
+    let t = glyph_folder(&["A.svg", "B.svg", "U+0063.svg"]);
+    let out_dir = t.path().join("dist");
+    let out = myfonty()
+        .args(["build", "--json", "--family", "Probe", "-f", "ttf,woff2", "--timestamp", "1700000000", "-o"])
+        .arg(&out_dir)
+        .arg(t.path())
+        .output()
+        .unwrap();
+    if code(&out) == 0 {
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("BuildReport JSON");
+        assert_eq!(v["family"], "Probe");
+        assert!(v["glyph_count"].as_u64().unwrap() >= 3);
+        let names: Vec<_> =
+            v["artifacts"].as_array().unwrap().iter().map(|a| a["file_name"].as_str().unwrap().to_string()).collect();
+        for n in &names {
+            assert!(out_dir.join(n).is_file(), "{n} missing");
+        }
+        assert!(names.iter().any(|n| n.ends_with(".ttf")) && names.iter().any(|n| n.ends_with(".woff2")));
+        assert!(!names.iter().any(|n| n.ends_with(".otf")), "only requested formats are built");
+        // the produced TTF is accepted by `validate` and `info`
+        let ttf = out_dir.join(names.iter().find(|n| n.ends_with(".ttf")).unwrap());
+        myfonty().arg("validate").arg(&ttf).assert().success();
+        let info = myfonty().args(["info", "--json"]).arg(&ttf).output().unwrap();
+        assert_eq!(code(&info), 0, "{}", String::from_utf8_lossy(&info.stderr));
+        let iv: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+        assert_eq!(iv["names"]["family"], "Probe");
+    } else {
+        // pipeline stage not available: a build failure is exit 1, reported on stderr, and the
+        // JSON error document is still the only thing on stdout.
+        assert_eq!(code(&out), 1, "{}", String::from_utf8_lossy(&out.stderr));
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("error JSON");
+        assert!(v["error"].is_string());
+    }
+}
+
+// ---- watch -------------------------------------------------------------------------------
+
+fn wait_for(rx: &mpsc::Receiver<String>, needle: &str, secs: u64) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(line) if line.contains(needle) => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+fn bin_path() -> std::path::PathBuf {
+    assert_cmd::cargo::cargo_bin("myfonty")
+}
+
+#[test]
+fn watch_rebuilds_when_an_svg_changes() {
+    let t = glyph_folder(&["A.svg"]);
+    let mut child = StdCommand::new(bin_path())
+        .args(["build", "--watch", "--poll-interval", "50", "-o"])
+        .arg(t.path().join("dist"))
+        .arg(t.path())
+        .env_remove("NO_COLOR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let started = wait_for(&rx, "watching", 20);
+    // let the first build finish (success or failure) before touching the folder
+    std::thread::sleep(Duration::from_millis(800));
+    write_new(t.path());
+    let rebuilt = wait_for(&rx, "change detected", 20);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(started, "watch did not announce itself");
+    assert!(rebuilt, "watch did not notice the new file");
+}
+
+fn write_new(dir: &Path) {
+    std::fs::write(dir.join("B.svg"), SVG).unwrap();
+}

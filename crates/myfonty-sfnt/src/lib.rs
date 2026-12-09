@@ -1,9 +1,25 @@
 //! sfnt writers. See docs/FORMATS.md.
 use myfonty_model::*;
 
-/// TrueType (glyf) font bytes.
-pub fn build_ttf(_font: &Font) -> Result<Vec<u8>> { Err(Error::NotImplemented("sfnt::build_ttf")) }
+mod cff;
+mod common;
+mod opentype;
+mod os2_data;
+mod truetype;
+mod validate;
+
+pub use common::{
+    Flavor, GlyphBounds, ResolvedNames, Table, assemble, common_tables, common_tables_with_bounds, maxp_cff,
+    outline_bounds, post_glyph_names, resolve_names, set_loca_format, table_checksum,
+};
+pub use truetype::{DEFAULT_TOLERANCE, build_ttf_with_tolerance};
+pub use validate::{describe, validate};
+
+/// TrueType (glyf) font bytes (cubic -> quadratic tolerance 0.5 font unit).
+pub fn build_ttf(font: &Font) -> Result<Vec<u8>> {
+    truetype::build_ttf(font)
+}
 /// OpenType/CFF font bytes.
-pub fn build_otf(_font: &Font) -> Result<Vec<u8>> { Err(Error::NotImplemented("sfnt::build_otf")) }
-/// Structural validation of an sfnt; returns findings (empty = clean).
-pub fn validate(_sfnt: &[u8]) -> Vec<Diagnostic> { vec![Diagnostic::error("MF090", "validate not implemented")] }
+pub fn build_otf(font: &Font) -> Result<Vec<u8>> {
+    opentype::build_otf(font)
+}

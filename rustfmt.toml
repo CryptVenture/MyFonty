@@ -1,0 +1,5 @@
+# Formatting is enforced in CI (`cargo fmt --all --check`). Run `cargo fmt --all` before pushing.
+edition = "2024"
+max_width = 120
+use_small_heuristics = "Max"
+newline_style = "Unix"

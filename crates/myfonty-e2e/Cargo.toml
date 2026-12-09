@@ -1,0 +1,22 @@
+[package]
+name = "myfonty-e2e"
+description = "End-to-end tests and fixture generators for MyFonty (not published)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Everything lives in `src/` (fixture generators and font checkers) and `tests/` (the scenarios).
+# Versions of third-party crates used only here are pinned in this manifest on purpose so the
+# shared `[workspace.dependencies]` table stays owned by the production crates.
+[dependencies]
+myfonty-core.workspace = true
+myfonty-model.workspace = true
+myfonty-import.workspace = true
+myfonty-sfnt.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+skrifa = "0.50"
+flate2 = "1"

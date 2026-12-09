@@ -1,0 +1,210 @@
+// Settings: forms generated from schema.js. Values bind straight to the Config JSON.
+import { state, on, getPath, setPath } from './state.js';
+import { h, clear, svgEl, esc } from './ui.js';
+import { SECTIONS, FORMATS } from './schema.js';
+import { pickFolder } from './api.js';
+import { GUIDES, metricsOf } from './glyphart.js';
+import { safePath } from './ui.js';
+
+let ctx; // { edited(kind, path), openSettings }
+let root;
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+let resetters = [];
+
+export function mountSettings(container, context) {
+  ctx = context;
+  root = container;
+  on('project', render);
+  on('settings-section', render);
+  on('preview', refreshDiagram);
+}
+
+export function render() {
+  if (!state.cfg) return;
+  resetters = [];
+  const sec = SECTIONS.find((s) => s.id === state.settingsSection) ?? SECTIONS[0];
+  const nav = h('div', { class: 'subnav', role: 'tablist', 'aria-label': 'Settings sections', 'aria-orientation': 'vertical',
+    onkeydown: (e) => {
+      const tabs = [...nav.querySelectorAll('[role=tab]')];
+      const i = tabs.indexOf(document.activeElement);
+      const n = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (i >= 0 && n) { e.preventDefault(); const t = tabs[(i + n + tabs.length) % tabs.length]; t.focus(); t.click(); }
+    } },
+    SECTIONS.map((s) => h('button', { type: 'button', role: 'tab', id: `st-${s.id}`, 'aria-selected': String(s.id === sec.id), 'aria-controls': 'settings-panel', tabIndex: s.id === sec.id ? 0 : -1,
+      onclick: () => { if (state.settingsSection !== s.id) { state.settingsSection = s.id; render(); nav.querySelector(`#st-${s.id}`)?.focus(); } }, text: s.title })));
+
+  const panel = h('section', { class: 'settings-panel', id: 'settings-panel', role: 'tabpanel', 'aria-labelledby': `st-${sec.id}`, tabIndex: -1 },
+    h('header', { class: 'panel-head' }, h('h2', { text: sec.title }), h('p', { class: 'blurb', text: sec.blurb })));
+  if (sec.diagram) panel.append(diagram());
+  for (const g of sec.groups) {
+    panel.append(h('fieldset', { class: 'group' }, h('legend', { text: g.title }), h('div', { class: 'fields' }, g.fields.map(field))));
+  }
+  root.replaceChildren(h('div', { class: 'settings-layout' }, nav, panel));
+  syncResets();
+  refreshDiagram();
+}
+
+// ---- field plumbing ---------------------------------------------------------------------------------
+
+const read = (path) => getPath(state.cfg, path);
+function write(path, value) {
+  setPath(state.cfg, path, value);
+  syncResets();
+  refreshDiagram();
+  ctx.edited('config', path);
+}
+function syncResets() { for (const r of resetters) r(); }
+
+function field(spec) {
+  const id = `f-${spec.path.replace(/\./g, '-')}`;
+  const control = makeControl(spec, id);
+  const helpId = `${id}-h`;
+  const help = spec.help ? h('p', { class: 'help', id: helpId, text: spec.help }) : null;
+  if (help && control.input) control.input.setAttribute('aria-describedby', `${helpId} ${id}-e`);
+  const def = state.defaults ? getPath(state.defaults, spec.path) : undefined;
+  const canReset = def !== undefined && spec.type !== 'dir' && spec.path !== 'names.family';
+  const reset = canReset ? h('button', { type: 'button', class: 'btn btn-quiet btn-sm reset', hidden: true, 'aria-label': `Reset ${spec.label} to default`, text: 'Reset',
+    onclick: () => { write(spec.path, structuredClone(def)); render(); } }) : null;
+  if (reset) resetters.push(() => { reset.hidden = same(read(spec.path), def); });
+
+  const labelEl = spec.type === 'bool' ? null
+    : h('label', { id: `${id}-lbl`, class: spec.type === 'cards' || spec.type === 'scale' || spec.type === 'formats' ? 'lbl' : '', for: control.focusId ?? id }, spec.label, spec.unit ? h('span', { class: 'unit', text: ` ${spec.unit}` }) : null);
+  const err = h('p', { class: 'help err', id: `${id}-e`, role: 'alert' });
+  control.setError = (m) => { err.textContent = m ?? ''; control.input?.toggleAttribute('aria-invalid', !!m); };
+  return h('div', { class: `field field-${spec.type}${spec.wide ? ' wide' : ''}` },
+    h('div', { class: 'field-head' }, labelEl, reset),
+    control.el, help, err);
+}
+
+function makeControl(spec, id) {
+  const { path } = spec;
+  const cur = read(path);
+  switch (spec.type) {
+    case 'text': case 'opt-text': case 'textarea': {
+      const opt = spec.type === 'opt-text';
+      const tag = spec.type === 'textarea' ? 'textarea' : 'input';
+      const input = h(tag, { id, value: cur ?? '', placeholder: spec.placeholder, maxLength: spec.maxlength, inputMode: spec.inputmode, rows: tag === 'textarea' ? 3 : undefined,
+        type: tag === 'input' ? 'text' : undefined, autocomplete: 'off', spellcheck: false,
+        oninput: (e) => write(path, opt && e.target.value === '' ? null : e.target.value) });
+      return { el: input, input };
+    }
+    case 'number': case 'opt-number': {
+      const opt = spec.type === 'opt-number';
+      const c = {};
+      const input = h('input', { id, type: 'number', inputMode: 'decimal', value: cur ?? '', min: spec.min, max: spec.max, step: spec.step ?? 1, placeholder: spec.placeholder,
+        oninput: (e) => {
+          const raw = e.target.value;
+          if (raw === '' && opt) { c.setError(null); write(path, null); return; }
+          let v = Number(raw);
+          if (spec.int) v = Math.round(v);
+          const bad = raw === '' || !Number.isFinite(v) || (spec.min != null && v < spec.min) || (spec.max != null && v > spec.max);
+          c.setError(bad ? `Enter ${spec.int ? 'a whole number' : 'a number'}${spec.min != null ? ` from ${spec.min}` : ''}${spec.max != null ? ` to ${spec.max}` : ''}.` : null);
+          if (!bad) write(path, v);
+        },
+        onblur: (e) => { if (e.target.hasAttribute('aria-invalid')) { e.target.value = read(path) ?? ''; c.setError(null); } } });
+      c.el = input; c.input = input;
+      return c;
+    }
+    case 'bool': {
+      const input = h('input', { type: 'checkbox', id, checked: !!cur, onchange: (e) => write(path, e.target.checked) });
+      return { el: h('label', { class: 'check', for: id }, input, h('span', { text: spec.label })), input };
+    }
+    case 'select': {
+      const input = h('select', { id, onchange: (e) => write(path, e.target.value) },
+        spec.options.map((o) => h('option', { value: o.value, selected: o.value === cur, text: o.label })));
+      return { el: input, input };
+    }
+    case 'cards': {
+      const name = `r-${id}`;
+      const wrap = h('div', { class: 'cards', role: 'radiogroup', 'aria-labelledby': `${id}-lbl` });
+      for (const o of spec.options) {
+        const rid = `${id}-${o.value}`;
+        wrap.append(h('label', { class: 'card', for: rid },
+          h('input', { type: 'radio', name, id: rid, value: o.value, checked: o.value === cur, onchange: () => write(path, o.value) }),
+          h('span', { class: 'card-title', text: o.label }), h('span', { class: 'card-help', text: o.help })));
+      }
+      return { el: wrap, focusId: `${id}-${cur}`, input: null };
+    }
+    case 'scale': {
+      const fixed = typeof cur === 'object' && cur !== null;
+      const c = {};
+      const num = h('input', { type: 'number', id: `${id}-n`, 'aria-label': 'Font units per SVG unit', min: 0.001, step: 0.01, value: fixed ? cur.fixed : '', disabled: !fixed,
+        oninput: (e) => {
+          const v = Number(e.target.value);
+          const bad = !Number.isFinite(v) || v <= 0;
+          c.setError(bad ? 'Enter a number greater than 0.' : null);
+          if (!bad) write(path, { fixed: v });
+        } });
+      const sel = h('select', { id, onchange: (e) => {
+        const isFixed = e.target.value === 'fixed';
+        num.disabled = !isFixed;
+        if (isFixed) { num.value = num.value || '1'; write(path, { fixed: Number(num.value) }); num.focus(); } else { num.value = ''; c.setError(null); write(path, 'auto'); }
+      } }, h('option', { value: 'auto', selected: !fixed, text: 'Automatic (from cap height)' }), h('option', { value: 'fixed', selected: fixed, text: 'Fixed' }));
+      c.el = h('div', { class: 'scale-row' }, sel, num, h('span', { class: 'unit', text: 'units per SVG unit' }));
+      c.input = sel;
+      return c;
+    }
+    case 'dir': {
+      const input = h('input', { id, type: 'text', value: cur ?? '', autocomplete: 'off', spellcheck: false,
+        oninput: (e) => write(path, e.target.value) });
+      const browse = h('button', { type: 'button', class: 'btn', text: 'Choose…', onclick: async () => {
+        const dir = await pickFolder(spec.label).catch(() => null);
+        if (dir) { input.value = dir; write(path, dir); }
+      } });
+      return { el: h('div', { class: 'dir-row' }, input, browse), input };
+    }
+    case 'formats': {
+      const boxes = h('div', { class: 'formats', role: 'group', 'aria-labelledby': `${id}-lbl` });
+      const warn = h('p', { class: 'help err', role: 'alert' });
+      const sync = () => { warn.textContent = read(path).length ? '' : 'Select at least one format to build.'; };
+      for (const f of FORMATS) {
+        const fid = `${id}-${f.value}`;
+        boxes.append(h('label', { class: 'format', for: fid },
+          h('input', { type: 'checkbox', id: fid, checked: cur.includes(f.value), onchange: (e) => {
+            const set = new Set(read(path));
+            e.target.checked ? set.add(f.value) : set.delete(f.value);
+            write(path, FORMATS.map((x) => x.value).filter((v) => set.has(v)));
+            sync();
+          } }),
+          h('span', { class: 'format-name', text: f.label }), h('span', { class: 'format-help', text: f.help })));
+      }
+      sync();
+      return { el: h('div', {}, boxes, warn), focusId: `${id}-${FORMATS[0].value}`, input: null };
+    }
+    default:
+      return { el: h('span', { text: `Unsupported field type ${spec.type}` }), input: null };
+  }
+}
+
+// ---- metrics diagram ----------------------------------------------------------------------------------
+
+let diagramEl = null;
+function diagram() {
+  diagramEl = h('figure', { class: 'metrics-fig' });
+  return diagramEl;
+}
+
+function refreshDiagram() {
+  if (!diagramEl || !diagramEl.isConnected || !state.cfg) return;
+  const m = state.cfg.metrics;
+  const pv = state.preview;
+  const asc = Math.max(m.ascent, 1), desc = Math.max(m.descent, 0), cap = m.cap_height;
+  const xh = pv?.x_height || 0;
+  const H = 200, top = 14;
+  const k = H / (asc + desc || 1);
+  const y = (v) => top + (asc - v) * k;
+  const rows = [
+    ['Ascent', asc, 'g-edge'], ['Cap height', cap, 'g-cap'], ...(xh ? [['x-height', xh, 'g-xh']] : []), ['Baseline', 0, 'g-base'], ['Descent', -desc, 'g-edge'],
+  ];
+  const W = 470;
+  const glyph = (cp, x0) => {
+    const g = pv?.glyphs.find((gl) => gl.codepoints.includes(cp));
+    if (!g || !g.path_d) return '';
+    return `<g transform="translate(${x0} ${y(0)}) scale(${k})"><path class="g-ink" d="${esc(safePath(g.path_d))}"/></g>`;
+  };
+  const lines = rows.map(([label, v, cls]) => `<line class="${cls}" x1="150" x2="${W}" y1="${y(v)}" y2="${y(v)}"/><text class="g-text" x="144" y="${y(v) + 4}" text-anchor="end">${esc(label)} ${v}</text>`).join('');
+  diagramEl.replaceChildren(
+    svgEl(`<svg viewBox="0 0 ${W} ${H + top * 2}" role="img" aria-label="Vertical metrics: ascent ${asc}, cap height ${cap}, baseline 0, descent ${-desc}" class="metrics-svg">${lines}${glyph(0x48, 165)}${glyph(0x78, 320)}</svg>`),
+    h('figcaption', { text: pv ? 'Live: your own H and x against these lines.' : 'The lines follow your settings. Your glyphs appear here once the preview loads.' }),
+  );
+}

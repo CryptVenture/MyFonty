@@ -1,0 +1,451 @@
+//! Command line definition (clap). Contains no behaviour: flags are mapped onto
+//! `myfonty_model::Config` by [`crate::overrides`].
+
+use std::path::PathBuf;
+
+use clap::builder::{PossibleValuesParser, TypedValueParser};
+use clap::{Args, Parser, Subcommand, ValueHint};
+use clap_complete::Shell;
+use myfonty_model::{ConflictPolicy, FontDisplay, Format, HorizontalMode, ScaleMode, VerticalMode};
+use serde::de::IntoDeserializer;
+use serde::de::value::{Error as DeError, StrDeserializer};
+
+/// Name of the project file looked up in the working directory.
+pub const CONFIG_FILE: &str = "myfonty.toml";
+
+pub const LONG_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("MYFONTY_GIT"),
+    ", ",
+    env!("MYFONTY_TARGET"),
+    ", ",
+    env!("MYFONTY_PROFILE"),
+    ")"
+);
+
+const ABOUT_EXIT_CODES: &str = "\
+Exit codes:
+  0  success
+  1  build or validation errors (diagnostics with severity `error`, or warnings with --strict)
+  2  usage or configuration error
+  3  I/O error (missing file, unreadable folder, unwritable output)
+
+Colour follows NO_COLOR / CLICOLOR and is disabled when output is not a terminal.
+Machine output: --json prints the result on stdout; human logs always go to stderr.";
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "myfonty",
+    version = LONG_VERSION,
+    about = "Turn a folder of SVG glyphs into TTF, OTF, WOFF, WOFF2, EOT and SVG fonts",
+    after_long_help = ABOUT_EXIT_CODES,
+    arg_required_else_help = false,
+    propagate_version = true
+)]
+pub struct Cli {
+    /// Only print errors (and `--json` output).
+    #[arg(short, long, global = true, conflicts_with = "verbose")]
+    pub quiet: bool,
+
+    /// More detail: info diagnostics and per-stage progress (repeatable).
+    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
+    pub verbose: u8,
+
+    /// When to use colour.
+    #[arg(long, global = true, value_name = "WHEN", default_value = "auto", value_parser = ["auto", "always", "never"])]
+    pub color: String,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Build font files from a folder of SVGs (the default headless pipeline).
+    Build(BuildArgs),
+    /// List the SVG files and how each name maps to a codepoint / ligature.
+    Scan(ScanArgs),
+    /// Structurally validate existing font files.
+    Validate(ValidateArgs),
+    /// Write a commented myfonty.toml template.
+    Init(InitArgs),
+    /// Guided prompts that propose settings from the folder, then save and build.
+    #[command(visible_alias = "interactive")]
+    Wizard(WizardArgs),
+    /// Print names, metrics, glyph count and tables of a font file.
+    Info(InfoArgs),
+    /// Generate shell completions on stdout.
+    Completions {
+        /// Target shell.
+        shell: Shell,
+    },
+    /// Generate man pages (stdout, or files with --out).
+    Man {
+        /// Write `myfonty.1`, `myfonty-build.1`, ... into this directory.
+        #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
+        out: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct BuildArgs {
+    /// Folder containing the SVG glyphs (overrides `input.dir`).
+    #[arg(value_name = "DIR", value_hint = ValueHint::DirPath)]
+    pub dir: Option<PathBuf>,
+
+    /// Project file (default: ./myfonty.toml, or DIR/myfonty.toml, when present).
+    #[arg(short, long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub config: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub cfg: ConfigArgs,
+
+    /// Print the BuildReport as JSON on stdout.
+    #[arg(long)]
+    pub json: bool,
+
+    /// Rebuild whenever an SVG or the config file changes (polls mtimes; Ctrl-C to stop).
+    #[arg(long)]
+    pub watch: bool,
+
+    /// Polling interval for --watch, in milliseconds.
+    #[arg(long, value_name = "MS", default_value_t = 500, hide = true)]
+    pub poll_interval: u64,
+}
+
+#[derive(Debug, Args)]
+pub struct ScanArgs {
+    /// Folder containing the SVG glyphs.
+    #[arg(value_name = "DIR", value_hint = ValueHint::DirPath)]
+    pub dir: Option<PathBuf>,
+
+    /// Project file (default: ./myfonty.toml when present).
+    #[arg(short, long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub config: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub cfg: ConfigArgs,
+
+    /// Print the ScanResult as JSON on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ValidateArgs {
+    /// Font files to check.
+    #[arg(required = true, value_name = "FONT", value_hint = ValueHint::FilePath)]
+    pub fonts: Vec<PathBuf>,
+
+    /// Treat warnings as failures.
+    #[arg(long)]
+    pub strict: bool,
+
+    /// Print per-file results as JSON on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct InfoArgs {
+    /// Font file (TTF/OTF; WOFF/WOFF2 headers only).
+    #[arg(value_name = "FONT", value_hint = ValueHint::FilePath)]
+    pub font: PathBuf,
+
+    /// Print as JSON on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// Directory to write myfonty.toml into (created if needed).
+    #[arg(value_name = "DIR", default_value = ".", value_hint = ValueHint::DirPath)]
+    pub dir: PathBuf,
+
+    /// Overwrite an existing myfonty.toml.
+    #[arg(long)]
+    pub force: bool,
+
+    /// Print the template on stdout instead of writing a file.
+    #[arg(long)]
+    pub stdout: bool,
+
+    #[command(flatten)]
+    pub cfg: ConfigArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct WizardArgs {
+    /// Folder containing the SVG glyphs (default: current directory).
+    #[arg(value_name = "DIR", value_hint = ValueHint::DirPath)]
+    pub dir: Option<PathBuf>,
+
+    /// Where to save the project file (default: DIR/myfonty.toml).
+    #[arg(short, long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub config: Option<PathBuf>,
+}
+
+/// Every flag here only *overrides* a field of `Config`; unset flags leave the value loaded
+/// from `myfonty.toml` (or the default) untouched. Boolean settings come as a `--x` /
+/// `--no-x` pair.
+#[derive(Debug, Args, Default, Clone)]
+pub struct ConfigArgs {
+    // ---- input ----------------------------------------------------------------------------
+    /// Also scan sub-folders.
+    #[arg(long, help_heading = "Input", overrides_with = "no_recursive")]
+    pub recursive: bool,
+    #[arg(long, hide = true, overrides_with = "recursive")]
+    pub no_recursive: bool,
+    /// How to resolve two files mapping to one codepoint.
+    #[arg(long, value_name = "POLICY", help_heading = "Input", value_parser = enum_parser::<ConflictPolicy>(&["error", "first", "last", "largest"]))]
+    pub prefer: Option<ConflictPolicy>,
+    /// Assign Private Use Area codepoints to unmapped glyphs.
+    #[arg(long, help_heading = "Input", overrides_with = "no_pua")]
+    pub pua: bool,
+    #[arg(long, hide = true, overrides_with = "pua")]
+    pub no_pua: bool,
+
+    // ---- names ----------------------------------------------------------------------------
+    /// Family name.
+    #[arg(long, help_heading = "Names")]
+    pub family: Option<String>,
+    /// Style / subfamily name, e.g. "Bold Italic" (default: derived from weight + italic).
+    #[arg(long, help_heading = "Names")]
+    pub style: Option<String>,
+    /// Full font name (name ID 4).
+    #[arg(long, help_heading = "Names")]
+    pub full_name: Option<String>,
+    /// PostScript name (name ID 6).
+    #[arg(long, help_heading = "Names")]
+    pub postscript_name: Option<String>,
+    /// Font version string, e.g. "1.000" (`--version` shows the tool version).
+    #[arg(long = "font-version", value_name = "VERSION", help_heading = "Names")]
+    pub font_version: Option<String>,
+    /// Copyright notice.
+    #[arg(long, help_heading = "Names")]
+    pub copyright: Option<String>,
+    /// Trademark notice.
+    #[arg(long, help_heading = "Names")]
+    pub trademark: Option<String>,
+    /// License description.
+    #[arg(long, help_heading = "Names")]
+    pub license: Option<String>,
+    /// License URL.
+    #[arg(long, help_heading = "Names")]
+    pub license_url: Option<String>,
+    /// Font description.
+    #[arg(long, help_heading = "Names")]
+    pub description: Option<String>,
+    /// Designer name.
+    #[arg(long, help_heading = "Names")]
+    pub designer: Option<String>,
+    /// Designer URL.
+    #[arg(long, help_heading = "Names")]
+    pub designer_url: Option<String>,
+    /// Manufacturer name.
+    #[arg(long, help_heading = "Names")]
+    pub manufacturer: Option<String>,
+    /// Vendor URL.
+    #[arg(long, help_heading = "Names")]
+    pub vendor_url: Option<String>,
+    /// Four-character OS/2 vendor ID.
+    #[arg(long, value_name = "TAG", help_heading = "Names")]
+    pub vendor_id: Option<String>,
+
+    // ---- style ----------------------------------------------------------------------------
+    /// Weight class 1..=1000 (400 regular, 700 bold).
+    #[arg(long, value_name = "N", help_heading = "Style", value_parser = clap::value_parser!(u16).range(1..=1000))]
+    pub weight: Option<u16>,
+    /// Width class 1..=9 (5 = normal).
+    #[arg(long, value_name = "N", help_heading = "Style", value_parser = clap::value_parser!(u16).range(1..=9))]
+    pub width: Option<u16>,
+    /// Mark the font italic.
+    #[arg(long, help_heading = "Style", overrides_with = "no_italic")]
+    pub italic: bool,
+    #[arg(long, hide = true, overrides_with = "italic")]
+    pub no_italic: bool,
+    /// Italic angle in degrees (counter-clockwise from vertical, usually negative).
+    #[arg(long, value_name = "DEG", help_heading = "Style", allow_negative_numbers = true)]
+    pub italic_angle: Option<f32>,
+
+    // ---- metrics --------------------------------------------------------------------------
+    /// Units per em.
+    #[arg(long, value_name = "N", help_heading = "Metrics", value_parser = clap::value_parser!(u16).range(16..=16384))]
+    pub upem: Option<u16>,
+    /// Ascent above the baseline, in font units.
+    #[arg(long, value_name = "UNITS", help_heading = "Metrics")]
+    pub ascent: Option<i16>,
+    /// Descent below the baseline (positive), in font units.
+    #[arg(long, value_name = "UNITS", help_heading = "Metrics")]
+    pub descent: Option<i16>,
+    /// Extra line gap, in font units.
+    #[arg(long, value_name = "UNITS", help_heading = "Metrics")]
+    pub line_gap: Option<i16>,
+    /// Target cap height in font units (used by `--scale auto`).
+    #[arg(long, value_name = "UNITS", help_heading = "Metrics")]
+    pub cap_height: Option<i16>,
+    /// `auto`, or a fixed number of font units per SVG user unit.
+    #[arg(long, value_name = "auto|N", help_heading = "Metrics", value_parser = parse_scale)]
+    pub scale: Option<ScaleMode>,
+    /// Vertical placement mode.
+    #[arg(long, value_name = "MODE", help_heading = "Metrics", value_parser = enum_parser::<VerticalMode>(&["auto", "frame", "tight"]))]
+    pub vertical: Option<VerticalMode>,
+    /// Horizontal spacing mode.
+    #[arg(long, value_name = "MODE", help_heading = "Metrics", value_parser = enum_parser::<HorizontalMode>(&["auto", "ink", "frame"]))]
+    pub horizontal: Option<HorizontalMode>,
+    /// Baseline position as a fraction of viewBox height from the top (`--vertical frame`).
+    #[arg(long, value_name = "FRACTION", help_heading = "Metrics")]
+    pub frame_baseline: Option<f32>,
+    /// Side bearing added each side of the ink (`--horizontal ink`), in font units.
+    #[arg(long, value_name = "UNITS", help_heading = "Metrics", allow_negative_numbers = true)]
+    pub side_bearing: Option<i16>,
+    /// Advance of the generated space glyph (default: 25% em).
+    #[arg(long, value_name = "UNITS", help_heading = "Metrics")]
+    pub space_width: Option<u16>,
+    /// Max curve-conversion error for TrueType output, in font units.
+    #[arg(long, value_name = "UNITS", help_heading = "Metrics")]
+    pub tolerance: Option<f32>,
+
+    // ---- features -------------------------------------------------------------------------
+    /// Build `liga` from ligature files such as f_i.svg (default on).
+    #[arg(long, help_heading = "Features", overrides_with = "no_ligatures")]
+    pub ligatures: bool,
+    /// Do not build ligatures.
+    #[arg(long, help_heading = "Features", overrides_with = "ligatures")]
+    pub no_ligatures: bool,
+    /// Expose `.ssNN` / `.alt` glyphs through GSUB (default on).
+    #[arg(long, help_heading = "Features", overrides_with = "no_alternates")]
+    pub alternates: bool,
+    /// Do not expose alternates.
+    #[arg(long, help_heading = "Features", overrides_with = "alternates")]
+    pub no_alternates: bool,
+
+    // ---- output ---------------------------------------------------------------------------
+    /// Output directory (default: dist).
+    #[arg(short, long, value_name = "DIR", help_heading = "Output", value_hint = ValueHint::DirPath)]
+    pub out: Option<PathBuf>,
+    /// Output file basename (default: <family>-<style>).
+    #[arg(long, help_heading = "Output")]
+    pub basename: Option<String>,
+    /// Formats to write, comma separated or repeated: ttf otf woff woff2 eot svg, or `all`.
+    #[arg(short, long = "format", value_name = "FMT", help_heading = "Output", value_delimiter = ',', value_parser = parse_format_arg)]
+    pub formats: Vec<FormatArg>,
+    /// Unix timestamp for head.created/modified (default: SOURCE_DATE_EPOCH, else now).
+    #[arg(long, value_name = "SECONDS", help_heading = "Output", allow_negative_numbers = true)]
+    pub timestamp: Option<i64>,
+    /// Treat warnings as errors.
+    #[arg(long, help_heading = "Output", overrides_with = "no_strict")]
+    pub strict: bool,
+    #[arg(long, hide = true, overrides_with = "strict")]
+    pub no_strict: bool,
+
+    // ---- web ------------------------------------------------------------------------------
+    /// `font-display` value written to the CSS.
+    #[arg(long, value_name = "VALUE", help_heading = "Web", value_parser = enum_parser::<FontDisplay>(&["auto", "block", "swap", "fallback", "optional"]))]
+    pub font_display: Option<FontDisplay>,
+    /// Prefix for font URLs in the CSS, e.g. /fonts/.
+    #[arg(long, value_name = "PREFIX", help_heading = "Web")]
+    pub url_prefix: Option<String>,
+    /// Emit a `unicode-range` descriptor in the CSS.
+    #[arg(long, help_heading = "Web", overrides_with = "no_unicode_range")]
+    pub unicode_range: bool,
+    #[arg(long, hide = true, overrides_with = "unicode_range")]
+    pub no_unicode_range: bool,
+    /// Do not write the CSS file.
+    #[arg(long, help_heading = "Web", overrides_with = "css")]
+    pub no_css: bool,
+    #[arg(long, hide = true, overrides_with = "no_css")]
+    pub css: bool,
+    /// Do not write the specimen page.
+    #[arg(long, help_heading = "Web", overrides_with = "specimen")]
+    pub no_specimen: bool,
+    #[arg(long, hide = true, overrides_with = "no_specimen")]
+    pub specimen: bool,
+}
+
+/// `--format` value: one format or `all`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatArg {
+    One(Format),
+    All,
+}
+
+pub fn parse_format_arg(s: &str) -> Result<FormatArg, String> {
+    if s.eq_ignore_ascii_case("all") {
+        return Ok(FormatArg::All);
+    }
+    s.parse::<Format>()
+        .map(FormatArg::One)
+        .map_err(|e| e.to_string().replace("invalid configuration: ", "") + " or `all`")
+}
+
+fn parse_scale(s: &str) -> Result<ScaleMode, String> {
+    if s.eq_ignore_ascii_case("auto") {
+        return Ok(ScaleMode::Auto);
+    }
+    match s.parse::<f32>() {
+        Ok(v) if v.is_finite() && v > 0.0 => Ok(ScaleMode::Fixed(v)),
+        _ => Err(format!("`{s}` is not `auto` or a positive number")),
+    }
+}
+
+/// Value parser for a kebab-case serde enum from the model: validates against `values` (so
+/// help and completions list them) and converts through the enum's own `Deserialize`.
+fn enum_parser<T>(values: &'static [&'static str]) -> impl TypedValueParser<Value = T>
+where
+    T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static,
+{
+    PossibleValuesParser::new(values.iter().copied()).try_map(|s| from_kebab::<T>(&s))
+}
+
+pub fn from_kebab<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, String> {
+    let de: StrDeserializer<'_, DeError> = s.into_deserializer();
+    T::deserialize(de).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn clap_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn enum_value_lists_match_model() {
+        // Every spelled-out value must deserialize; this guards the hand-written lists above.
+        for v in ["error", "first", "last", "largest"] {
+            assert!(from_kebab::<ConflictPolicy>(v).is_ok(), "{v}");
+        }
+        for v in ["auto", "frame", "tight"] {
+            assert!(from_kebab::<VerticalMode>(v).is_ok(), "{v}");
+        }
+        for v in ["auto", "ink", "frame"] {
+            assert!(from_kebab::<HorizontalMode>(v).is_ok(), "{v}");
+        }
+        for v in ["auto", "block", "swap", "fallback", "optional"] {
+            assert!(from_kebab::<FontDisplay>(v).is_ok(), "{v}");
+        }
+        assert!(from_kebab::<VerticalMode>("sideways").is_err());
+    }
+
+    #[test]
+    fn scale_parser() {
+        assert_eq!(parse_scale("auto").unwrap(), ScaleMode::Auto);
+        assert_eq!(parse_scale("1.5").unwrap(), ScaleMode::Fixed(1.5));
+        assert!(parse_scale("0").is_err());
+        assert!(parse_scale("nan").is_err());
+        assert!(parse_scale("big").is_err());
+    }
+
+    #[test]
+    fn format_parser() {
+        assert_eq!(parse_format_arg("WOFF2").unwrap(), FormatArg::One(Format::Woff2));
+        assert_eq!(parse_format_arg("all").unwrap(), FormatArg::All);
+        assert!(parse_format_arg("exe").is_err());
+    }
+}

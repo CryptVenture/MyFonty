@@ -1,0 +1,174 @@
+// The single table the settings UI is generated from: labels, ranges, help text.
+// Defaults are NOT here; they come from the backend (`get_default_config`) so the model stays the
+// only source of truth. Paths address fields of the Config JSON exactly as the model serialises it.
+//
+// Field types: text | textarea | opt-text | number | opt-number | bool | select | cards | scale | dir | formats
+
+const I16 = 32767;
+
+export const SECTIONS = [
+  {
+    id: 'names', title: 'Names & license',
+    blurb: 'What the font is called and who made it. Blank optional fields are derived from the family and style.',
+    groups: [
+      { title: 'Naming', fields: [
+        { path: 'names.family', label: 'Family name', type: 'text', help: 'Shown in font menus, e.g. “WebVentures”.' },
+        { path: 'names.subfamily', label: 'Style name', type: 'text', placeholder: 'Derived from weight and italic', help: 'Regular, Bold, Italic… Leave empty to derive it from the Style panel.' },
+        { path: 'names.full_name', label: 'Full name', type: 'opt-text', placeholder: 'Family + style' },
+        { path: 'names.postscript_name', label: 'PostScript name', type: 'opt-text', placeholder: 'Derived', help: 'No spaces; used by some apps and by CFF.' },
+        { path: 'names.version', label: 'Version', type: 'text', help: 'Written as “Version 1.000”.' },
+        { path: 'names.description', label: 'Description', type: 'textarea', wide: true },
+      ] },
+      { title: 'Credits', fields: [
+        { path: 'names.designer', label: 'Designer', type: 'text' },
+        { path: 'names.designer_url', label: 'Designer URL', type: 'text', inputmode: 'url' },
+        { path: 'names.manufacturer', label: 'Manufacturer', type: 'text' },
+        { path: 'names.vendor_url', label: 'Vendor URL', type: 'text', inputmode: 'url' },
+        { path: 'names.vendor_id', label: 'Vendor ID', type: 'text', maxlength: 4, help: 'Four characters (OS/2 achVendID).' },
+      ] },
+      { title: 'License', fields: [
+        { path: 'names.copyright', label: 'Copyright notice', type: 'text', wide: true, placeholder: 'Copyright (c) 2026 Your Name' },
+        { path: 'names.trademark', label: 'Trademark', type: 'text', wide: true },
+        { path: 'names.license', label: 'License text', type: 'textarea', wide: true, help: 'Embedded in the font’s name table.' },
+        { path: 'names.license_url', label: 'License URL', type: 'text', wide: true, inputmode: 'url' },
+      ] },
+    ],
+  },
+  {
+    id: 'style', title: 'Style',
+    blurb: 'Weight and slant as recorded in the font. These do not change the drawings.',
+    groups: [{ title: 'Classification', fields: [
+      { path: 'style.weight', label: 'Weight', type: 'number', int: true, min: 1, max: 1000, step: 100, help: '400 is Regular, 700 is Bold.' },
+      { path: 'style.width', label: 'Width class', type: 'number', int: true, min: 1, max: 9, help: '5 is normal; 1 is ultra-condensed, 9 ultra-expanded.' },
+      { path: 'style.italic', label: 'Italic', type: 'bool', help: 'Marks the font as italic.' },
+      { path: 'style.italic_angle', label: 'Italic angle', type: 'number', min: -45, max: 45, step: 0.5, unit: '°', help: 'Negative leans right.' },
+    ] }],
+  },
+  {
+    id: 'metrics', title: 'Metrics',
+    blurb: 'How SVG drawings are scaled onto the baseline, and how much space they get.',
+    diagram: true,
+    groups: [
+      { title: 'Em square and line spacing', fields: [
+        { path: 'metrics.units_per_em', label: 'Units per em', type: 'number', int: true, min: 16, max: 16384, help: '1000 is customary for CFF; 2048 for TrueType.' },
+        { path: 'metrics.ascent', label: 'Ascent', type: 'number', int: true, min: 0, max: I16, unit: 'units', help: 'Distance above the baseline.' },
+        { path: 'metrics.descent', label: 'Descent', type: 'number', int: true, min: 0, max: I16, unit: 'units', help: 'Distance below the baseline, as a positive number.' },
+        { path: 'metrics.line_gap', label: 'Line gap', type: 'number', int: true, min: 0, max: I16, unit: 'units' },
+        { path: 'metrics.cap_height', label: 'Cap height', type: 'number', int: true, min: 1, max: I16, unit: 'units', help: 'Target height of flat capitals when scale is automatic.' },
+      ] },
+      { title: 'Scale', fields: [
+        { path: 'metrics.scale', label: 'Scale', type: 'scale', wide: true, help: 'Automatic scales the median flat capital (E F H I L T Z) to the cap height. Fixed uses font units per SVG unit directly.' },
+      ] },
+      { title: 'Vertical placement', fields: [
+        { path: 'metrics.vertical', label: 'Baseline', type: 'cards', wide: true, options: [
+          { value: 'auto', label: 'Auto', help: 'Uses frame when at least 80% of the files share one viewBox height, otherwise tight.' },
+          { value: 'frame', label: 'Frame', help: 'Every file keeps the same artboard. The baseline sits at a fixed fraction of the viewBox height.' },
+          { value: 'tight', label: 'Tight', help: 'Each viewBox is cropped to its artwork. The baseline is inferred per glyph (descenders hang, round letters overshoot).' },
+        ] },
+        { path: 'metrics.frame_baseline', label: 'Frame baseline', type: 'number', min: 0, max: 1, step: 0.01, help: 'Fraction of viewBox height from the top (frame mode). 0.8 leaves 20% below the baseline.' },
+      ] },
+      { title: 'Horizontal spacing', fields: [
+        { path: 'metrics.horizontal', label: 'Advance width', type: 'cards', wide: true, options: [
+          { value: 'auto', label: 'Auto', help: 'Uses ink when the viewBox width matches the artwork (within 2%), otherwise frame.' },
+          { value: 'ink', label: 'Ink', help: 'Advance is the artwork width plus the side bearing on each side.' },
+          { value: 'frame', label: 'Frame', help: 'Advance is the viewBox width, so your own side bearings are kept.' },
+        ] },
+        { path: 'metrics.side_bearing', label: 'Side bearing', type: 'number', int: true, min: -I16, max: I16, unit: 'units', help: 'Added each side of the ink in ink mode.' },
+        { path: 'metrics.space_width', label: 'Space width', type: 'opt-number', int: true, min: 0, max: 65535, unit: 'units', placeholder: '25% of em', help: 'Advance of the generated space glyph.' },
+      ] },
+      { title: 'Curves', fields: [
+        { path: 'metrics.tolerance', label: 'TrueType tolerance', type: 'number', min: 0.01, max: 10, step: 0.05, unit: 'units', help: 'Largest error allowed when cubic curves become quadratic.' },
+      ] },
+    ],
+  },
+  {
+    id: 'features', title: 'Features',
+    blurb: 'OpenType substitutions built from special file names.',
+    groups: [{ title: 'Substitutions', fields: [
+      { path: 'features.ligatures', label: 'Ligatures', type: 'bool', help: 'Build liga from files like f_i.svg.' },
+      { path: 'features.alternates', label: 'Alternates', type: 'bool', help: 'Expose files like a.alt and g.ss01 through stylistic sets.' },
+    ] }],
+  },
+  {
+    id: 'input', title: 'Source files',
+    blurb: 'Where the SVG glyphs are read from and how clashes are settled.',
+    groups: [{ title: 'Folder', fields: [
+      { path: 'input.dir', label: 'SVG folder', type: 'dir', wide: true, help: 'Changing this reloads every glyph.' },
+      { path: 'input.recursive', label: 'Include subfolders', type: 'bool' },
+      { path: 'input.pua', label: 'Private Use Area for unmapped files', type: 'bool', help: 'Give files without a Unicode name a PUA codepoint instead of leaving them unencoded.' },
+      { path: 'input.prefer', label: 'When two files claim one character', type: 'select', options: [
+        { value: 'error', label: 'Stop with an error' },
+        { value: 'first', label: 'Use the first file' },
+        { value: 'last', label: 'Use the last file' },
+        { value: 'largest', label: 'Use the largest drawing' },
+      ] },
+    ] }],
+  },
+  {
+    id: 'output', title: 'Output formats',
+    blurb: 'What a build writes. WOFF, WOFF2 and EOT are derived from the TrueType font.',
+    groups: [
+      { title: 'Formats', fields: [{ path: 'output.formats', label: 'Formats', type: 'formats', wide: true }] },
+      { title: 'Files', fields: [
+        { path: 'output.dir', label: 'Output folder', type: 'dir', wide: true },
+        { path: 'output.basename', label: 'File name', type: 'opt-text', placeholder: 'Family-Style', help: 'Without extension.' },
+        { path: 'strict', label: 'Treat warnings as errors', type: 'bool', help: 'Stops the build on any warning.' },
+      ] },
+    ],
+  },
+  {
+    id: 'web', title: 'Web',
+    blurb: 'Companion files for using the font on a website.',
+    groups: [{ title: 'Stylesheet and specimen', fields: [
+      { path: 'web.css', label: 'Write @font-face CSS', type: 'bool' },
+      { path: 'web.specimen', label: 'Write specimen page', type: 'bool', help: 'A single HTML page showing every glyph.' },
+      { path: 'web.font_display', label: 'font-display', type: 'select', help: 'How browsers behave while the font loads.', options: [
+        { value: 'auto', label: 'auto' }, { value: 'block', label: 'block' }, { value: 'swap', label: 'swap' },
+        { value: 'fallback', label: 'fallback' }, { value: 'optional', label: 'optional' },
+      ] },
+      { path: 'web.url_prefix', label: 'URL prefix', type: 'text', placeholder: 'Relative', help: 'For example /fonts/ when the files are served from another path.' },
+      { path: 'web.unicode_range', label: 'Write unicode-range', type: 'bool', help: 'Lets browsers skip the file when no listed character is used.' },
+    ] }],
+  },
+];
+
+export const FORMATS = [
+  { value: 'ttf', label: 'TTF', help: 'TrueType. Works everywhere; also the source for WOFF.' },
+  { value: 'otf', label: 'OTF', help: 'CFF outlines. Keeps cubic curves.' },
+  { value: 'woff', label: 'WOFF', help: 'Compressed web font.' },
+  { value: 'woff2', label: 'WOFF2', help: 'Smaller web font; modern browsers.' },
+  { value: 'eot', label: 'EOT', help: 'Legacy Internet Explorer.' },
+  { value: 'svg', label: 'SVG', help: 'Legacy SVG font.' },
+];
+
+/** Per-glyph overrides (cfg.glyphs[stem]); field names are GlyphOverride's. */
+export const GLYPH_FIELDS = [
+  { key: 'ignore', label: 'Leave this file out', type: 'bool' },
+  { key: 'unicode', label: 'Unicode', type: 'text', placeholder: 'U+0067, g or f_i', help: 'Forces the mapping. Use U+XXXX for characters that cannot be a file name.' },
+  { key: 'name', label: 'Glyph name', type: 'text', placeholder: 'Automatic' },
+  { key: 'align', label: 'Align', type: 'text', list: 'align-classes', placeholder: 'Automatic', help: 'Placement class for tight mode.' },
+  { key: 'bottom', label: 'Bottom', type: 'number', step: 0.5, unit: 'SVG units', help: 'How far the ink sits below the baseline (positive is lower).' },
+  { key: 'advance', label: 'Advance', type: 'number', int: true, min: 0, max: 65535, unit: 'units' },
+  { key: 'scale', label: 'Scale', type: 'number', min: 0.01, max: 100, step: 0.01, unit: '×', help: 'Multiplies the global scale for this glyph.' },
+];
+
+/** Suggestions for `align` (docs/PLACEMENT.md section 4). The field accepts any value. */
+export const ALIGN_CLASSES = ['baseline', 'round', 'top-xheight', 'top-cap', 'comma', 'semicolon', 'axis', 'underscore', 'span', 'center-cap'];
+
+/** Build stages in the order core emits them. */
+export const STAGES = [
+  { id: 'scan', label: 'Scan' },
+  { id: 'import', label: 'Import' },
+  { id: 'build', label: 'Build' },
+  { id: 'validate', label: 'Check' },
+  { id: 'encode', label: 'Encode' },
+  { id: 'write', label: 'Write' },
+  { id: 'done', label: 'Done' },
+];
+
+export const SAMPLES = [
+  { id: 'pangram', label: 'Pangram', text: 'Sphinx of black quartz, judge my vow.\nThe quick brown fox jumps over the lazy dog.' },
+  { id: 'upper', label: 'Capitals', text: 'ABCDEFGHIJKLM\nNOPQRSTUVWXYZ' },
+  { id: 'lower', label: 'Lowercase', text: 'abcdefghijklm\nnopqrstuvwxyz' },
+  { id: 'digits', label: 'Digits', text: '0123456789\n! ? . , : ; @ # $ % & * + = ( ) [ ] { }' },
+];

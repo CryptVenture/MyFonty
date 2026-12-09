@@ -1,13 +1,26 @@
-//! Web/legacy formats and companion files. See docs/FORMATS.md.
-use myfonty_model::*;
+//! Web/legacy formats and companion files. See docs/FORMATS.md and docs/WEB-USAGE.md.
+//!
+//! Every function is a pure transformation (`fn(&[u8]) -> Vec<u8>` or `fn(&Font) -> String`),
+//! except [`specimen`], which reads the already-written font file from `cfg.output.dir` to embed it.
 
-/// `sfnt` must be a TrueType-flavoured (or CFF) sfnt.
-pub fn woff(_sfnt: &[u8]) -> Result<Vec<u8>> { Err(Error::NotImplemented("web::woff")) }
-pub fn woff2(_sfnt: &[u8]) -> Result<Vec<u8>> { Err(Error::NotImplemented("web::woff2")) }
-pub fn eot(_ttf: &[u8]) -> Result<Vec<u8>> { Err(Error::NotImplemented("web::eot")) }
-pub fn svg_font(_font: &Font) -> Result<String> { Err(Error::NotImplemented("web::svg_font")) }
-/// `artifacts` = the font files already produced (used for `src:` ordering).
-pub fn css(_font: &Font, _cfg: &Config, _artifacts: &[Artifact]) -> Result<String> { Err(Error::NotImplemented("web::css")) }
-pub fn specimen(_font: &Font, _cfg: &Config, _artifacts: &[Artifact]) -> Result<String> { Err(Error::NotImplemented("web::specimen")) }
-/// Machine-readable build manifest (`myfonty.json` contents).
-pub fn manifest(_font: &Font, _artifacts: &[Artifact]) -> Result<String> { Err(Error::NotImplemented("web::manifest")) }
+mod css;
+mod eot;
+mod escape;
+mod manifest;
+mod sfnt_reader;
+mod specimen;
+mod svgfont;
+mod woff;
+mod woff2;
+mod woff2_glyf;
+
+#[cfg(test)]
+mod testfont;
+
+pub use css::css;
+pub use eot::eot;
+pub use manifest::{manifest, sha256_hex};
+pub use specimen::{specimen, specimen_with_font};
+pub use svgfont::svg_font;
+pub use woff::woff;
+pub use woff2::woff2;

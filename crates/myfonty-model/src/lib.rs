@@ -96,11 +96,23 @@ impl Diagnostic {
     pub fn new(severity: Severity, code: &str, message: impl Into<String>) -> Self {
         Self { severity, code: code.into(), message: message.into(), file: None, glyph: None }
     }
-    pub fn info(code: &str, message: impl Into<String>) -> Self { Self::new(Severity::Info, code, message) }
-    pub fn warning(code: &str, message: impl Into<String>) -> Self { Self::new(Severity::Warning, code, message) }
-    pub fn error(code: &str, message: impl Into<String>) -> Self { Self::new(Severity::Error, code, message) }
-    pub fn with_file(mut self, f: impl Into<PathBuf>) -> Self { self.file = Some(f.into()); self }
-    pub fn with_glyph(mut self, g: impl Into<String>) -> Self { self.glyph = Some(g.into()); self }
+    pub fn info(code: &str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Info, code, message)
+    }
+    pub fn warning(code: &str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Warning, code, message)
+    }
+    pub fn error(code: &str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Error, code, message)
+    }
+    pub fn with_file(mut self, f: impl Into<PathBuf>) -> Self {
+        self.file = Some(f.into());
+        self
+    }
+    pub fn with_glyph(mut self, g: impl Into<String>) -> Self {
+        self.glyph = Some(g.into());
+        self
+    }
 }
 
 /// A file produced by a build (font, CSS, specimen, manifest).
@@ -111,6 +123,10 @@ pub struct Artifact {
     /// `None` for non-font artifacts (css, html, json).
     pub format: Option<Format>,
     pub size: u64,
+    /// Lowercase hex SHA-256 of the file contents, when the build recorded it
+    /// (`myfonty_web::sha256_hex`). Listed in the manifest when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// Build stages reported to a [`ProgressSink`].
@@ -145,13 +161,19 @@ impl ProgressSink for NullSink {
 }
 
 impl<F: Fn(ProgressEvent) + Send + Sync> ProgressSink for F {
-    fn emit(&self, e: ProgressEvent) { self(e) }
+    fn emit(&self, e: ProgressEvent) {
+        self(e)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{path}: {source}")]
-    Io { path: PathBuf, #[source] source: std::io::Error },
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("invalid configuration: {0}")]
     Config(String),
     #[error("{path}: {message}")]

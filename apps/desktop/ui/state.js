@@ -1,0 +1,41 @@
+// One mutable state object plus topic-based notifications. No framework.
+export const state = {
+  defaults: null,        // Config from the backend (used only for "reset to default")
+  cfg: null,             // Config exactly as the model defines it (sent back verbatim)
+  name: '',
+  projectPath: null,     // myfonty.toml path or null for an unsaved folder project
+  dirty: false,
+  view: 'welcome',       // welcome | glyphs | settings | build | test
+  settingsSection: 'names',
+
+  preview: null,         // Preview from core::preview
+  previewError: null,
+  previewBusy: false,
+  scan: null,            // ScanView
+  scanError: null,
+
+  selected: null,        // glyph key (preview glyph name or ignored-file stem)
+  filter: { query: '', kind: 'all' },
+  diagOpen: true,
+
+  build: { running: false, stage: null, fraction: 0, message: '', report: null, error: null, validation: [] },
+  tester: { text: null, size: 72 },
+};
+
+const subs = new Map();
+export function on(topic, fn) {
+  if (!subs.has(topic)) subs.set(topic, new Set());
+  subs.get(topic).add(fn);
+  return () => subs.get(topic).delete(fn);
+}
+export function emit(topic) {
+  for (const fn of subs.get(topic) ?? []) fn();
+}
+
+export const getPath = (obj, path) => path.split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
+export function setPath(obj, path, value) {
+  const keys = path.split('.');
+  const last = keys.pop();
+  const target = keys.reduce((o, k) => o[k], obj);
+  target[last] = value;
+}

@@ -235,7 +235,13 @@ pub struct WebConfig {
 
 impl Default for WebConfig {
     fn default() -> Self {
-        Self { css: true, specimen: true, font_display: FontDisplay::Swap, url_prefix: String::new(), unicode_range: false }
+        Self {
+            css: true,
+            specimen: true,
+            font_display: FontDisplay::Swap,
+            url_prefix: String::new(),
+            unicode_range: false,
+        }
     }
 }
 
@@ -261,7 +267,7 @@ pub struct GlyphOverride {
     pub ignore: bool,
     /// Advance override in font units.
     pub advance: Option<u16>,
-    /// SVG units the ink bottom sits below the baseline (positive = lower).
+    /// y of the ink bottom relative to the baseline in SVG units, y-up: negative = below the baseline.
     pub bottom: Option<f32>,
     /// Named placement class, see docs/PLACEMENT.md (`baseline`, `top-xheight`, `axis`, ...).
     pub align: Option<String>,

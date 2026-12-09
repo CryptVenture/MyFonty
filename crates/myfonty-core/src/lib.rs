@@ -23,12 +23,18 @@ pub fn load_config(path: &Path) -> Result<Config> {
         _ => toml::from_str(&text).map_err(|e| Error::Config(e.to_string()))?,
     };
     let base = path.parent().unwrap_or_else(|| Path::new("."));
-    if cfg.input.dir.is_relative() { cfg.input.dir = base.join(&cfg.input.dir); }
-    if cfg.output.dir.is_relative() { cfg.output.dir = base.join(&cfg.output.dir); }
+    if cfg.input.dir.is_relative() {
+        cfg.input.dir = base.join(&cfg.input.dir);
+    }
+    if cfg.output.dir.is_relative() {
+        cfg.output.dir = base.join(&cfg.output.dir);
+    }
     Ok(cfg)
 }
 
-pub fn scan(cfg: &Config) -> Result<ScanResult> { myfonty_import::scan(cfg) }
+pub fn scan(cfg: &Config) -> Result<ScanResult> {
+    myfonty_import::scan(cfg)
+}
 
 /// One glyph as the UI needs to draw it.
 #[derive(Debug, Clone, Serialize)]
@@ -170,21 +176,31 @@ pub fn build(cfg: &Config, sink: &dyn ProgressSink) -> Result<BuildReport> {
         let (fmt, bytes) = r?;
         let file_name = format!("{base}.{}", fmt.extension());
         let size = write(&file_name, &bytes)?;
-        artifacts.push(Artifact { file_name, format: Some(fmt), size });
+        artifacts.push(Artifact { file_name, format: Some(fmt), size, sha256: Some(myfonty_web::sha256_hex(&bytes)) });
     }
     artifacts.sort_by_key(|a| a.format);
 
     let fonts_only = artifacts.clone();
     let mut companions: Vec<(String, String)> = Vec::new();
-    if cfg.web.css { companions.push((format!("{base}.css"), myfonty_web::css(&font, cfg, &fonts_only)?)); }
-    if cfg.web.specimen { companions.push((format!("{base}-specimen.html"), myfonty_web::specimen(&font, cfg, &fonts_only)?)); }
+    if cfg.web.css {
+        companions.push((format!("{base}.css"), myfonty_web::css(&font, cfg, &fonts_only)?));
+    }
+    if cfg.web.specimen {
+        companions.push((format!("{base}-specimen.html"), myfonty_web::specimen(&font, cfg, &fonts_only)?));
+    }
     for (name, text) in companions {
         let size = write(&name, text.as_bytes())?;
-        artifacts.push(Artifact { file_name: name, format: None, size });
+        artifacts.push(Artifact {
+            file_name: name,
+            format: None,
+            size,
+            sha256: Some(myfonty_web::sha256_hex(text.as_bytes())),
+        });
     }
     let manifest = myfonty_web::manifest(&font, &artifacts)?;
     let size = write("myfonty.json", manifest.as_bytes())?;
-    artifacts.push(Artifact { file_name: "myfonty.json".into(), format: None, size });
+    // The manifest cannot contain its own hash.
+    artifacts.push(Artifact { file_name: "myfonty.json".into(), format: None, size, sha256: None });
 
     progress(sink, Stage::Done, 1, 1, "Done");
     Ok(BuildReport {

@@ -11,3 +11,8 @@ repository.workspace = true
 myfonty-model.workspace = true
 rayon.workspace = true
 unicode-normalization.workspace = true
+kurbo.workspace = true
+usvg.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,5 +1,12 @@
 //! SVG folder import. See docs/GLYPH-NAMING.md and docs/PLACEMENT.md.
+pub mod agl;
+pub mod generate;
 pub mod naming;
+pub mod orient;
+mod pipeline;
+pub mod placement;
+mod scan;
+pub mod svg;
 use myfonty_model::*;
 
 /// How a file stem maps to Unicode (output of the naming rules).
@@ -9,7 +16,10 @@ pub enum Mapping {
     Codepoint(char),
     Ligature(Vec<char>),
     /// `base.tag` alternate: base mapping + feature tag.
-    Alternate { base: Box<Mapping>, tag: String },
+    Alternate {
+        base: Box<Mapping>,
+        tag: String,
+    },
     Unmapped,
 }
 
@@ -34,7 +44,11 @@ pub struct ImportResult {
 }
 
 /// Cheap pass: list SVG files and resolve names. No geometry is parsed.
-pub fn scan(_cfg: &Config) -> Result<ScanResult> { Err(Error::NotImplemented("import::scan")) }
+pub fn scan(cfg: &Config) -> Result<ScanResult> {
+    scan::scan(cfg)
+}
 
 /// Full import: parse SVGs, scale/place, auto-generate glyphs, return a ready `Font`.
-pub fn import(_cfg: &Config, _progress: &dyn ProgressSink) -> Result<ImportResult> { Err(Error::NotImplemented("import::import")) }
+pub fn import(cfg: &Config, progress: &dyn ProgressSink) -> Result<ImportResult> {
+    pipeline::run(cfg, progress)
+}

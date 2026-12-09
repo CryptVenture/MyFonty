@@ -9,3 +9,10 @@ repository.workspace = true
 
 [dependencies]
 myfonty-model.workspace = true
+kurbo.workspace = true
+read-fonts.workspace = true
+write-fonts.workspace = true
+skrifa.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

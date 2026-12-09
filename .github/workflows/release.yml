@@ -1,0 +1,264 @@
+name: Release
+
+# Push a tag such as `v0.1.0` to build everything and attach it to a DRAFT GitHub release.
+# Review the draft, edit the notes, then publish it by hand. See docs/RELEASING.md.
+#
+# Signing is OPTIONAL. Without the secrets below the workflow still produces working (unsigned)
+# installers; macOS will show a Gatekeeper warning and Windows SmartScreen will warn on first run.
+#
+#   macOS (Developer ID + notarisation)
+#     APPLE_CERTIFICATE            base64 of the exported .p12 Developer ID Application certificate
+#     APPLE_CERTIFICATE_PASSWORD   password of that .p12
+#     APPLE_SIGNING_IDENTITY       e.g. "Developer ID Application: Example Ltd (TEAMID1234)"
+#     APPLE_ID, APPLE_PASSWORD     Apple ID and an app-specific password (notarisation)
+#     APPLE_TEAM_ID                10-character team id
+#   Windows
+#     Configure `bundle.windows.signCommand` / `certificateThumbprint` in
+#     apps/desktop/src-tauri/tauri.conf.json (Azure Trusted Signing, a code-signing certificate
+#     or an HSM) and provide whatever credentials that command needs as repository secrets.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build, e.g. v0.1.0"
+        required: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  prepare:
+    name: Create draft release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      release_id: ${{ steps.release.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Check that the tag matches the crate versions
+        id: meta
+        run: |
+          version="${TAG#v}"
+          ws=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -n1)
+          app=$(sed -n 's/^version *= *"\(.*\)"/\1/p' apps/desktop/src-tauri/Cargo.toml | head -n1)
+          echo "tag=$TAG workspace=$ws desktop=$app"
+          test "$version" = "$ws" || { echo "::error::tag $TAG != workspace version $ws"; exit 1; }
+          test "$version" = "$app" || { echo "::error::tag $TAG != desktop app version $app"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Create (or find) the draft release
+        id: release
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          # Release notes: the matching section of docs/CHANGELOG.md, else GitHub's generated notes.
+          awk -v v="$version" '
+            $0 ~ "^## \\[" v "\\]" { on=1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' docs/CHANGELOG.md > notes.md || true
+          id=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.tag_name==\"${TAG}\") | .id" | head -n1)
+          if [ -z "$id" ]; then
+            if [ -s notes.md ]; then
+              gh release create "$TAG" --draft --verify-tag --title "MyFonty ${version}" --notes-file notes.md
+            else
+              gh release create "$TAG" --draft --verify-tag --title "MyFonty ${version}" --generate-notes
+            fi
+            id=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.tag_name==\"${TAG}\") | .id" | head -n1)
+          fi
+          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+
+  cli:
+    name: CLI ${{ matrix.name }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-latest
+            targets: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - name: linux-arm64
+            os: ubuntu-latest
+            targets: aarch64-unknown-linux-gnu
+            archive: tar.gz
+          - name: macos-universal
+            os: macos-latest
+            targets: x86_64-apple-darwin,aarch64-apple-darwin
+            archive: tar.gz
+          - name: windows-x64
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
+            archive: zip
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cli-${{ matrix.name }}
+
+      - name: Install the arm64 cross linker
+        if: matrix.name == 'linux-arm64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+
+      - name: Build
+        shell: bash
+        run: |
+          for t in $(echo "${{ matrix.targets }}" | tr ',' ' '); do
+            cargo build --release --locked -p myfonty-cli --target "$t"
+          done
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.prepare.outputs.version }}"
+          stage="myfonty-${version}-${{ matrix.name }}"
+          mkdir -p "$stage" dist
+          exe=myfonty
+          [ "${{ runner.os }}" = "Windows" ] && exe=myfonty.exe
+          if [ "${{ matrix.name }}" = "macos-universal" ]; then
+            lipo -create -output "$stage/$exe" \
+              target/x86_64-apple-darwin/release/$exe target/aarch64-apple-darwin/release/$exe
+            lipo -info "$stage/$exe"
+          else
+            cp "target/${{ matrix.targets }}/release/$exe" "$stage/$exe"
+          fi
+          cp LICENSE README.md "$stage/"
+          cp docs/USAGE.md docs/CONFIG.md docs/GLYPH-NAMING.md docs/PLACEMENT.md docs/TROUBLESHOOTING.md "$stage/"
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a -tzip "dist/$stage.zip" "$stage" >/dev/null
+            file="dist/$stage.zip"
+          else
+            tar -czf "dist/$stage.tar.gz" "$stage"
+            file="dist/$stage.tar.gz"
+          fi
+          (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$(basename "$file")"; else shasum -a 256 "$(basename "$file")"; fi > "$(basename "$file").sha256")
+          cat "$file.sha256"
+          echo "ASSET=$file" >> "$GITHUB_ENV"
+
+      - name: Smoke-test the native binary
+        if: matrix.name != 'linux-arm64'
+        shell: bash
+        run: |
+          exe=myfonty
+          [ "${{ runner.os }}" = "Windows" ] && exe=myfonty.exe
+          "myfonty-${{ needs.prepare.outputs.version }}-${{ matrix.name }}/$exe" --version
+
+      - name: Upload to the draft release
+        shell: bash
+        run: gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
+
+  desktop:
+    name: Desktop ${{ matrix.name }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-universal
+            os: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin
+          - name: linux-x64
+            os: ubuntu-22.04
+            targets: ""
+            args: ""
+          - name: windows-x64
+            os: windows-latest
+            targets: ""
+            args: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl wget file patchelf libxdo-dev libssl-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: desktop-${{ matrix.name }}
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      # Optional macOS signing + notarisation: only enabled when the secrets exist, so forks and
+      # unsigned releases keep working.
+      - name: Enable macOS signing and notarisation (if configured)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "Signing enabled"
+            for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do
+              echo "$v=${!v}" >> "$GITHUB_ENV"
+            done
+            if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+              echo "Notarisation enabled"
+              for v in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
+            fi
+          else
+            echo "::notice::No Apple signing secrets: building an UNSIGNED app (Gatekeeper will warn)."
+          fi
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          projectPath: apps/desktop
+          tauriScript: cargo tauri
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          args: ${{ matrix.args }}
+
+  checksums:
+    name: Checksums for all assets
+    needs: [cli, desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          mkdir assets && cd assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*' --skip-existing
+          rm -f SHA256SUMS.txt *.sha256
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber

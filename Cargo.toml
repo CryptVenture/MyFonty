@@ -7,6 +7,7 @@ members = [
   "crates/myfonty-web",
   "crates/myfonty-core",
   "crates/myfonty-cli",
+  "crates/myfonty-e2e",
 ]
 exclude = ["apps/desktop/src-tauri"]
 # apps/desktop/src-tauri is its own workspace (own target dir) so the
@@ -16,7 +17,7 @@ exclude = ["apps/desktop/src-tauri"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "MIT"
 repository = "https://github.com/CryptVenture/MyFonty"
 authors = ["MyFonty contributors"]
@@ -37,6 +38,30 @@ kurbo      = "0.13"
 rayon      = "1"
 unicode-normalization = "0.1"
 tempfile   = "3"
+usvg       = { version = "0.51", default-features = false }
+# CLI
+clap          = { version = "4", features = ["derive", "env", "wrap_help", "string"] }
+clap_complete = "4"
+clap_mangen   = "0.2"
+indicatif     = "0.17"
+anstream      = "0.6"
+anstyle       = "1"
+assert_cmd    = "2"
+predicates    = "3"
+read-fonts    = "0.47"
+write-fonts   = "0.56"
+skrifa        = "0.50"
+
+# web formats
+brotli     = "8"
+flate2     = "1"
+sha2       = "0.10"
+
+# Brotli quality 11 is unusably slow unoptimised; keep the compressors fast in debug/test builds.
+[profile.dev.package.brotli]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

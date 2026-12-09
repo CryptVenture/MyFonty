@@ -103,6 +103,9 @@ impl Font {
             Some(n) if !n.is_empty() => n.to_string(),
             _ => format!("{}-{}", self.names.family, self.subfamily()),
         };
-        raw.chars().filter(|c| !c.is_whitespace()).map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect()
+        raw.chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' })
+            .collect()
     }
 }
