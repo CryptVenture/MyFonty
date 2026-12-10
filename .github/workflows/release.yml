@@ -493,15 +493,14 @@ jobs:
           # Tauri's NSIS uninstaller restores the previous (empty) default of .myfonty and removes the file class.
           if ((Get-Item "HKCU:\Software\Classes\.myfonty" -ErrorAction SilentlyContinue).GetValue('')) { throw "uninstall left the .myfonty file association behind" }
           if (Test-Path "HKCU:\Software\Classes\MyFonty project") { throw "uninstall left the MyFonty project file class behind" }
+          # windows/hooks.nsh: the recorded install directory must not survive a real uninstall (the MSI would reuse it).
+          if (Test-Path "HKCU:\Software\MyFonty contributors\MyFonty") { throw "uninstall left the install-directory key behind" }
       - name: MSI (per machine) install and uninstall
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # By design (Tauri), a silent NSIS uninstall keeps HKCU\Software\<publisher>\<product> (the install
-          # location; only "delete app data" removes it) and the MSI installs into a previously recorded
-          # location (AppSearch PrevInstallDir). The NSIS test above therefore pointed the MSI at
-          # %LOCALAPPDATA%\MyFonty. Start from a clean slate so this step tests a fresh per-machine install.
-          Remove-Item -Recurse -Force "HKCU:\Software\MyFonty contributors" -ErrorAction SilentlyContinue
+          # No registry clean-up here on purpose: the NSIS uninstaller (windows/hooks.nsh) removes the
+          # recorded install directory, so the MSI must land in Program Files even after an NSIS round trip.
           $msi = (Get-ChildItem dist-release\*.msi | Select-Object -First 1).FullName
           $p = Start-Process -Wait -PassThru msiexec -ArgumentList "/i `"$msi`" /qn /norestart /l*v msi-install.log"
           Write-Host "msiexec /i exit code: $($p.ExitCode)"

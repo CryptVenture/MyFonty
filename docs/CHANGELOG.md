@@ -12,6 +12,11 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows: uninstalling the per-user (NSIS) build now removes the recorded install directory, so a later
+  per-machine MSI install goes to Program Files instead of the old per-user folder.
+
 ## [0.1.0] - 2026-12-10
 
 First public release. MyFonty turns a folder of SVG glyphs into a font family:
