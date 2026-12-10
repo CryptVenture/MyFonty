@@ -12,6 +12,24 @@ To make a release: move the entries of "Unreleased" under a new `## [x.y.z] - YY
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-10
+
+First public release. MyFonty turns a folder of SVG glyphs into a font family:
+
+- **Formats:** TTF, OTF (CFF), WOFF, WOFF2, EOT and SVG fonts, plus CSS, a specimen page, a JSON manifest and a
+  distribution zip package with a chosen licence; all validated structurally and cross-checked with fontTools and OTS.
+- **Glyph naming and placement:** files named by code point, character, glyph name, ligature (`f_i`) or alternate
+  (`a.alt`, `g.ss01`); tight or shared artboards are placed correctly; optical spacing and automatic kerning.
+- **Weights:** automatic Light to Black weights around the weight your drawings really have (detected from the stems),
+  or drawn masters per weight, with weight-aware spacing and kerning and one variable font (`avar`, `MVAR`) beside the
+  static fonts.
+- **Italics:** synthesized or drawn, per weight, with a paired italic variable font.
+- **Install and distribute:** per-user font install and uninstall (macOS, Windows, Linux), installers for all three
+  platforms, a desktop app (Tauri) and a headless CLI.
+- **NeuRounded:** a complete demo project in `NeuRounded/`.
+
+The entries below describe how the pieces reached this state.
+
 ### Changed
 
 - **The variable font and the static weights agree everywhere.** An `avar` table puts every weight between two masters
