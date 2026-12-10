@@ -5,7 +5,9 @@ and SVG fonts**, plus an `@font-face` stylesheet and a specimen page. Use it fro
 the command line, or headless in CI. One Rust engine behind all three, so every setting means the same
 thing everywhere.
 
-> Status: early development (0.1, unreleased). See the [roadmap](docs/ROADMAP.md).
+> **Status: [v0.1.0 is released](https://github.com/CryptVenture/MyFonty/releases/latest)** (first public release,
+> December 2026). Early software: the file formats and `myfonty.toml` options may still change before 1.0. See the
+> [changelog](docs/CHANGELOG.md) and the [roadmap](docs/ROADMAP.md).
 
 ## Features
 
@@ -30,15 +32,46 @@ thing everywhere.
 
 ## Install
 
-Prebuilt downloads are attached to each [GitHub release](https://github.com/CryptVenture/MyFonty/releases):
+Download the latest build from the **[Releases page](https://github.com/CryptVenture/MyFonty/releases/latest)**
+(replace `X.Y.Z` with the version):
 
-| Platform | CLI | Desktop app |
+| Platform | Desktop app | Command line |
 |---|---|---|
-| macOS (Apple silicon and Intel) | `myfonty-X.Y.Z-macos-universal.tar.gz` | `.dmg` |
-| Windows x64 | `myfonty-X.Y.Z-windows-x64.zip` | `.msi` / `.exe` installer |
-| Linux x64, arm64 (CLI) | `myfonty-X.Y.Z-linux-{x64,arm64}.tar.gz` | `.deb`, `.rpm`, `.AppImage` |
+| **macOS** (Apple silicon and Intel, macOS 10.15+) | `MyFonty_X.Y.Z_universal.dmg` | `myfonty-X.Y.Z-universal-apple-darwin.tar.gz` |
+| **Windows 10/11** (x64) | `MyFonty_X.Y.Z_x64-setup.exe` (per user, no admin) or `MyFonty_X.Y.Z_x64_en-US.msi` (per machine) | `myfonty-X.Y.Z-x86_64-pc-windows-msvc.zip` |
+| **Linux** (x64 and arm64) | `myfonty-desktop_X.Y.Z_amd64.deb`, `myfonty-desktop-X.Y.Z-1.x86_64.rpm` or `myfonty-desktop_X.Y.Z_amd64.AppImage` (arm64 equivalents are attached too) | `myfonty-X.Y.Z-{x86_64,aarch64}-unknown-linux-musl.tar.gz`, or the `.deb` / `.rpm` |
 
-Verify downloads with `SHA256SUMS.txt`. Builds are unsigned unless the release notes say otherwise.
+Every file is listed in `SHA256SUMS` (`shasum -a 256 -c SHA256SUMS --ignore-missing`). All options, the
+one-line CLI installer and package-manager notes are in [docs/INSTALLERS.md](docs/INSTALLERS.md).
+
+### First launch on macOS and Windows (unsigned builds)
+
+The v0.1.0 builds are **not notarised by Apple and not code-signed for Windows**, because that needs paid developer
+certificates. The files are not tampered with (check the SHA-256), but the operating system will warn you the first
+time. You only need to do this once per download.
+
+**macOS: "Apple could not verify MyFonty is free of malware" (buttons: Done, Move to Bin)**
+
+1. Drag MyFonty into **Applications** and try to open it once. Press **Done** (not Move to Bin).
+2. Open **System Settings > Privacy & Security** and scroll down to the **Security** section.
+3. Next to "MyFonty was blocked to protect your Mac", click **Open Anyway** and enter your password.
+   MyFonty then opens normally from now on.
+
+Or, in Terminal, remove the download quarantine flag and open the app as usual:
+
+```sh
+xattr -cr /Applications/MyFonty.app
+```
+
+(On macOS 14 and older you can also right-click MyFonty, choose **Open**, then **Open** again.) The command-line
+tool from the `.tar.gz` needs the same treatment if a browser downloaded it: `xattr -d com.apple.quarantine myfonty`.
+The `install.sh` one-liner downloads it with `curl`, which is never quarantined.
+
+**Windows: "Windows protected your PC" (SmartScreen)**
+
+Click **More info**, then **Run anyway**.
+
+**Linux** has nothing to bypass.
 
 From source (stable Rust; the minimum version is `rust-version` in `Cargo.toml`):
 
