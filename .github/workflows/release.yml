@@ -470,22 +470,55 @@ jobs:
       - name: NSIS installer (silent, per user, no admin) and uninstall
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $v = "${{ needs.plan.outputs.version }}"
-          Start-Process -Wait -FilePath "dist-release\MyFonty_${v}_x64-setup.exe" -ArgumentList '/S'
+          $p = Start-Process -Wait -PassThru -FilePath "dist-release\MyFonty_${v}_x64-setup.exe" -ArgumentList '/S'
+          if ($p.ExitCode -ne 0) { throw "NSIS installer exit code $($p.ExitCode)" }
           $dir = "$env:LOCALAPPDATA\MyFonty"
           Get-ChildItem $dir | Format-Table Name
           if (-not (Test-Path "$dir\myfonty-desktop.exe")) { throw "app not installed under $dir" }
           if (-not (Test-Path "$dir\uninstall.exe")) { throw "no uninstaller" }
+          if (-not (Test-Path "$dir\THIRD-PARTY-LICENSES.txt")) { throw "licence file not installed" }
+          # The .myfonty file association is registered per user.
+          if (-not (Test-Path "HKCU:\Software\Classes\.myfonty")) { throw "file association for .myfonty not registered" }
+          # The NSIS uninstaller copies itself to %TEMP% and re-launches, so Start-Process -Wait
+          # returns early: poll until the app is gone.
           Start-Process -Wait -FilePath "$dir\uninstall.exe" -ArgumentList '/S'
-          Start-Sleep -Seconds 3
-          if (Test-Path "$dir\myfonty-desktop.exe") { throw "uninstall left the app behind" }
+          $gone = $false
+          foreach ($i in 1..60) { if (-not (Test-Path "$dir\myfonty-desktop.exe")) { $gone = $true; break }; Start-Sleep -Seconds 1 }
+          if (-not $gone) { throw "uninstall left the app behind" }
+          Start-Sleep -Seconds 2
+          Write-Host "Registry under HKCU:\Software\MyFonty contributors after NSIS uninstall:"
+          Get-ChildItem -Recurse "HKCU:\Software\MyFonty contributors" -ErrorAction SilentlyContinue | Out-String | Write-Host
+          if (Test-Path "HKCU:\Software\Classes\.myfonty") { throw "uninstall left the .myfonty file association behind" }
       - name: MSI (per machine) install and uninstall
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          # The MSI looks up a previous install directory in HKCU\Software\<publisher>\<product>
+          # and installs there. Start from a clean slate so this step tests a fresh per-machine install.
+          if (Test-Path "HKCU:\Software\MyFonty contributors") {
+            Write-Host "::warning::NSIS uninstall left HKCU:\Software\MyFonty contributors behind; removing it before the MSI test"
+            Remove-Item -Recurse -Force "HKCU:\Software\MyFonty contributors"
+          }
           $msi = (Get-ChildItem dist-release\*.msi | Select-Object -First 1).FullName
-          Start-Process -Wait msiexec -ArgumentList "/i `"$msi`" /qn /l*v msi-install.log"
-          if (-not (Test-Path "$env:ProgramFiles\MyFonty\myfonty-desktop.exe")) { Get-Content msi-install.log -Tail 40; throw "msi did not install the app" }
-          Start-Process -Wait msiexec -ArgumentList "/x `"$msi`" /qn"
+          $p = Start-Process -Wait -PassThru msiexec -ArgumentList "/i `"$msi`" /qn /norestart /l*v msi-install.log"
+          Write-Host "msiexec /i exit code: $($p.ExitCode)"
+          Select-String -Path msi-install.log -Pattern 'Return value 3', 'Error 1\d\d\d', 'INSTALLDIR', 'TARGETDIR', 'InstallFiles' | Select-Object -First 30 | ForEach-Object { $_.Line } | Write-Host
+          $dir = "$env:ProgramFiles\MyFonty"
+          $key = Get-ItemProperty "HKLM:\SOFTWARE\MyFonty contributors\MyFonty" -ErrorAction SilentlyContinue
+          Write-Host "HKLM InstallDir: $($key.InstallDir)"
+          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { Get-Content msi-install.log -Tail 60; throw "msiexec /i failed with exit code $($p.ExitCode)" }
+          if ($key.InstallDir) { $dir = $key.InstallDir.TrimEnd('\') }
+          Get-ChildItem $dir -ErrorAction SilentlyContinue | Format-Table Name
+          if (-not (Test-Path "$dir\myfonty-desktop.exe")) { Get-Content msi-install.log -Tail 60; throw "msi did not install the app under $dir" }
+          if ($dir -ne "$env:ProgramFiles\MyFonty") { throw "msi installed to $dir, expected $env:ProgramFiles\MyFonty" }
+          if (-not (Test-Path "$dir\THIRD-PARTY-LICENSES.txt")) { throw "licence file not installed" }
+          if (-not (Test-Path "HKLM:\SOFTWARE\Classes\.myfonty")) { throw "file association for .myfonty not registered" }
+          $p = Start-Process -Wait -PassThru msiexec -ArgumentList "/x `"$msi`" /qn /norestart /l*v msi-uninstall.log"
+          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { Get-Content msi-uninstall.log -Tail 60; throw "msiexec /x failed with exit code $($p.ExitCode)" }
+          if (Test-Path "$dir\myfonty-desktop.exe") { throw "msi uninstall left the app behind" }
+          if (Test-Path "HKLM:\SOFTWARE\Classes\.myfonty") { throw "msi uninstall left the .myfonty file association behind" }
 
   smoke-linux-arm:
     name: Smoke Linux arm64
