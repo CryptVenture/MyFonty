@@ -7,6 +7,8 @@ arch=$(uname -m); case "$arch" in x86_64) deb=amd64 ;; aarch64) deb=arm64 ;; esa
 cd "$w/dist-release"
 if command -v apt-get >/dev/null; then
   export DEBIAN_FRONTEND=noninteractive
+  # The stock ubuntu/debian images tell dpkg to skip man pages and docs; a real machine installs them.
+  rm -f /etc/dpkg/dpkg.cfg.d/excludes /etc/dpkg/dpkg.cfg.d/docker
   apt-get update -qq
   apt-get install -y -qq --no-install-recommends ./myfonty_"${v}"-1_"$deb".deb ./myfonty-desktop_"${v}"_"$deb".deb \
     desktop-file-utils appstream shared-mime-info file >/dev/null
