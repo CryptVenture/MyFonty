@@ -329,8 +329,9 @@ jobs:
           set -euo pipefail
           mkdir -p dist-release
           b="apps/desktop/src-tauri/${{ matrix.bundle }}"
+          # Tauri downloads linuxdeploy (and its AppImage plugin) next to the bundles; they are build tools, not release assets.
           find "$b" -type f \( -name '*.dmg' -o -name '*-setup.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
-            -exec cp -v {} dist-release/ \;
+            ! -name 'linuxdeploy*' -exec cp -v {} dist-release/ \;
           ls -l dist-release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -370,7 +371,7 @@ jobs:
         run: cargo tauri build --bundles deb,rpm,appimage
       - run: |
           mkdir -p dist-release
-          find apps/desktop/src-tauri/target/release/bundle -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec cp -v {} dist-release/ \;
+          find apps/desktop/src-tauri/target/release/bundle -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) ! -name 'linuxdeploy*' -exec cp -v {} dist-release/ \;
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-linux-arm64
