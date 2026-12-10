@@ -2,6 +2,7 @@
 # Runs INSIDE a clean container (debian/ubuntu/fedora): installs the produced packages and checks them.
 # usage: smoke-linux-container.sh /w      (the repository, read-only; packages in /w/dist-release; $VERSION set)
 set -euo pipefail
+trap 'echo "SMOKE FAIL (line $LINENO): $BASH_COMMAND" >&2' ERR
 w="${1:-/w}"; v="${VERSION:?VERSION not set}"
 arch=$(uname -m); case "$arch" in x86_64) deb=amd64 ;; aarch64) deb=arm64 ;; esac
 cd "$w/dist-release"
@@ -14,16 +15,23 @@ if command -v apt-get >/dev/null; then
     desktop-file-utils appstream shared-mime-info file >/dev/null
   pkgs="myfonty myfonty-desktop"
 else
-  dnf install -y -q ./myfonty-"${v}"-1."$arch".rpm ./myfonty-desktop-"${v}"-1."$arch".rpm desktop-file-utils appstream shared-mime-info file >/dev/null
+  # The stock fedora image sets tsflags=nodocs, which makes rpm skip every %doc file (the man pages, licences);
+  # a real machine installs them.
+  dnf install -y -q --setopt=tsflags= ./myfonty-"${v}"-1."$arch".rpm ./myfonty-desktop-"${v}"-1."$arch".rpm desktop-file-utils appstream shared-mime-info file >/dev/null
   pkgs=""
 fi
 
 echo "== CLI =="
 [[ "$(myfonty --version)" == *"$v"* ]]
 bash "$w/packaging/scripts/smoke-cli.sh" "$(command -v myfonty)" "$v"
-test -f /usr/share/man/man1/myfonty.1* && man -w myfonty >/dev/null 2>&1 || test -f /usr/share/man/man1/myfonty.1.gz || test -f /usr/share/man/man1/myfonty.1
-test -f /usr/share/bash-completion/completions/myfonty
-compgen -G "/usr/share/doc/myfonty/THIRD-PARTY*" >/dev/null || compgen -G "/usr/share/licenses/myfonty/THIRD-PARTY*" >/dev/null
+# Fail with a message that names the missing piece (set -e alone exits silently).
+need() { local what="$1"; shift; if ! "$@"; then echo "SMOKE FAIL: $what" >&2; exit 1; fi; }
+have_any() { compgen -G "$1" >/dev/null || compgen -G "$2" >/dev/null; }
+need "man page /usr/share/man/man1/myfonty.1[.gz|.zst]" have_any "/usr/share/man/man1/myfonty.1" "/usr/share/man/man1/myfonty.1.*"
+if command -v man >/dev/null; then need "man -w myfonty finds the page" man -w myfonty >/dev/null 2>&1; fi
+need "bash completion" test -f /usr/share/bash-completion/completions/myfonty
+need "third-party licences in /usr/share/doc/myfonty or /usr/share/licenses/myfonty" \
+  have_any "/usr/share/doc/myfonty/THIRD-PARTY*" "/usr/share/licenses/myfonty/THIRD-PARTY*"
 
 echo "== Desktop package =="
 test -x /usr/bin/myfonty-desktop
