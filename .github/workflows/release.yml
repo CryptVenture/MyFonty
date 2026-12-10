@@ -311,8 +311,12 @@ jobs:
           extra=()
           if [ "$RUNNER_OS" = macOS ]; then
             if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_SIGNING_IDENTITY" ]; then
-              echo "::notice::No Apple signing secrets: building an UNSIGNED app (Gatekeeper will warn)."
-              unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+              echo "::notice::No Apple signing secrets: ad-hoc signing the app (not notarised, Gatekeeper will still ask the user to confirm)."
+              unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+              # "-" is an ad-hoc signature over the whole bundle (Info.plist, resources, both architectures). Without it the
+              # bundle has only the linker's stub signature on the executable, and a downloaded (quarantined) app is
+              # reported as "damaged" with only a "Move to Bin" button instead of the normal "Open Anyway" path.
+              export APPLE_SIGNING_IDENTITY=-
             fi
             if [ -z "${APPLE_API_KEY:-}" ]; then unset APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_P8; else
               printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"; export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"; fi
@@ -413,7 +417,10 @@ jobs:
           grep -q 'dev.myfonty.app' plist.txt
           grep -q 'dev.myfonty.project' plist.txt
           test -f "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"
-          codesign -dv "$app" 2>&1 | head -n 5 || true
+          codesign -dvv "$app" 2>&1 | head -n 12
+          # The bundle must carry a valid, sealed signature (ad-hoc when unsigned); a missing one shows up as "damaged" to users.
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dvv "$app" 2>&1 | grep -q 'Sealed Resources version' || { echo "bundle resources are not sealed"; exit 1; }
           hdiutil detach /Volumes/mf
 
   smoke-linux:

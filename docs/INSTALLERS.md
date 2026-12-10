@@ -64,9 +64,10 @@ Cloud for private ones; early releases may not have them.)
 Code signing costs money and needs maintainer credentials, so a release can be **unsigned** (the release notes and
 `docs/RELEASING.md` say whether it is). Unsigned does not mean tampered: verify the checksum above.
 
-* **macOS** (not notarised): double-click shows "cannot be opened". Right-click MyFonty.app, choose **Open**, then
-  **Open** again. Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/MyFonty.app`. On macOS 15+ you
-  may instead need System Settings > Privacy & Security > "Open Anyway". The CLI from `install.sh` is not quarantined;
+* **macOS** (ad-hoc signed, not notarised): the first launch is blocked with "cannot be opened". On macOS 15+ open
+  System Settings > Privacy & Security and press **Open Anyway**; on older versions right-click MyFonty.app, choose
+  **Open**, then **Open** again. A message that the app is "damaged" with only a **Move to Bin** button means the
+  bundle is not signed at all (a bug, please report it). Terminal alternative: `xattr -dr com.apple.quarantine /Applications/MyFonty.app`. The CLI from `install.sh` is not quarantined;
   for a browser-downloaded archive run `xattr -d com.apple.quarantine myfonty`.
 * **Windows** (not signed): SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
   Reputation builds up over downloads only for signed releases. If your organisation blocks it, use the MSI via
