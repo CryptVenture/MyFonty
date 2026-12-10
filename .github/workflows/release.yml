@@ -490,17 +490,18 @@ jobs:
           Start-Sleep -Seconds 2
           Write-Host "Registry under HKCU:\Software\MyFonty contributors after NSIS uninstall:"
           Get-ChildItem -Recurse "HKCU:\Software\MyFonty contributors" -ErrorAction SilentlyContinue | Out-String | Write-Host
-          if (Test-Path "HKCU:\Software\Classes\.myfonty") { throw "uninstall left the .myfonty file association behind" }
+          # Tauri's NSIS uninstaller restores the previous (empty) default of .myfonty and removes the file class.
+          if ((Get-Item "HKCU:\Software\Classes\.myfonty" -ErrorAction SilentlyContinue).GetValue('')) { throw "uninstall left the .myfonty file association behind" }
+          if (Test-Path "HKCU:\Software\Classes\MyFonty project") { throw "uninstall left the MyFonty project file class behind" }
       - name: MSI (per machine) install and uninstall
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # The MSI looks up a previous install directory in HKCU\Software\<publisher>\<product>
-          # and installs there. Start from a clean slate so this step tests a fresh per-machine install.
-          if (Test-Path "HKCU:\Software\MyFonty contributors") {
-            Write-Host "::warning::NSIS uninstall left HKCU:\Software\MyFonty contributors behind; removing it before the MSI test"
-            Remove-Item -Recurse -Force "HKCU:\Software\MyFonty contributors"
-          }
+          # By design (Tauri), a silent NSIS uninstall keeps HKCU\Software\<publisher>\<product> (the install
+          # location; only "delete app data" removes it) and the MSI installs into a previously recorded
+          # location (AppSearch PrevInstallDir). The NSIS test above therefore pointed the MSI at
+          # %LOCALAPPDATA%\MyFonty. Start from a clean slate so this step tests a fresh per-machine install.
+          Remove-Item -Recurse -Force "HKCU:\Software\MyFonty contributors" -ErrorAction SilentlyContinue
           $msi = (Get-ChildItem dist-release\*.msi | Select-Object -First 1).FullName
           $p = Start-Process -Wait -PassThru msiexec -ArgumentList "/i `"$msi`" /qn /norestart /l*v msi-install.log"
           Write-Host "msiexec /i exit code: $($p.ExitCode)"
