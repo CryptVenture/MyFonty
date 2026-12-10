@@ -157,7 +157,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { label: macos-universal, os: macos-14, triple: universal-apple-darwin, rust: "aarch64-apple-darwin x86_64-apple-darwin", experimental: false }
+          - { label: macos-universal, os: macos-latest, triple: universal-apple-darwin, rust: "aarch64-apple-darwin x86_64-apple-darwin", experimental: false }
           # musl = statically linked, runs on any distribution regardless of glibc (cargo-zigbuild supplies the cross linker).
           - { label: linux-x64-musl, os: ubuntu-22.04, triple: x86_64-unknown-linux-musl, rust: x86_64-unknown-linux-musl, zig: true, pkgs: true, experimental: false }
           - { label: linux-arm64-musl, os: ubuntu-22.04, triple: aarch64-unknown-linux-musl, rust: aarch64-unknown-linux-musl, zig: true, pkgs: true, experimental: false }
@@ -230,7 +230,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { label: macos-universal, os: macos-14, rust: "aarch64-apple-darwin x86_64-apple-darwin", args: "--target universal-apple-darwin --bundles dmg", bundle: "target/universal-apple-darwin/release/bundle" }
+          - { label: macos-universal, os: macos-latest, rust: "aarch64-apple-darwin x86_64-apple-darwin", args: "--target universal-apple-darwin --bundles dmg", bundle: "target/universal-apple-darwin/release/bundle" }
           - { label: windows-x64, os: windows-latest, rust: "", args: "--bundles nsis,msi", bundle: "target/release/bundle" }
           - { label: linux-x64, os: ubuntu-22.04, rust: "", args: "--bundles deb,rpm,appimage", bundle: "target/release/bundle" }
     steps:
@@ -382,7 +382,7 @@ jobs:
   smoke-macos:
     name: Smoke macOS
     needs: [plan, cli, desktop]
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -37,7 +37,7 @@ Never move or delete a published tag. Fix forward with a patch version and say s
 | `publish` | real tags only, `release` environment, the only job with `contents: write`, `id-token: write`, `attestations: write`: build-provenance attestation, then creates or updates the **draft** release |
 
 Design choices: Linux packages build on `ubuntu-22.04` (oldest runner with WebKitGTK 4.1; older glibc means they run on
-more distributions). macOS builds on `macos-14` (Apple silicon) for both architectures. The Tauri CLI (`cargo tauri build`)
+more distributions). macOS builds on `macos-latest` (Apple silicon; GitHub retires the pinned `macos-14` image, which then fails with "configuration is not supported") for both architectures. The Tauri CLI (`cargo tauri build`)
 is called directly rather than `tauri-action`, so no third-party action ever receives a token or can publish.
 The Linux CLI uses musl so one tarball works everywhere (the dependency tree is pure Rust). Third-party actions are pinned
 to commit SHAs; Dependabot updates them weekly (workflows and `.github/actions/*`).
