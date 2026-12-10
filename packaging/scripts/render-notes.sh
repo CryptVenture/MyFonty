@@ -33,8 +33,9 @@ gh attestation verify <file> --repo CryptVenture/MyFonty   # build provenance (i
 
 ## First run of unsigned builds
 
-* **macOS**: if the app is not notarised, Gatekeeper refuses a double-click. Right-click the app > Open > Open,
-  or run \`xattr -dr com.apple.quarantine /Applications/MyFonty.app\`.
+* **macOS**: if the app is not notarised, Gatekeeper shows "Apple could not verify MyFonty ..." with only Done and
+  Move to Bin. Press Done, open System Settings > Privacy & Security, and click Open Anyway next to MyFonty (or run
+  \`xattr -cr /Applications/MyFonty.app\` once, then open the app normally).
 * **Windows**: SmartScreen may show "Windows protected your PC" for unsigned installers: More info > Run anyway.
 
 Full instructions: docs/INSTALLERS.md.
