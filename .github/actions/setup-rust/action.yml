@@ -20,7 +20,8 @@ runs:
         rustup toolchain install --profile minimal --no-self-update   # reads rust-toolchain.toml
         t="$(echo "${{ inputs.targets }}" | tr ',' ' ')"
         if [ -n "${t// /}" ]; then rustup target add $t; fi
-        rustc --version --verbose | head -n 3
+        # sed reads all of rustc's output; `head` can close the pipe early and, under pipefail, fail the step (SIGPIPE, 141)
+        rustc --version --verbose | sed -n '1,3p'
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         workspaces: ${{ inputs.workspaces }}
